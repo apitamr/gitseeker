@@ -78,8 +78,17 @@ pub enum Click {
 @derive(Copy)
 pub struct ClickArea { x0: u64, x1: u64, y: u64, click: Click }
 
-/// What History shows instead of the current branch. `rev` is empty if it shows that.
-pub struct Log { rev: str = "", name: str = "", commits: Vec<Commit> = [] }
+/// What History shows instead of the current branch: the commits of `rev`, and only those that changed `path` if
+/// there is one. `view`, `key` and `limit` are where it was opened from.
+pub struct Log {
+    rev: str = "",
+    name: str = "",
+    path: str = "",
+    commits: Vec<Commit> = [],
+    view: View = View.Work,
+    key: str = "",
+    limit: u64 = COMMIT_LIMIT,
+}
 
 pub struct App {
     root: str,

@@ -58,17 +58,18 @@ fn parse_titled_diff(text: str) -> Vec<DiffLine> {
     lines
 }
 
-fn commit_diff(root: str, hash: str, fill: u64) -> Vec<DiffLine> needs { std.sys.Process } {
+/// Only `paths` of the commit, if there are any.
+fn commit_diff(root: str, hash: str, paths: Vec<str>, fill: u64) -> Vec<DiffLine> needs { std.sys.Process } {
     let show: Vec<str> = [
         "show",
         "--no-show-signature",
         "--diff-merges=first-parent",
         "--format=%s%n%an, %ar, %h%n%n%b",
     ]
-    let text: str = git_diff(root, plain_diff(show, ["--stat", "--patch", hash.clone()]))
+    let text: str = git_diff(root, plain_diff(show, with_paths(["--stat", "--patch", hash.clone()], paths)))
     let lines: Vec<DiffLine> = parse_titled_diff(text)
     if !has_hole(lines, fill) { return lines }
-    let more: str = git_diff(root, plain_diff(show, ["--stat", "--patch", "-U$fill", hash.clone()]))
+    let more: str = git_diff(root, plain_diff(show, with_paths(["--stat", "--patch", "-U$fill", hash.clone()], paths)))
     // With more context a large commit can reach the limit, which would hide changes.
     if more.ends_with(DIFF_CUT) { lines } else { trim_context(parse_titled_diff(more), fill) }
 }

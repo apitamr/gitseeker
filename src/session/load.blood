@@ -1,9 +1,14 @@
 namespace gitseeker
 
 fn App.load_commits(mut app: App) needs { std.sys.Process } {
-    let own: u64 = if app.in_log() { COMMIT_LIMIT } else { app.commit_limit }
+    let own: u64 = if app.in_log() { app.log.limit } else { app.commit_limit }
     app.commits = load_commits(app.root, own, "HEAD")
-    if app.in_log() { app.log.commits = load_commits(app.root, app.commit_limit, app.log.rev) }
+    if !app.in_log() { return }
+    app.log.commits = if app.log.path.is_empty() {
+        load_commits(app.root, app.commit_limit, app.log.rev)
+    } else {
+        load_file_commits(app.root, app.commit_limit, app.log.rev, app.log.path)
+    }
 }
 
 fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
@@ -76,7 +81,7 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
         .File => file_diff(app.root, app.files[i], i, app.fill_lines),
         .Folder => folder_diff(app),
         .Stash => stash_diff(app.root, app.stashes[i]),
-        .Commit => commit_diff(app.root, app.commit_at(i).hash, app.fill_lines),
+        .Commit => commit_diff(app.root, app.commit_at(i).hash, app.commit_at(i).paths, app.fill_lines),
         .Branch => branch_log(app.root, "refs/heads/${app.branches[i].name}", app.branches[i].name),
         .Remote => branch_log(app.root, "refs/remotes/${app.remotes[i].name}", app.remotes[i].name),
         .Heading => [],

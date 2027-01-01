@@ -40,8 +40,10 @@ const DIFF_CUT: str = "\n[diff cut at 1 MB]"
 
 /// Ignores the exit status: `diff --no-index` exits 1 when files differ.
 fn git_diff(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let plain: Vec<str> = ["-c", "core.quotePath=false"]
+    append(mut plain, args.clone())
     try {
-        let o: std.sys.BytesOutput = std.sys.run_bytes(git_command(root, args), DIFF_LIMIT)?
+        let o: std.sys.BytesOutput = std.sys.run_bytes(git_command(root, plain), DIFF_LIMIT)?
         let s: str = std.text.from_utf8_lossy(o.stdout.view_of())
         if s.is_empty() { s.push(std.text.from_utf8_lossy(o.stderr.view_of())) }
         if o.truncated { s.push(DIFF_CUT) }

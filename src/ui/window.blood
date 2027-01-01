@@ -109,7 +109,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
     match row.kind {
         .File => [
             hint("space", if app.files[row.i].unstaged() { "stage" } else { "unstage" }, ' '),
-            hint("e", "edit", 'e'), hint("d", "discard", 'd'), hint("s", "shelve", 's'),
+            hint("e", "edit", 'e'), hint("d", "discard", 'd'), hint("s", "shelve", 's'), hint("H", "history", 'H'),
             hint("`", if app.tree_view { "one list" } else { "folders" }, '`'),
         ],
         .Folder => {
@@ -121,7 +121,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             ]
         },
         .Stash => [hint("u", "unshelve", 'u'), hint("space", "apply", ' '), hint("d", "drop", 'd')],
-        .Commit if app.in_log() => [
+        .Commit if app.in_foreign_log() => [
             hint("l", "read", 'l'),
             hint("b", "bring to your branch", 'b'),
             hint("space", "check out", ' '),

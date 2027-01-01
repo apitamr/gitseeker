@@ -283,6 +283,7 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
             app.in_diff = false
             app.modal = .Input { ask: .Seek, text: app.filter.clone() }
         },
+        'H' => return .Some(app.open_file_history()),
         'J' => app.scroll_by(3),
         'K' => app.scroll_by(-3),
         'l' if app.in_diff => if !app.in_line_mode() { app.enter_line_mode() },
@@ -431,7 +432,9 @@ fn App.edit_commit(mut app: App, code: u32, c: Commit) -> Act {
     let (edit, question): (Edit, str) = match code {
         'r' => return .Message { hash: c.hash.clone(), short: c.short.clone() },
         '+' | '-' => {
-            if !app.filter.is_empty() { return app.say("Press esc first: the commits between these are not shown") }
+            if !app.filter.is_empty() || app.in_log() {
+                return app.say("Press esc first: the commits between these are not shown")
+            }
             return .Rewrite { how: Rewrite { edit: if code == '+' { .Up } else { .Down }, hash: c.hash.clone() } }
         },
         'i' if !app.has_staged() => return app.say("Nothing staged. Stage what belongs into this commit first"),
@@ -473,7 +476,7 @@ fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
 }
 
 fn App.on_commit_key(mut app: App, code: u32, c: Commit) -> Act {
-    if app.in_log() && code != ' ' { return app.on_log_key(code, c) }
+    if app.in_foreign_log() && code != ' ' { return app.on_log_key(code, c) }
     match code {
         'b' => app.bring_commit(c),
         ' ' => app.confirm(

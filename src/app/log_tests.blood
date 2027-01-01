@@ -24,3 +24,27 @@ test "log: o opens the commits of a branch, b brings one over, esc goes back to 
     let _ = app.on_event(key(terminal.KEY_ESCAPE))
     assert app.view == .Branches && app.selected_key() == "bx" && !app.in_log()
 }
+
+test "history of a file: of the one in the diff, and back to the same place" {
+    let app: App = app_with([])
+    app.commits = [commit("h1", "new", true), commit("h2", "old", true)]
+    app.open_view(.History)
+    let _ = app.on_event(key('j'))
+    assert app.on_event(key('H')) is .None && app.message.contains("Select a file")
+    app.diff = parse_diff("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/old/y b/new/y\n@@ -1 +1 @@\n-c\n+d\n")
+    app.own_lines = app.diff.len()
+    app.lay_out(.One)
+    let _ = app.on_event(key('l'))
+    assert app.path_here() == "x"
+    let _ = app.on_event(key(']'))
+    assert app.path_here() == "new/y"
+    assert app.on_event(key('H')) is .Refresh && app.log.path == "new/y" && app.log.rev == "HEAD" &&
+        !app.in_foreign_log()
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    assert app.view == .History && !app.in_log() && app.selected_key() == "ch2"
+}
+
+test "history of a file: both names in the commit that moved it" {
+    let v: Vec<(str, Vec<str>)> = paths_by_commit("\u{1}h1\n\nM\tnew name\n\u{1}h2\n\nR090\told\tnew name\n\u{1}h3\n")
+    assert v.len() == 3 && v[0].1 == ["new name"] && v[1].1 == ["old", "new name"] && v[2].1.is_empty()
+}

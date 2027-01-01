@@ -8,18 +8,46 @@ pub fn App.commit_at(app: App, i: u64) -> Commit {
     if app.in_log() { app.log.commits[i].clone() } else { app.commits[i].clone() }
 }
 
-fn App.open_log(mut app: App, rev: str, name: str) -> Act {
+fn App.open_log(mut app: App, move log: Log) -> Act {
+    let (view, key, limit): (View, str, u64) = (app.view, app.selected_key(), app.commit_limit)
     app.open_view(.History)
-    app.log = Log { rev: rev.clone(), name: name.clone() }
+    app.log = Log { view, key, limit, ..log }
     app.rebuild("")
     .Refresh
 }
 
 fn App.close_log(mut app: App) {
-    let name: str = app.log.name.clone()
-    app.open_view(.Branches)
-    app.rebuild("b$name")
-    if app.selected_key() != "b$name" { app.rebuild("r$name") }
+    let (view, key, limit): (View, str, u64) = (app.log.view, app.log.key.clone(), app.log.limit)
+    app.open_view(view)
+    app.commit_limit = limit
+    app.rebuild(key)
+}
+
+/// The path in the title of a file in a diff. A file that moved has both names there.
+fn new_path(title: str) -> str {
+    let halves: Vec<str> = title.split(" b/")
+    if title.starts_with("a/") && halves.len() == 2 { halves[1].clone() } else { title.clone() }
+}
+
+/// The file that is selected, or the one in the diff that the cursor is in.
+pub fn App.path_here(app: App) -> str {
+    if app.cursor >= app.rows.len() { return "" }
+    let row: Row = app.rows[app.cursor].clone()
+    if row.kind == .File { return app.files[row.i].path.clone() }
+    if !app.in_diff || app.diff.is_empty() { return "" }
+    let last: u64 = app.diff.len() - 1
+    let i: u64 = if app.change < app.changes.len() { app.changes[app.change].from } else { app.top_line() }
+    i = std.num.min<u64>(i, last)
+    while i > 0 && app.diff[i].kind != .File { i -= 1 }
+    if app.diff[i].kind != .File { i = app.diff.find_index({ l => l.kind == .File }) ?? 0 }
+    if app.diff[i].kind == .File { new_path(app.diff[i].text) } else { "" }
+}
+
+fn App.open_file_history(mut app: App) -> Act {
+    let path: str = app.path_here()
+    if path.is_empty() { return app.say("Select a file first, or go into a diff with l") }
+    let rev: str = if app.in_log() { app.log.rev.clone() } else { "HEAD" }
+    app.open_log(Log { rev, name: path.clone(), path })
 }
 
 fn App.bring_commit(mut app: App, c: Commit) -> Act {
@@ -30,6 +58,9 @@ fn App.bring_commit(mut app: App, c: Commit) -> Act {
         .Foreground { args: ["cherry-pick", c.hash.clone()] },
     )
 }
+
+/// Whether these commits may be of another branch, where nothing can be changed.
+fn App.in_foreign_log(app: App) -> bool { app.in_log() && app.log.rev != "HEAD" }
 
 fn App.on_log_key(mut app: App, code: u32, c: Commit) -> Act {
     match code {

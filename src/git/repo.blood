@@ -18,7 +18,15 @@ pub struct File { x: u8, y: u8, path: str, orig: str, added: u64 = 0, removed: u
 pub struct Branch { current: bool, name: str, track: str, upstream: str = "" }
 /// A branch on a server. `name` starts with the remote, and `branch` is what it is called there.
 pub struct Remote { name: str, branch: str, age: str }
-pub struct Commit { hash: str, short: str, author: str, age: str, subject: str, pushed: bool = false }
+pub struct Commit {
+    hash: str,
+    short: str,
+    author: str,
+    age: str,
+    subject: str,
+    pushed: bool = false,
+    paths: Vec<str> = [],
+}
 pub struct Stash { name: str, subject: str, branch: str = "" }
 
 pub fn File.untracked(f: File) -> bool { f.x == '?' }
@@ -217,4 +225,36 @@ pub fn parse_remotes(out: str, local: Vec<Branch>) -> Vec<Remote> {
 fn load_remotes(root: str, local: Vec<Branch>) -> Vec<Remote> needs { std.sys.Process } {
     let format: str = "--format=%(refname:lstrip=2)%00%(refname:lstrip=3)%00%(committerdate:relative)%00%(symref)"
     parse_remotes(git_or_empty(root, ["for-each-ref", "--sort=-committerdate", format, "refs/remotes"]), local)
+}
+
+/// The names a file had in each commit that changed it: two in the one that moved it.
+/// shortcut: a name with a quote, a backslash or a tab in it is not found before the file moved.
+pub fn paths_by_commit(out: str) -> Vec<(str, Vec<str>)> {
+    let v: Vec<(str, Vec<str>)> = []
+    for l in out.lines() {
+        if l.starts_with("\u{1}") { v.push((l[1..l.len()].clone(), [])) }
+        let f: Vec<str> = l.split("\t")
+        if f.len() > 1 && !v.is_empty() { v[v.len() - 1].1 = f[1..f.len()].to_vec() }
+    }
+    v
+}
+
+fn load_file_commits(root: str, limit: u64, rev: str, path: str) -> Vec<Commit> needs { std.sys.Process } {
+    let format: str = "--format=%H%x00%h%x00%an%x00%ar%x00%s"
+    let log: Vec<str> = ["log", "--follow", "--no-color", "--no-show-signature", "-n", "$limit"]
+    let end: Vec<str> = [rev.clone(), "--", path.clone()]
+    let (list, names): (Vec<str>, Vec<str>) = (log.clone(), ["-c", "core.quotePath=false"])
+    list.push(format)
+    append(mut list, end.clone())
+    append(mut names, move log)
+    append(mut names, ["--name-status", "--format=%x01%H"])
+    append(mut names, move end)
+    let paths: Vec<(str, Vec<str>)> = paths_by_commit(git_or_empty(root, names))
+    let v: Vec<Commit> = parse_commits(git_or_empty(root, list))
+    let unpushed: Vec<str> = git_or_empty(root, ["rev-list", rev.clone(), "--not", "--remotes"]).lines()
+    for i in 0..v.len() {
+        v[i].pushed = !unpushed.contains(v[i].hash)
+        if i < paths.len() && paths[i].0 == v[i].hash { v[i].paths = paths[i].1.clone() }
+    }
+    v
 }

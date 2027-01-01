@@ -87,11 +87,12 @@ fn App.paint_file_line(app: App, mut grid: terminal.Grid, l: DiffLine, r: Rect, 
     let (x, end) = (r.x + 2, r.end() - 2)
     fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, theme.raised)
     if own { let _ = put(mut grid, r.x, y, end, "▌", fg(theme.accent)) }
-    let (tag, color) = badge(theme, l.text)
+    let path: str = new_path(l.text)
+    let (tag, color) = badge(theme, path)
     let _ = put(mut grid, x, y, end, tag, bold(fg(color)))
     let stop: u64 = app.put_counts(mut grid, end, y, l.no, l.removed)
-    app.put_path(mut grid, x + 4, y, stop, l.text, bold(fg(if own { theme.text } else { theme.muted })))
-    let parts: Vec<str> = l.text.split("/")
+    app.put_path(mut grid, x + 4, y, stop, path, bold(fg(if own { theme.text } else { theme.muted })))
+    let parts: Vec<str> = path.split("/")
     let name: str = parts[parts.len() - 1].clone()
     app.mark_found(mut grid, x + 4, y, stop, l, name)
 }

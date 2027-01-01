@@ -239,7 +239,14 @@ fn App.paint_list(mut app: App, mut grid: terminal.Grid, card: Rect) {
         r = Rect { y: r.y + 2, h: r.h - 2, ..r }
     }
     if app.in_log() {
-        let x: u64 = put(mut grid, r.x + 2, r.y, r.end() - 2, "Commits of ", fg(theme.muted))
+        let x: u64 = put(
+            mut grid,
+            r.x + 2,
+            r.y,
+            r.end() - 2,
+            if app.log.path.is_empty() { "Commits of " } else { "History of " },
+            fg(theme.muted),
+        )
         let _ = put(mut grid, x, r.y, r.end() - 2, clean(app.log.name), bold(fg(theme.accent)))
         r = Rect { y: r.y + 2, h: r.h - 2, ..r }
     }
