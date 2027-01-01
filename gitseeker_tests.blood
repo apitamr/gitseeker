@@ -272,6 +272,7 @@ test "changed words: only what differs, on whole characters" {
 test "palette: only what works on the selection, found by typing, run by enter" {
     let a: App = app_with([file(' ', 'M', "a")])
     let _ = a.on_event(key('?'))
+    let _ = a.on_event(key('/'))
     assert a.palette("revert").is_empty()
     let typed: Vec<u32> = ['e', 'd', 'i', 't', ' ', 't']
     for c in typed { let _ = a.on_event(key(c)) }
@@ -428,6 +429,36 @@ test "the margin: old code is beside its change, and never beside the next one" 
     // ones with room for one only, which are not in the margin.
     assert rows == "x,a,b|d1,c|d2,n1|o1,e|o2,|o3,|g1,|g2,f,"
     assert all[0].row == 2 && all[0].rows == 2 && all[1].row == 4 && all[1].rows == 3 && all[2].row == 7 && all[2].rows == 2
+}
+
+fn bg_at(g: terminal.Grid, x: u64, y: u64) -> terminal.Color { terminal.unpack_bg(g.next_b.get(y * g.cols + x)) }
+
+test "the margin: its edge is one straight line, whatever is in the rows" {
+    let a: App = app_with([])
+    a.style = .Margin
+    a.in_main = true
+    let long: str = "x".repeat(150)
+    a.main = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1,3 +1,4 @@ f\n a\n-old\n+new $long\n+more\n b\n@@ -40,3 +41,2 @@ g $long\n c\n-d1\n d\n")
+    let g: terminal.Grid = terminal.new_grid(170, 24)
+    a.paint(mut g)
+    assert a.laid == .Margin
+    // `a`, the new line with the old one beside it, `more`, `b`, what is skipped, and `c`.
+    let rows: Vec<u64> = []
+    for y in 1..g.rows {
+        let text: str = ""
+        for x in 0..g.cols { text.push(terminal.cell_text(g, x, y)) }
+        if text.contains("⋯") || text.contains(" a ") || text.contains("new x") || text.contains("more") || text.contains(" b ") || text.contains(" c ") { rows.push(y) }
+    }
+    assert rows.len() == 6
+    let base = terminal.hex_color(a.theme.base)
+    let edge: u64 = 167
+    while bg_at(g, edge, rows[0]) == base { edge -= 1 }
+    for y in rows {
+        assert bg_at(g, edge, y) != base
+        assert bg_at(g, edge + 1, y) == base || bg_at(g, edge + 1, y) == terminal.hex_color(a.theme.del)
+        // The code stops before it too.
+        if y != rows[1] { assert terminal.cell_text(g, edge + 2, y) == " " }
+    }
 }
 
 test "the list is as wide in every style" {
@@ -652,10 +683,10 @@ test "bend: a line that goes up or down to a change has no holes" {
 
 test "fetch: runs in the background, and asks for the terminal after it failed" {
     let a: App = app_with([file(' ', 'M', "a")])
-    assert a.on_event(key('f')) is .Fetch
+    assert a.on_event(key('f')) is .Online { .. }
     // One that started by itself says how it went once someone asks for it.
     a.asked = false
-    a.fetching = true
+    a.online = "Fetching"
     assert a.on_event(key('f')) is .None && a.asked
     let g: terminal.Grid = terminal.new_grid(120, 24)
     let seen: Vec<str> = []
@@ -668,10 +699,94 @@ test "fetch: runs in the background, and asks for the terminal after it failed" 
         if !seen.contains(row) { seen.push(row) }
     }
     assert seen.len() == 6
-    a.fetching = false
-    a.by_hand = true
+    a.online = ""
+    a.by_hand = "fetch"
     assert a.on_event(key('f')) is .Foreground { .. }
-    assert a.on_event(key('f')) is .Fetch
+    assert a.on_event(key('f')) is .Online { .. }
+}
+
+test "pull and push: in the background, and a pull keeps the rest waiting" {
+    let a: App = app_with([file('M', ' ', "a")])
+    assert a.on_event(key('p')) is .None && a.message.contains("nothing to pull")
+    a.head.upstream = "origin/main"
+    assert a.on_event(key('p')) is .Online { .. }
+    a.online = "Pulling"
+    assert a.on_event(key(' ')) is .None && a.message.starts_with("Pulling.")
+    assert a.on_event(key('j')) is .None && a.message.is_empty()
+    // What was typed for a commit is not lost.
+    let _ = a.on_event(key('c'))
+    let _ = a.on_event(key('x'))
+    assert a.on_event(key(terminal.KEY_ENTER)) is .None
+    assert if a.modal is .Input { text, .. } { text == "x" } else { false }
+    a.online = ""
+    assert a.on_event(key(terminal.KEY_ENTER)) is .Foreground { .. }
+    a.online = "Pushing"
+    assert a.on_event(key('q')) is .None && a.modal is .Confirm { .. }
+    let _ = a.on_event(key('n'))
+    assert a.on_event(key(' ')) is .Run { .. } && a.on_event(key('P')) is .None
+    a.online = ""
+    a.by_hand = "push"
+    assert a.on_event(key('p')) is .Online { .. } && a.on_event(key('P')) is .Foreground { .. }
+}
+
+test "an unfinished merge: m continues it once nothing is open, X cancels it" {
+    let a: App = app_with([file('U', 'U', "a")])
+    let both: Vec<u32> = ['m', 'X']
+    for k in both { assert a.on_event(key(k)) is .None && a.message.contains("no merge or rebase") }
+    a.head.busy = "merge"
+    assert a.on_event(key('m')) is .None && a.message.contains("1 file with conflicts")
+    assert a.on_event(key('X')) is .None && a.modal is .Confirm { .. }
+    assert if a.on_event(key('y')) is .Run { cmds } { cmds[0][0] == "merge" && cmds[0][1] == "--abort" } else { false }
+    a.files = [file('M', ' ', "a")]
+    assert a.next_step().0 == "m"
+    assert if a.on_event(key('m')) is .Foreground { args } { args[0] == "merge" && args[1] == "--continue" } else { false }
+}
+
+test "commands: keys move in the list, and / puts them in the field" {
+    let a: App = app_with([file('M', ' ', "a")])
+    let moves: Vec<u32> = ['?', 'j', 'j', 'k', 'x']
+    for c in moves { let _ = a.on_event(key(c)) }
+    assert if a.modal is .Palette { text, at, typing } { text.is_empty() && at == 1 && !typing } else { false }
+    let more: Vec<u32> = ['/', 'k', 'j', 'q', '/']
+    for c in more { let _ = a.on_event(key(c)) }
+    assert if a.modal is .Palette { text, typing, .. } { text == "kjq/" && typing } else { false }
+    let all: Vec<u32> = [terminal.KEY_ESCAPE, terminal.KEY_ESCAPE]
+    for c in all { let _ = a.on_event(key(c)) }
+    assert a.modal is .None
+    // What was found stays when escape goes back to the list.
+    let go: Vec<u32> = ['?', '/', 'g', 'o', ' ', 't', 'o', terminal.KEY_ESCAPE, 'j', terminal.KEY_ENTER]
+    for c in go { let _ = a.on_event(key(c)) }
+    assert a.modal is .None && a.view == .History
+    let out: Vec<u32> = ['?', 'q']
+    for c in out { assert a.on_event(key(c)) is .None }
+    assert a.modal is .None
+}
+
+test "commands: the wheel goes through all of them in a low window" {
+    let a: App = app_with([file('M', ' ', "a")])
+    let _ = a.on_event(key('?'))
+    let g: terminal.Grid = terminal.new_grid(100, 20)
+    let count: u64 = a.palette("").len()
+    for i in 0..count + 5 {
+        a.paint(mut g)
+        let text: str = grid_text(g)
+        let at: u64 = std.num.min<u64>(i, count - 1)
+        assert text.contains(a.palette("")[at].label) && text.contains("${at + 1} of $count")
+        assert a.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_DOWN, button: 0, col: 50, row: 8, mods: 0 }) is .None
+    }
+    let _ = a.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_UP, button: 0, col: 50, row: 8, mods: 0 })
+    assert if a.modal is .Palette { at, .. } { at == count - 2 } else { false }
+}
+
+test "undo: asks first, and says why a step stays" {
+    let a: App = app_with([file('M', ' ', "a")])
+    assert a.on_event(key('z')) is .None && a.message.contains("Nothing to undo")
+    a.undos = [Undo { question: "Back?", cmds: [["status"]] }]
+    assert a.on_event(key('z')) is .None && a.modal is .Confirm { .. }
+    assert a.on_event(key('y')) is .Undo
+    a.undos = [Undo { question: "No way back." }]
+    assert a.on_event(key('z')) is .Undo
+    assert paths_of([["rm", "-f", "--", "new"], ["restore", "--", "old"]]) == ["new", "old"]
 }
 
 test "nvim: the size of a cell is only taken as it should be" {

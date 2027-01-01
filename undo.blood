@@ -1,0 +1,155 @@
+/// Takes back what was done in gitseeker, the last step first. Each step keeps the git commands that
+/// reverse it, and what git must still say for them to be safe.
+namespace gitseeker
+
+pub struct Check { args: Vec<str>, want: str }
+/// `question` is asked before `cmds` run. Without `cmds` the step cannot be undone, and it says why.
+pub struct Undo { question: str, cmds: Vec<Vec<str>> = [], checks: Vec<Check> = [] }
+/// What undoing a command needs to know from before it: trees of what was staged and of the files it
+/// throws away, and the hash and upstream of what it deletes.
+struct Was { head: str, branch: str, busy: str, clean: bool, staged: str = "", copy: str = "", kept: str = "", hash: str = "", upstream: str = "", note: str = "" }
+
+const HEAD_AT: [str; 4] = ["rev-parse", "-q", "--verify", "HEAD"]
+const BRANCH_AT: [str; 4] = ["symbolic-ref", "-q", "--short", "HEAD"]
+const SHELF_AT: [str; 4] = ["rev-parse", "-q", "--verify", "refs/stash"]
+
+fn words(a: [str; 4]) -> Vec<str> { let v: Vec<str> = []; for w in a { v.push(w.clone()) }; v }
+fn says(root: str, args: Vec<str>) -> str needs { std.sys.Process } { git_or_empty(root, args).trim() }
+
+/// The files that commands which discard changes name.
+fn paths_of(cmds: Vec<Vec<str>>) -> Vec<str> {
+    let v: Vec<str> = []
+    for c in cmds {
+        let from: u64 = c.find_index({ w => w == "--" }) ?? c.len()
+        for i in from + 1..c.len() { if !v.contains(c[i]) { v.push(c[i].clone()) } }
+    }
+    v
+}
+
+fn with_paths(args: Vec<str>, paths: Vec<str>) -> Vec<str> {
+    let v: Vec<str> = args.clone()
+    v.push("--")
+    for p in paths { v.push(p.clone()) }
+    v
+}
+
+/// Staging happens all the time, so it does not ask git for more than it needs.
+fn stages(args: Vec<str>) -> bool { args[0] == "add" || args[0] == "reset" || args[0] == "apply" }
+fn discards(args: Vec<str>) -> bool { args[0] == "clean" || args[0] == "restore" || args[0] == "rm" }
+
+/// Keeps the files as they are on disk in the repository, as a tree that nothing points to: git removes
+/// it after some weeks. The index is not touched.
+fn keep_copy(root: str, paths: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("sh")
+    cmd.cwd = root.clone()
+    cmd.args = ["-c", "f=$$(git rev-parse --absolute-git-dir)/gitseeker.$$$$ || exit 1; export GIT_INDEX_FILE=\"$$f\"; git update-index --add --remove -- \"$$@\" && git write-tree; s=$$?; rm -f \"$$f\"; exit $$s", "sh"]
+    for p in paths { cmd.args.push(p.clone()) }
+    match run(cmd) { .Ok(tree) => .Ok(tree.trim()), .Err(e) => .Err(e) }
+}
+
+/// Looks before `cmds` run. Fails if they would throw away files that cannot be kept.
+fn look(a: App, cmds: Vec<Vec<str>>) -> Result<Was, str> needs { std.sys.Process } {
+    let args: Vec<str> = cmds[0].clone()
+    if stages(args) { return .Ok(Was { head: "", branch: "", busy: "", clean: false, staged: says(a.root, ["write-tree"]) }) }
+    let w: Was = Was { head: says(a.root, words(HEAD_AT)), branch: says(a.root, words(BRANCH_AT)), busy: a.head.busy.clone(), clean: a.files.is_empty() }
+    match args[0] {
+        "branch" => {
+            w.hash = says(a.root, ["rev-parse", "-q", "--verify", "refs/heads/${args[2]}"])
+            w.upstream = says(a.root, ["for-each-ref", "--format=%(upstream:short)", "refs/heads/${args[2]}"])
+        },
+        "stash" => {
+            w.hash = says(a.root, ["rev-parse", "-q", "--verify", if args.len() > 2 && args[1] != "push" { args[2].clone() } else { "refs/stash" }])
+            if args[1] == "pop" || args[1] == "drop" { w.note = says(a.root, ["log", "-g", "-1", "--format=%gs", args[2].clone()]) }
+        },
+        _ if discards(args) => {
+            w.staged = says(a.root, ["write-tree"])
+            // While files have conflicts there is no tree of what is staged, and the question said so.
+            if !w.staged.is_empty() {
+                let paths: Vec<str> = paths_of(cmds)
+                match keep_copy(a.root, paths) {
+                    .Ok(tree) => { w.copy = tree },
+                    .Err(e) => return .Err("Nothing was discarded, because no copy could be kept: $e"),
+                }
+                w.kept = says(a.root, with_paths(["ls-tree", "HEAD"], paths))
+            }
+        },
+        _ => (),
+    }
+    .Ok(w)
+}
+
+/// How to undo `cmds`, which have run, or `None` if they changed nothing.
+fn undo_of(root: str, cmds: Vec<Vec<str>>, was: Was) -> Option<Undo> needs { std.sys.Process } {
+    let args: Vec<str> = cmds[0].clone()
+    if stages(args) {
+        let now: str = says(root, ["write-tree"])
+        if was.staged.is_empty() || now.is_empty() { return .Some(Undo { question: "What was staged during a conflict cannot be undone." }) }
+        if now == was.staged { return .None }
+        return .Some(Undo { question: "Set what is staged back to how it was before the last step? Your files stay as they are.", cmds: [["read-tree", "--reset", was.staged.clone()]], checks: [Check { args: ["write-tree"], want: now }] })
+    }
+    let head: str = says(root, words(HEAD_AT))
+    let branch: str = says(root, words(BRANCH_AT))
+    let moved: bool = head != was.head
+    let here: Vec<Check> = [Check { args: words(HEAD_AT), want: head.clone() }, Check { args: words(BRANCH_AT), want: branch.clone() }]
+    // `--keep` stops rather than lose a change that is not committed.
+    let back: Vec<Vec<str>> = [["reset", "-q", "--keep", was.head.clone()]]
+    if discards(args) {
+        if was.copy.is_empty() { return .Some(Undo { question: "What was discarded during a conflict cannot be brought back." }) }
+        let paths: Vec<str> = paths_of(cmds)
+        let u: Undo = Undo { question: "Bring back the discarded changes to ${paths[0]}?" }
+        u.checks = [Check { args: with_paths(["status", "--porcelain"], paths), want: "" }, Check { args: with_paths(["ls-tree", "HEAD"], paths), want: was.kept.clone() }]
+        for p in paths {
+            // Git refuses a path that neither side has.
+            let tracked: bool = !says(root, ["ls-files", "--", p.clone()]).is_empty()
+            if tracked || !says(root, ["ls-tree", was.copy.clone(), "--", p.clone()]).is_empty() { u.cmds.push(["restore", "--source=${was.copy}", "--worktree", "--", p.clone()]) }
+            if tracked || !says(root, ["ls-tree", was.staged.clone(), "--", p.clone()]).is_empty() { u.cmds.push(["restore", "--source=${was.staged}", "--staged", "--", p.clone()]) }
+        }
+        return .Some(u)
+    }
+    match args[0] {
+        "commit" if moved && was.busy.is_empty() => {
+            here.push(Check { args: ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"], want: head.clone() })
+            .Some(Undo { question: "Undo the last commit? Its changes stay, staged.", cmds: [if was.head.is_empty() { ["update-ref", "-d", "HEAD"] } else { ["reset", "-q", "--soft", was.head.clone()] }], checks: here })
+        },
+        "rebase" | "am" if moved || branch != was.branch => .Some(Undo { question: "A ${args[0]} cannot be undone here." }),
+        "commit" if moved && (was.busy == "rebase" || was.busy == "am") => .Some(Undo { question: "A commit during a ${was.busy} cannot be undone here." }),
+        "commit" | "merge" | "revert" | "cherry-pick" | "pull" if moved => {
+            let what: str = if args[0] == "commit" { was.busy.clone() } else { args[0].clone() }
+            .Some(Undo { question: "Undo the $what? The branch goes back to where it was before.", cmds: back, checks: here })
+        },
+        "switch" if !was.head.is_empty() && (moved || branch != was.branch) => {
+            let to: Vec<str> = if was.branch.is_empty() { ["switch", "-q", "--detach", was.head.clone()] } else { ["switch", "-q", was.branch.clone()] }
+            if args[1] == "-c" { return .Some(Undo { question: "Remove the new branch ${args[2]} and go back?", cmds: [to, ["branch", "-q", "-d", args[2].clone()]], checks: here }) }
+            .Some(Undo { question: "Go back to ${if was.branch.is_empty() { was.head[0..7].clone() } else { was.branch.clone() }}?", cmds: [to], checks: here })
+        },
+        "branch" => {
+            let u: Undo = Undo { question: "Bring back the branch ${args[2]}?", cmds: [["branch", "--no-track", args[2].clone(), was.hash.clone()]], checks: [Check { args: ["for-each-ref", "refs/heads/${args[2]}"], want: "" }] }
+            if !was.upstream.is_empty() { u.cmds.push(["branch", "-q", "-u", was.upstream.clone(), args[2].clone()]) }
+            .Some(u)
+        },
+        "stash" => {
+            let top: str = says(root, words(SHELF_AT))
+            let on_top: Vec<Check> = [Check { args: words(SHELF_AT), want: top.clone() }]
+            match args[1] {
+                "push" if top == was.hash => .None,
+                "push" => .Some(Undo { question: "Unshelve what you just shelved?", cmds: [["stash", "pop", "-q", "--index"]], checks: on_top }),
+                "drop" => .Some(Undo { question: "Bring back the dropped shelf?", cmds: [["stash", "store", "-m", was.note.clone(), was.hash.clone()]] }),
+                "pop" if was.clean => {
+                    let from: u64 = was.note.find(": ") ?? 0
+                    .Some(Undo { question: "Shelve these changes again?", cmds: [["stash", "push", "-q", "-u", "-m", if from > 0 { was.note[from + 2..was.note.len()].clone() } else { was.note.clone() }]], checks: here })
+                },
+                _ => .Some(Undo { question: "Shelved changes that were applied cannot be taken out again." }),
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// Undoes `u`, unless something has changed that it does not know about.
+fn run_undo(root: str, u: Undo) -> Result<(), str> needs { std.sys.Process } {
+    for c in u.checks {
+        if says(root, c.args) != c.want { return .Err("Something has changed since then, so nothing was undone. Press z again for the step before it") }
+    }
+    for c in u.cmds { if git(root, c) is .Err(e) { return .Err(e) } }
+    .Ok(())
+}

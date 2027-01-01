@@ -21,12 +21,15 @@ A terminal UI for git, written in [Blood](https://blood-lang.org). It opens on w
 
 - **The circle fills as you stage:** `○` not staged, `◐` partly, `●` staged. `◆` commits exist only on your computer.
 - **The button at the top right is the next step:** stage, commit, pull or push, with its key.
-- **`?` opens every command** that works on the selected item. Type to find one, `enter` runs it.
+- **`?` opens every command** that works on the selected item. `j` and `k` move, `/` finds one by name, `enter` runs it.
 - **Diffs are side by side** when the window has room: blue for changed lines, green for added, grey for removed, with the changed words marked. Both sides read on without gaps, and a change bends from its old place to its new one (in a smooth curve in Rex, Ghostty, kitty and WezTerm, also inside Neovim 0.12 or later with the plugin; in tmux and other terminals the bend is made of characters and has corners). Where a change moved far, its bend gets faint in the middle. `l` gives the diff the whole window.
 - **`v` chooses the style of diffs**, and gitseeker remembers it (in `~/.local/state/gitseeker/style`). *Side by side* is the one above. *Margin* shows the new file in one column, with the old code of each change beside it. *Seam* is one column that splits where lines were edited. *One column* has the old lines above the new ones. Margin needs 130 columns for the diff and the other two 100; with less room you get one column.
 - **You can stage part of a file:** `]` and `[` go from change to change and on to the next file, and `space` stages the one you are on. Its circle works like the one in the list, and you can click it.
 - **Conflicts are settled side by side:** ours, the result and theirs. What git merged by itself is already in the result. `»` or `o` takes ours, `«` or `t` takes theirs, both keep both, `x` keeps neither, and `space` saves the file once all are settled. Nothing is written before that, and never over a file that changed in the meantime. It needs a window of 110 columns.
 - **It fetches by itself**, when it opens and then a minute after each fetch, and `↓` counts what there is to pull. That never deletes a remote branch here; `f` does, for those that are gone on the server.
+- **Pull and push run in the background** too, so you can read on meanwhile. If one fails, press its key again to run it in the terminal, where git can ask for a password.
+- **`z` undoes the last step**, and the one before it after that: staging, a commit or amend, discarded changes, a shelf, a merge, pull or revert, a switch, and a new or deleted branch. It asks first, and does nothing if something else has changed since. Only steps taken in this window count, so discarded changes are gone once you quit. A push, a rebase and a settled conflict cannot be undone.
+- **A merge or rebase that stopped** shows at the top. `m` continues it once the conflicts are settled, `X` cancels it.
 - **`/` seeks everything at once:** files, shelved work, commits and authors.
 - **The mouse works:** click rows, tabs, buttons and keys, click a circle to stage, and scroll either side. To select text, hold `shift` (`option` in some macOS terminals).
 - **Narrow windows** show the list and the diff in turn, so it works in an editor split.
@@ -57,7 +60,7 @@ gitseeker [PATH]
 | Shelved | `space` apply, `u` unshelve (apply and remove), `d` drop |
 | Commits | `space` check out, `t` revert |
 | Branches | `space` check out, `n` new (from any view), `d` delete, `M` merge into current |
-| Anywhere | `p` pull, `P` push, `f` fetch, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
+| Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 
 Commands that may ask for a password, run hooks or open an editor get the whole terminal while they run.
 

@@ -5,7 +5,10 @@ pub enum Act {
     None,
     Quit,
     Refresh,
-    Fetch,
+    /// Talk to a remote in the background.
+    Online { args: Vec<str> },
+    /// Take the last step back.
+    Undo,
     /// Quick commands run in the background, in order, up to the first failure.
     Run { cmds: Vec<Vec<str>> },
     /// Stage or unstage one change of a file.
@@ -25,7 +28,8 @@ pub enum Ask { Commit, Branch, Stash, Seek }
 pub enum Modal {
     None,
     /// Every command that works on the selected item, narrowed by `text`.
-    Palette { text: str, at: u64 },
+    /// Keys move in the list until `/` puts them in the search field.
+    Palette { text: str, at: u64, typing: bool },
     Input { ask: Ask, text: str },
     Confirm { question: str, act: Act },
     /// The styles of diffs. Each shows as soon as it is selected, and `was` is what escape goes back to.
@@ -134,13 +138,17 @@ pub struct App {
     page: u64 = 20,
     modal: Modal = Modal.None,
     message: str = "",
-    /// A fetch runs in the background, and the step of its spinner. If nobody asked for it, it ends
+    /// The steps that can be undone, the last one at the end.
+    undos: Vec<Undo> = [],
+    /// The directory of git itself, which shows an unfinished merge.
+    git_dir: str = "",
+    /// What runs in the background, such as "Fetching", and the step of its spinner. If nobody asked for a fetch, it ends
     /// without a word.
-    fetching: bool = false,
+    online: str = "",
     asked: bool = false,
     spin: u64 = 0,
     /// The last fetch failed, so the next one gets the terminal, where git can ask for a password.
-    by_hand: bool = false,
+    by_hand: str = "",
 }
 
 /// What seeking looks at.
@@ -391,7 +399,8 @@ pub fn App.next_step(a: App) -> (str, str) {
         if f.staged() { staged += 1 }
     }
     let local: u64 = a.unpushed()
-    if conflicts > 0 { ("", "${plural(conflicts, "conflict")} to fix") }
+    if conflicts == 0 && !a.head.busy.is_empty() { ("m", "continue the ${a.head.busy}") }
+    else if conflicts > 0 { ("", "${plural(conflicts, "conflict")} to fix") }
     else if staged > 0 { ("c", "commit ${plural(staged, "file")}") }
     else if !a.files.is_empty() { ("a", "stage ${plural(a.files.len(), "file")}") }
     else if a.head.behind > 0 { ("p", "pull ${plural(a.head.behind, "commit")}") }
@@ -456,8 +465,14 @@ fn commands() -> Vec<Command> {
         Command { code: 'P', key: "P", label: "Push" },
         Command { code: 'p', key: "p", label: "Pull" },
         Command { code: 'f', key: "f", label: "Fetch" },
+        Command { code: 'z', key: "z", label: "Undo the last step" },
+        Command { code: 'm', key: "m", label: "Continue a merge or rebase" },
+        Command { code: 'X', key: "X", label: "Cancel a merge or rebase" },
         Command { code: '/', key: "/", label: "Seek files, commits and authors" },
-        Command { code: 'l', key: "l", label: "Read the diff, or settle conflicts", on: .Some(.File) },
+        Command { code: 'l', key: "l", label: "Read the diff, or settle conflicts" },
+        Command { code: 'J', key: "J", label: "Scroll the diff down" },
+        Command { code: 'K', key: "K", label: "Scroll the diff up" },
+        Command { code: terminal.KEY_TAB, key: "tab", label: "Next group in the list" },
         Command { code: ']', key: "]", label: "Next change" },
         Command { code: '[', key: "[", label: "Previous change" },
         Command { code: 'v', key: "v", label: "Choose the style of diffs" },
@@ -480,17 +495,38 @@ pub fn App.palette(a: App, text: str) -> Vec<Command> {
     v
 }
 
+/// Runs command `at` of `found`. It is about the list, even when the diff had the focus.
+fn App.run_command(mut a: App, found: Vec<Command>, at: u64) -> Act {
+    a.in_main = false
+    if at < found.len() { a.on_key(found[at].code, false) } else { .None }
+}
+
+/// How far a key moves that works in the list of commands and in its search field.
+fn palette_step(code: u32, ctrl: bool) -> i64 {
+    if code == terminal.KEY_DOWN || code == terminal.KEY_TAB || (ctrl && code == 'n') { 1 }
+    else if code == terminal.KEY_UP || (ctrl && code == 'p') { -1 }
+    else { 0 }
+}
+
 fn App.on_palette(mut a: App, text: str, at: u64, code: u32, ctrl: bool) -> Act {
-    if code == terminal.KEY_ESCAPE { return .None }
     let found: Vec<Command> = a.palette(text)
-    if code == terminal.KEY_ENTER {
-        // The command is about the list, even when the diff had the focus.
-        a.in_main = false
-        return if at < found.len() { a.on_key(found[at].code, false) } else { .None }
-    }
-    if code == terminal.KEY_DOWN || code == terminal.KEY_TAB || (ctrl && code == 'n') { a.modal = .Palette { text: text.clone(), at: step(at, 1, found.len()) }; return .None }
-    if code == terminal.KEY_UP || (ctrl && code == 'p') { a.modal = .Palette { text: text.clone(), at: step(at, -1, found.len()) }; return .None }
-    a.modal = .Palette { text: typed(text, code, ctrl), at: 0 }
+    if code == terminal.KEY_ENTER { return a.run_command(found, at) }
+    if code == terminal.KEY_ESCAPE || (code == 'q' && !ctrl) { return .None }
+    let far: i64 = found.len().to_i64()
+    let by: i64 = palette_step(code, ctrl)
+    if !ctrl { by = match vim_key(code) { 'j' => 1, 'k' => -1, 'g' => -far, 'G' => far, _ => by } }
+    a.modal = .Palette { text: text.clone(), at: step(at, by, found.len()), typing: code == '/' && !ctrl }
+    .None
+}
+
+/// The same while the search field has the keys. Escape goes back to the list, which keeps what was found.
+fn App.on_find(mut a: App, text: str, at: u64, code: u32, ctrl: bool) -> Act {
+    let found: Vec<Command> = a.palette(text)
+    if code == terminal.KEY_ENTER { return a.run_command(found, at) }
+    let by: i64 = palette_step(code, ctrl)
+    a.modal = if code == terminal.KEY_ESCAPE { .Palette { text: text.clone(), at, typing: false } }
+        else if by != 0 { .Palette { text: text.clone(), at: step(at, by, found.len()), typing: true } }
+        else { .Palette { text: typed(text, code, ctrl), at: 0, typing: true } }
     .None
 }
 
@@ -511,7 +547,8 @@ fn App.on_mouse(mut a: App, kind: u8, x: u64, y: u64) -> Act {
     let open: bool = !(a.modal is .None)
     if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
         let by: i64 = if kind == terminal.MOUSE_SCROLL_UP { -1 } else { 1 }
-        if open { return .None }
+        // In the lists of a dialog the wheel does what the arrows do.
+        if open { return if a.modal is .Palette { .. } || a.modal is .Styles { .. } { a.on_event(press(if by < 0 { terminal.KEY_UP } else { terminal.KEY_DOWN })) } else { .None } }
         if a.in_main || x >= a.main_x { a.scroll_by(by * 3) } else { a.move_by(by) }
         return .None
     }
@@ -525,7 +562,7 @@ fn App.on_mouse(mut a: App, kind: u8, x: u64, y: u64) -> Act {
         .Key { code } => a.on_event(press(code)),
         .Row { i } => {
             if a.modal is .Palette { text, .. } {
-                a.modal = .Palette { text: text.clone(), at: i }
+                a.modal = .Palette { text: text.clone(), at: i, typing: false }
                 return a.on_event(press(terminal.KEY_ENTER))
             }
             a.at = i
@@ -541,7 +578,25 @@ fn App.on_mouse(mut a: App, kind: u8, x: u64, y: u64) -> Act {
     }
 }
 
+/// Whether `act` has to wait for what runs in the background. A pull changes the files and the branch.
+fn App.waits(a: App, act: Act) -> bool {
+    match a.online {
+        "Pulling" => act is .Run { .. } || act is .Stage { .. } || act is .Settle { .. } || act is .Foreground { .. } || act is .Online { .. } || act is .Undo,
+        "Pushing" => act is .Undo || act is .Online { .. },
+        _ => false,
+    }
+}
+
 pub fn App.on_event(mut a: App, ev: terminal.Event) -> Act {
+    // What was typed stays.
+    let typing: Option<(Ask, str)> = if a.modal is .Input { ask, text } { .Some((ask, text.clone())) } else { .None }
+    let act: Act = a.take(ev)
+    if !a.waits(act) { return act }
+    if typing is .Some(t) { a.modal = .Input { ask: t.0, text: t.1.clone() } }
+    a.say("${a.online}. Try again when that is done")
+}
+
+fn App.take(mut a: App, ev: terminal.Event) -> Act {
     if ev is terminal.Event.Mouse { kind, button, col, row, .. } {
         return if button == 0 || kind != terminal.MOUSE_PRESS { a.on_mouse(kind, col.to_u64(), row.to_u64()) } else { .None }
     }
@@ -555,7 +610,7 @@ pub fn App.on_event(mut a: App, ev: terminal.Event) -> Act {
         // F7 and shift-F7, as in JetBrains editors.
         .None if code == terminal.KEY_F1 + 6 => a.on_key(if (mods & terminal.MOD_SHIFT) != 0 { '[' } else { ']' }, false),
         .None => a.on_key(code, ctrl),
-        .Palette { text, at } => a.on_palette(text, at, code, ctrl),
+        .Palette { text, at, typing } => if typing { a.on_find(text, at, code, ctrl) } else { a.on_palette(text, at, code, ctrl) },
         .Confirm { question, act } => {
             if code == 'y' || code == terminal.KEY_ENTER { return act }
             if code != 'n' && code != 'q' && code != terminal.KEY_ESCAPE { a.modal = .Confirm { question, act } }
@@ -618,6 +673,13 @@ fn vim_key(code: u32) -> u32 {
     else { code }
 }
 
+/// Runs `args` in the background, or on the terminal if that has just failed.
+fn App.go_online(mut a: App, args: Vec<str>) -> Act {
+    if a.by_hand != args[0] { return .Online { args: args.clone() } }
+    a.by_hand = ""
+    .Foreground { args: args.clone() }
+}
+
 fn App.on_key(mut a: App, typed: u32, ctrl: bool) -> Act {
     let half: i64 = std.num.max<u64>(a.page / 2, 1).to_i64()
     if typed == terminal.KEY_PAGE_DOWN || (ctrl && typed == 'd') { a.scroll_by(half); return .None }
@@ -639,8 +701,9 @@ fn App.on_key(mut a: App, typed: u32, ctrl: bool) -> Act {
         return .None
     }
     match code {
+        'q' if a.online == "Pulling" || a.online == "Pushing" => return a.confirm("${a.online}. Quit anyway? It may not finish, and you would not see if it fails.", .Quit),
         'q' => return if a.unsaved() { a.confirm("Quit? What you picked in a conflicted file is not saved yet.", .Quit) } else { .Quit },
-        '?' | ':' => { a.modal = .Palette { text: "", at: 0 }; return .None },
+        '?' | ':' => { a.modal = .Palette { text: "", at: 0, typing: false }; return .None },
         'R' => return .Refresh,
         'J' => { a.scroll_by(3); return .None },
         'K' => { a.scroll_by(-3); return .None },
@@ -670,18 +733,29 @@ fn App.on_key(mut a: App, typed: u32, ctrl: bool) -> Act {
         },
         's' => return if a.files.is_empty() { a.say("Nothing to shelve") } else { a.ask(.Stash) },
         'n' => return a.ask(.Branch),
-        'p' => return .Foreground { args: ["pull"] },
+        'p' => return if a.head.upstream.is_empty() { a.say("This branch does not follow a remote one yet, so there is nothing to pull") } else { a.go_online(["pull"]) },
         'P' => {
-            if !a.head.upstream.is_empty() { return .Foreground { args: ["push"] } }
-            return a.confirm("Publish this branch to origin and track it?", .Foreground { args: ["push", "-u", "origin", "HEAD"] })
+            if !a.head.upstream.is_empty() { return a.go_online(["push"]) }
+            return a.confirm("Publish this branch to origin and track it?", a.go_online(["push", "-u", "origin", "HEAD"]))
         },
         'f' => {
             a.asked = true
-            if a.fetching { return .None }
-            if !a.by_hand { return .Fetch }
-            a.by_hand = false
-            return .Foreground { args: ["fetch", "--all", "--prune"] }
+            return if a.online == "Fetching" { .None } else { a.go_online(["fetch", "--all", "--prune"]) }
         },
+        'z' => {
+            if a.undos.is_empty() { return a.say("Nothing to undo. z takes back what you did here since you opened gitseeker") }
+            let question: str = a.undos[a.undos.len() - 1].question.clone()
+            // Saying why a step cannot be undone needs no answer.
+            return if a.undos[a.undos.len() - 1].cmds.is_empty() { .Undo } else { a.confirm(question, .Undo) }
+        },
+        'm' | 'X' if a.head.busy.is_empty() => return a.say("There is no merge or rebase to ${if code == 'm' { "continue" } else { "cancel" }}"),
+        'm' => {
+            let left: u64 = 0
+            for f in a.files { if f.conflicted() { left += 1 } }
+            if left > 0 { return a.say("${plural(left, "file")} with conflicts left. Settle and stage them first, or press X to cancel the ${a.head.busy}") }
+            return .Foreground { args: [a.head.busy.clone(), "--continue"] }
+        },
+        'X' => return a.confirm("Cancel the ${a.head.busy}? Everything goes back to before it, and what you settled is lost.", .Run { cmds: [[a.head.busy.clone(), "--abort"]] }),
         _ => (),
     }
     if a.at >= a.rows.len() { return .None }
@@ -717,7 +791,7 @@ fn App.on_file_key(mut a: App, code: u32, i: u64) -> Act {
             a.stage_file(i, a.files[i].unstaged())
         },
         'd' => match discard_commands(a.files[i]) {
-            .Some(cmds) => a.confirm("Discard ALL changes to $path? This cannot be undone.", .Run { cmds }),
+            .Some(cmds) => a.confirm(if a.files.find_index({ f => f.conflicted() }) is .Some(_) { "Discard ALL changes to $path? This cannot be undone." } else { "Discard ALL changes to $path? Until you quit, z brings them back." }, .Run { cmds }),
             .None => a.say("Resolve the conflict first: press e to edit, then space to stage"),
         },
         'e' => if a.unsaved() { a.confirm("Edit $path? What you picked in a conflicted file is not saved yet and can be lost.", .Edit { path }) } else { .Edit { path } },
@@ -746,7 +820,7 @@ fn App.on_stash_key(mut a: App, code: u32, name: str) -> Act {
     match code {
         ' ' => .Run { cmds: [["stash", "apply", name.clone()]] },
         'u' => a.confirm("Unshelve $name? It is applied, then removed from the shelf.", .Run { cmds: [["stash", "pop", name.clone()]] }),
-        'd' => a.confirm("Drop $name? This cannot be undone.", .Run { cmds: [["stash", "drop", name.clone()]] }),
+        'd' => a.confirm("Drop $name? Until you quit, z brings it back.", .Run { cmds: [["stash", "drop", name.clone()]] }),
         _ => .None,
     }
 }

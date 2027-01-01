@@ -6,7 +6,8 @@ const DIFF_LIMIT: u64 = 1_000_000
 const NUL: str = "\u{0}"
 
 /// Where HEAD is: `upstream` is empty when the branch tracks nothing.
-pub struct Head { branch: str = "", upstream: str = "", ahead: u64 = 0, behind: u64 = 0 }
+/// `busy` is the git command that waits to be continued or cancelled, such as a merge with conflicts.
+pub struct Head { branch: str = "", upstream: str = "", ahead: u64 = 0, behind: u64 = 0, busy: str = "" }
 /// One `git status` entry: `x` is the index column, `y` the worktree column. `added` and `removed`
 /// count lines against HEAD, both 0 when unknown.
 pub struct File { x: u8, y: u8, path: str, orig: str, added: u64 = 0, removed: u64 = 0 }
@@ -207,6 +208,17 @@ fn git_diff(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
     } catch {
         std.sys.IoError { path, kind } => "$path: $kind",
     }
+}
+
+/// The git command that is not finished, going by the files it leaves in `dir`.
+fn busy_in(dir: str) -> str needs { std.sys.Fs } {
+    // While a rebase stops, there may be a CHERRY_PICK_HEAD too.
+    let signs: [(str, str); 6] = [("rebase-merge", "rebase"), ("rebase-apply/applying", "am"), ("rebase-apply", "rebase"), ("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")]
+    for s in signs {
+        let there: bool = try { std.sys.Fs.exists(std.path.join(dir, s.0))? } catch { std.sys.IoError { .. } => false }
+        if there { return s.1.clone() }
+    }
+    ""
 }
 
 fn load_status(root: str) -> Result<(Head, Vec<File>), str> needs { std.sys.Process } {

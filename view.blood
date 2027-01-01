@@ -77,6 +77,7 @@ fn App.paint_header(mut a: App, mut g: terminal.Grid, r: Rect) {
     let x: u64 = put(mut g, r.x, y, end, "◉ ", ink(t.accent))
     x = put(mut g, x, y, end, clean(dirs[dirs.len() - 1]), bold(ink(t.text)))
     x = put(mut g, x + 1, y, end, " ${clean(a.head.branch)} ", on(t.accent, t.raised))
+    if !a.head.busy.is_empty() { x = put(mut g, x + 1, y, end, " ${a.head.busy} not finished ", on(t.base, t.yellow)) }
     if a.head.ahead > 0 { x = put(mut g, x + 1, y, end, "↑${a.head.ahead}", ink(t.yellow)) }
     if a.head.behind > 0 { x = put(mut g, x + 1, y, end, "↓${a.head.behind}", ink(t.yellow)) }
 
@@ -604,20 +605,21 @@ fn App.paint_margin(mut a: App, mut g: terminal.Grid, row: u64, r: Rect) {
     let t: Theme = a.theme.clone()
     let p: Pair = a.pairs[row]
     let y: u64 = r.y + row - a.scroll
-    if !a.is_code(row) { a.paint_line(mut g, p.left ?? 0, r, y); return }
     let stop: u64 = r.end() - 1
     // The code gets the room it needs, and the margin the rest, or what the old code needs.
-    let least: u64 = std.num.max<u64>(50, std.num.min<u64>(a.longest_old + 10, r.w * 2 / 5))
+    let least: u64 = std.num.max<u64>(50, std.num.min<u64>(a.longest_old + 10, r.w / 3))
     let margin: u64 = r.x + std.num.min<u64>(r.w - 1 - least, std.num.max<u64>(a.longest + 13, MIN_SIDE))
+    // Every row of the code ends at the margin, so that its edge is one straight line.
+    let code: Rect = Rect { x: r.x, y, w: margin + 1 - r.x, h: 1 }
+    let skipped: bool = a.main[p.left ?? 0].kind == .Hunk
+    if !a.is_code(row) && !skipped { a.paint_line(mut g, p.left ?? 0, r, y); return }
     fill(mut g, Rect { x: margin, y, w: stop - margin, h: 1 }, t.base)
+    if skipped { a.paint_line(mut g, p.left ?? 0, code, y); return }
     let note: Option<u64> = if p.left == p.right { .None } else { p.left }
     // Lines that were only removed and have no room in the margin.
     let alone: bool = p.right is .None && a.changes.find_index({ c => c.mid == c.to && c.row <= row && row < c.row + c.rows }) is .Some(_)
     if (if alone { p.left } else { p.right }) is .Some(k) {
-        // Long lines go on over the margin where it is empty.
-        let w: u64 = margin + 1 - r.x
-        if note is .None || alone { w = std.num.clamp<u64>(std.text.str_width(a.main[k].text) + 14, w, r.w) }
-        a.paint_line(mut g, k, Rect { x: r.x, y, w, h: 1 }, y)
+        a.paint_line(mut g, k, code, y)
         // The first line of an edit is in the margin, but its mark is beside the code.
         if a.change_at(k) is .Some(n) { if a.changes[n].mid == k { a.put_mark(mut g, n, r.x + 1, y) } }
     }
@@ -951,13 +953,14 @@ fn App.paint_footer(mut a: App, mut g: terminal.Grid, r: Rect) {
         let _ = a.put_key(mut g, from, r.y, end, "?", "commands", '?')
         end = from - 2
         if !a.in_main && a.merge is .Some(_) { keys = [("l", "settle", 'l'), ("e", "edit", 'e')] }
+        if !a.in_main && !a.head.busy.is_empty() { keys.push(("X", "cancel ${a.head.busy}", 'X')) }
         if a.view != .Branches && a.merge is .None { keys.push(("v", "style", 'v')) }
         if !a.in_main { keys.push(("/", "seek", '/')) }
     }
     let x: u64 = r.x
-    if a.fetching {
+    if !a.online.is_empty() {
         let wheel: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-        x = put(mut g, x + 1, r.y, end, "${wheel[a.spin % 10]} Fetching", ink(a.theme.cyan)) + 2
+        x = put(mut g, x + 1, r.y, end, "${wheel[a.spin % 10]} ${a.online}", ink(a.theme.cyan)) + 2
     }
     for k in keys {
         let to: u64 = a.put_key(mut g, x, r.y, end, k.0, k.1, k.2)
@@ -991,7 +994,7 @@ fn App.open_dialog(mut a: App, mut g: terminal.Grid, title: str, w: u64, h: u64,
 }
 
 /// A text field with the cursor at its end. Shows the end of a text that is too long.
-fn App.paint_field(a: App, mut g: terminal.Grid, r: Rect, text: str, hint: str) {
+fn App.paint_field(a: App, mut g: terminal.Grid, r: Rect, text: str, hint: str, typing: bool = true) {
     fill(mut g, Rect { h: 1, ..r }, a.theme.raised)
     let from: u64 = 0
     while std.text.str_width(text[from..text.len()]) + 3 > r.w {
@@ -1000,17 +1003,18 @@ fn App.paint_field(a: App, mut g: terminal.Grid, r: Rect, text: str, hint: str) 
     }
     let x: u64 = put(mut g, r.x + 1, r.y, r.end() - 1, text[from..text.len()], ink(a.theme.text))
     if text.is_empty() { let _ = put(mut g, x, r.y, r.end() - 1, hint, ink(a.theme.faint)) }
-    terminal.set_cursor(mut g, x, r.y, true)
+    if typing { terminal.set_cursor(mut g, x, r.y, true) }
 }
 
-fn App.paint_palette(mut a: App, mut g: terminal.Grid, text: str, at: u64) {
+fn App.paint_palette(mut a: App, mut g: terminal.Grid, text: str, at: u64, typing: bool) {
     let t: Theme = a.theme.clone()
     let found: Vec<Command> = a.palette(text)
     let all: u64 = a.palette("").len()
-    let r: Rect = a.open_dialog(mut g, "Commands", 62, std.num.min<u64>(all + 5, std.u64.saturating_sub(g.rows, 6)))
-    a.paint_field(mut g, r, text, "Type to find a command")
-    // The last three lines are for what the list cannot say.
-    let room: u64 = std.u64.saturating_sub(r.h, 5)
+    let r: Rect = a.open_dialog(mut g, "Commands", 62, std.num.min<u64>(all + 6, std.u64.saturating_sub(g.rows, 6)))
+    a.paint_field(mut g, r, text, if typing { "Type to find a command" } else { "Press / to find a command" }, typing)
+    if !typing { a.hits.push(Hit { x0: r.x, x1: r.end(), y: r.y, click: .Key { code: '/' } }) }
+    // The last four lines are for what the list cannot say.
+    let room: u64 = std.u64.saturating_sub(r.h, 6)
     let from: u64 = std.num.min<u64>(std.u64.saturating_sub(at, room / 2), std.u64.saturating_sub(found.len(), room))
     for k in 0..std.num.min<u64>(room, found.len()) {
         let i: u64 = from + k
@@ -1021,9 +1025,18 @@ fn App.paint_palette(mut a: App, mut g: terminal.Grid, text: str, at: u64) {
         a.hits.push(Hit { x0: r.x, x1: r.end(), y, click: .Row { i } })
     }
     if found.is_empty() { let _ = put(mut g, r.x + 1, r.y + 2, r.end(), "No command matches", ink(t.muted)) }
-    if r.h >= 6 {
-        let _ = put(mut g, r.x + 1, r.bottom() - 2, r.end(), "j k move   l h diff   J K scroll   tab next group", ink(t.faint))
-        let _ = put(mut g, r.x + 1, r.bottom() - 1, r.end(), "○ ◐ ● staged   ◆ only on this computer   ◇ pushed", ink(t.faint))
+    if r.h >= 7 {
+        // The signs look as they do in the lists.
+        let signs: [(str, str, u32); 5] = [("○", "not staged", t.faint), ("◐", "partly", t.yellow), ("●", "staged", t.green), ("◆", "not pushed", t.yellow), ("◇", "pushed", t.faint)]
+        let x: u64 = r.x + 1
+        for s in signs { x = put(mut g, put(mut g, x, r.bottom() - 3, r.end(), "${s.0} ", ink(s.2)), r.bottom() - 3, r.end(), s.1, ink(t.muted)) + 3 }
+        let y: u64 = r.bottom() - 1
+        x = a.put_key(mut g, r.x, y, r.end(), if typing { "↑ ↓" } else { "j k" }, "move", terminal.KEY_DOWN)
+        if !typing { x = a.put_key(mut g, x + 2, y, r.end(), "/", "find", '/') }
+        x = a.put_key(mut g, x + 2, y, r.end(), "enter", "run", terminal.KEY_ENTER)
+        let _ = a.put_key(mut g, x + 2, y, r.end(), "esc", if typing { "back to the list" } else { "close" }, terminal.KEY_ESCAPE)
+        // The list may go on above or below.
+        if found.len() > room { let _ = put_right(mut g, r.end() - 1, y, "${at + 1} of ${found.len()}", ink(t.muted)) }
     }
 }
 
@@ -1119,7 +1132,7 @@ pub fn App.paint(mut a: App, mut g: terminal.Grid) {
 
     match a.modal {
         .None | .Input { ask: .Seek, .. } => (),
-        .Palette { text, at } => { let s: str = text.clone(); let i: u64 = at; a.paint_palette(mut g, s, i) },
+        .Palette { text, at, typing } => { let s: str = text.clone(); let i: u64 = at; let on: bool = typing; a.paint_palette(mut g, s, i, on) },
         .Styles { .. } => a.paint_styles(mut g),
         .Confirm { question, .. } => {
             let q: str = clean(question)
