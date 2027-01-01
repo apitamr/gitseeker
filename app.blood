@@ -11,6 +11,8 @@ pub enum Act {
     Undo,
     /// Change a commit that is not pushed.
     Rewrite { how: Rewrite },
+    /// Open the message of a commit.
+    Message { hash: str, short: str },
     /// Quick commands run in the background, in order, up to the first failure.
     Run { cmds: Vec<Vec<str>> },
     /// Stage or unstage one change of a file.
@@ -25,7 +27,7 @@ pub enum Act {
 }
 
 @derive(Copy, Eq)
-pub enum Ask { Commit, Branch, Stash, Seek, Reword }
+pub enum Ask { Branch, Stash, Seek }
 
 pub enum Modal {
     None,
@@ -33,6 +35,8 @@ pub enum Modal {
     /// Keys move in the list until `/` puts them in the search field.
     Palette { text: str, at: u64, typing: bool },
     Input { ask: Ask, text: str },
+    /// A commit message.
+    Note { n: Note },
     Confirm { question: str, act: Act },
     /// The styles of diffs. Each shows as soon as it is selected, and `was` is what escape goes back to.
     Styles { was: Style },
@@ -133,6 +137,10 @@ pub struct App {
     merge: Option<u64> = Option<u64>.None,
     merged: bool = false,
     merge_rows: Vec<MergeRow> = [],
+    /// What those are for, since splitting a long file again for each frame is slow: the picks, and the cells of
+    /// a column.
+    merge_picks: str = "",
+    merge_cells: u64 = 0,
     /// The changes in `main`, and the one that keys work on. That one is always in the selected item.
     changes: Vec<Change> = [],
     cur: u64 = 0,
@@ -147,8 +155,10 @@ pub struct App {
     message: str = "",
     /// The steps that can be undone, the last one at the end.
     undos: Vec<Undo> = [],
-    /// The commit whose title is being typed.
-    editing: Commit = Commit { hash: "", short: "", author: "", age: "", subject: "" },
+    /// A message that is not committed yet.
+    draft: Note = Note {},
+    /// The commit to select after the next reload, if it got another hash.
+    wanted: str = "",
     /// The directory of git itself, which shows an unfinished merge.
     git_dir: str = "",
     /// What runs in the background, such as "Fetching", and the step of its spinner. If nobody asked for a fetch, it ends
@@ -310,10 +320,19 @@ pub fn App.lay_out(mut a: App, style: Style) {
     a.laid = style
     // Side by side, each change is shorter by the lines that share a row.
     let saved: u64 = 0
-    a.merge_rows = []
+    if !a.merged { a.merge_rows = [] }
     if a.merged {
         let .Some(n) = a.merge else { return }
-        a.merge_rows = a.merges[n].rows()
+        let picks: str = std.text.join(a.merges[n].picks, ",")
+        let room: u64 = merge_room(a.room)
+        if a.merge_rows.is_empty() || picks != a.merge_picks || room != a.merge_cells {
+            // In another width, the part at the top stays there.
+            let part: Option<u64> = if room != a.merge_cells && a.scroll > 0 && a.scroll < a.merge_rows.len() { .Some(a.merge_rows[a.scroll].part) } else { .None }
+            a.merge_rows = a.merges[n].rows(room)
+            a.merge_picks = picks
+            a.merge_cells = room
+            if part is .Some(p) { a.scroll = a.merge_rows.find_index({ m => m.part == p }) ?? 0 }
+        }
         // Here the changes are the conflicts.
         a.changes = []
         for i in 0..a.merge_rows.len() {
@@ -506,10 +525,12 @@ fn commands() -> Vec<Command> {
         Command { code: 'd', key: "d", label: "Drop this shelf", on: .Some(.Stash) },
         Command { code: ' ', key: "space", label: "Check out this commit", on: .Some(.Commit) },
         Command { code: 't', key: "t", label: "Revert this commit", on: .Some(.Commit) },
-        Command { code: 'r', key: "r", label: "Change the title of this commit", on: .Some(.Commit) },
+        Command { code: 'r', key: "r", label: "Change the message of this commit", on: .Some(.Commit) },
         Command { code: 'i', key: "i", label: "Insert what is staged into this commit", on: .Some(.Commit) },
         Command { code: 'S', key: "S", label: "Squash this commit into the one below", on: .Some(.Commit) },
         Command { code: 'd', key: "d", label: "Drop this commit", on: .Some(.Commit) },
+        Command { code: '+', key: "+", label: "Move this commit up, to a newer place", on: .Some(.Commit) },
+        Command { code: '-', key: "-", label: "Move this commit down, to an older place", on: .Some(.Commit) },
         Command { code: ' ', key: "space", label: "Check out this branch", on: .Some(.Branch) },
         Command { code: 'M', key: "M", label: "Merge this branch into the current one", on: .Some(.Branch) },
         Command { code: 'd', key: "d", label: "Delete this branch", on: .Some(.Branch) },
@@ -599,6 +620,9 @@ fn typed(text: str, code: u32, ctrl: bool) -> str {
     next
 }
 
+/// What a click on the key for ctrl-s sends: a click has no ctrl.
+const SEND: u32 = 0x10FFFF
+
 fn press(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
 
 fn App.on_mouse(mut a: App, kind: u8, x: u64, y: u64) -> Act {
@@ -649,8 +673,10 @@ fn App.waits(a: App, act: Act) -> bool {
 pub fn App.on_event(mut a: App, ev: terminal.Event) -> Act {
     // What was typed stays.
     let typing: Option<(Ask, str)> = if a.modal is .Input { ask, text } { .Some((ask, text.clone())) } else { .None }
+    let note: Option<Note> = if a.modal is .Note { n } { .Some(n.clone()) } else { .None }
     let act: Act = a.take(ev)
     if !a.waits(act) { return act }
+    if note is .Some(n) { a.modal = .Note { n: n.clone() } }
     if typing is .Some(t) { a.modal = .Input { ask: t.0, text: t.1.clone() } }
     a.say("${a.online}. Try again when that is done")
 }
@@ -667,6 +693,7 @@ fn App.take(mut a: App, ev: terminal.Event) -> Act {
     a.message = ""
     match std.mem.replace(mut a.modal, Modal.None) {
         // F7 and shift-F7, as in JetBrains editors.
+        .None if (mods & terminal.MOD_SHIFT) != 0 && !a.in_main && a.at < a.rows.len() && a.rows[a.at].kind == .Commit && (code == terminal.KEY_UP || code == terminal.KEY_DOWN) => a.on_key(if code == terminal.KEY_UP { '+' } else { '-' }, false),
         .None if code == terminal.KEY_F1 + 6 => a.on_key(if (mods & terminal.MOD_SHIFT) != 0 { '[' } else { ']' }, false),
         .None => a.on_key(code, ctrl),
         .Palette { text, at, typing } => if typing { a.on_find(text, at, code, ctrl) } else { a.on_palette(text, at, code, ctrl) },
@@ -676,6 +703,7 @@ fn App.take(mut a: App, ev: terminal.Event) -> Act {
             .None
         },
         .Input { ask, text } => a.on_input(ask, text, code, ctrl),
+        .Note { n } => a.on_note(n, if code == SEND { terminal.KEY_ENTER } else { code }, ctrl || code == SEND),
         .Styles { was } => a.on_styles(was, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
     }
 }
@@ -706,10 +734,7 @@ fn App.on_input(mut a: App, ask: Ask, text: str, code: u32, ctrl: bool) -> Act {
             .Seek => .None,
             .Stash => .Run { cmds: [if said.is_empty() { ["stash", "push", "-u"] } else { ["stash", "push", "-u", "-m", said] }] },
             _ if said.is_empty() => a.say("Cancelled: nothing typed"),
-            .Commit => .Foreground { args: ["commit", "-m", said] },
             .Branch => .Run { cmds: [["switch", "-c", said]] },
-            .Reword if said == a.editing.subject => a.say("The title is the same as before"),
-            .Reword => .Rewrite { how: Rewrite { edit: .Reword, hash: a.editing.hash.clone(), text: said } },
         }
     }
     if ask == .Seek && (code == terminal.KEY_DOWN || code == terminal.KEY_UP) {
@@ -791,7 +816,8 @@ fn App.on_key(mut a: App, typed: u32, ctrl: bool) -> Act {
         '/' => { a.in_main = false; a.modal = .Input { ask: .Seek, text: a.filter.clone() }; return .None },
         'c' => {
             if a.files.find_index({ f => f.staged() }) is .None { return a.say("Nothing staged. Press space to stage a file, a for all") }
-            return a.ask(.Commit)
+            a.modal = .Note { n: Note { in_body: false, at: a.draft.title.len(), ..a.draft.clone() } }
+            return .None
         },
         'C' => return .Foreground { args: ["commit"] },
         'A' => return a.confirm("Amend the last commit with the staged changes?", .Foreground { args: ["commit", "--amend", "--no-edit"] }),
@@ -882,12 +908,16 @@ fn App.on_branch_key(mut a: App, code: u32, name: str) -> Act {
 fn App.on_commit_key(mut a: App, code: u32, hash: str, short: str) -> Act {
     match code {
         ' ' => a.confirm("Check out $short? You will not be on a branch.", .Run { cmds: [["switch", "--detach", hash.clone()]] }),
-        'r' | 'S' | 'i' | 'd' => {
+        'r' | 'S' | 'i' | 'd' | '+' | '-' => {
             let c: Commit = a.commits[a.rows[a.at].i].clone()
             let title: str = clean(c.subject)
             if !a.head.busy.is_empty() { return a.say("Finish the ${a.head.busy} first, or cancel it with X") }
             if c.pushed { return a.say("This commit is already pushed, so it stays as it is. t reverts it with a new one") }
-            if code == 'r' { a.editing = c.clone(); a.modal = .Input { ask: .Reword, text: title }; return .None }
+            if code == 'r' { return .Message { hash: c.hash.clone(), short: c.short.clone() } }
+            if code == '+' || code == '-' {
+                if !a.filter.is_empty() { return a.say("Press esc first: the commits between these are not shown") }
+                return .Rewrite { how: Rewrite { edit: if code == '+' { .Up } else { .Down }, hash: c.hash.clone() } }
+            }
             if code == 'i' && a.files.find_index({ f => f.staged() }) is .None { return a.say("Nothing staged. Stage what belongs into this commit first") }
             let (edit, question): (Edit, str) = if code == 'S' { (.Squash, "Put \"$title\" into the commit below it? Both messages are kept.") }
                 else if code == 'i' { (.Fixup, "Insert what is staged into \"$title\"?") }

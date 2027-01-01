@@ -4,16 +4,10 @@
 namespace gitseeker
 
 @derive(Copy, Eq)
-pub enum Edit { Reword, Squash, Drop, Fixup }
-/// `text` is the new title for `Reword`.
+pub enum Edit { Reword, Squash, Drop, Fixup, Up, Down }
+/// `text` is the new message for `Reword`.
 pub struct Rewrite { edit: Edit, hash: str, text: str = "" }
 struct Old { hash: str, tree: str, name: str, mail: str, date: str, message: str }
-
-/// `message` with another title. The title is the first paragraph.
-pub fn retitled(message: str, title: str) -> str {
-    let end: u64 = message.find("\n\n") ?? message.len()
-    "$title${message[end..message.len()]}"
-}
 
 fn title_of(o: Old) -> str { clean(o.message.split("\n")[0]) }
 
@@ -56,20 +50,24 @@ fn merged_tree(root: str, s: Sides) -> Result<Option<str>, str> needs { std.sys.
     }
 }
 
-/// Does `r`, and returns how to undo it. On an error nothing has changed.
+/// Does `r`, and returns how to undo it and the new hash of the commit. On an error nothing has changed.
 /// shortcut: the window waits, some 20 ms for each commit above; move it to the background if that is ever too long.
-fn rewrite(root: str, r: Rewrite) -> Result<Undo, str> needs { std.sys.Process } {
+fn rewrite(root: str, r: Rewrite) -> Result<(Undo, str), str> needs { std.sys.Process } {
     let head: str = says(root, words(HEAD_AT))
     let first: str = r.hash.clone()
-    if r.edit == .Squash {
+    let below: bool = r.edit == .Squash || r.edit == .Down
+    if below {
         first = says(root, ["rev-parse", "-q", "--verify", "${r.hash}^"])
         if first.is_empty() { return .Err("This is the first commit, so there is none below it") }
     }
-    if says(root, ["rev-list", "-n", "1", first.clone(), "--not", "--remotes"]) != first { return .Err("${if r.edit == .Squash { "The commit below it" } else { "This commit" }} is already pushed, so it stays as it is") }
+    if says(root, ["rev-list", "-n", "1", first.clone(), "--not", "--remotes"]) != first { return .Err("${if below { "The commit below it" } else { "This commit" }} is already pushed, so it stays as it is") }
     let base: str = says(root, ["rev-parse", "-q", "--verify", "$first^"])
     if r.edit == .Drop && base.is_empty() { return .Err("The first commit cannot be dropped") }
     let old: Vec<Old> = match load_old(root, base) { .Ok(v) => v, .Err(e) => return .Err(e) }
-    if old.is_empty() || old[0].hash != first || (r.edit == .Squash && (old.len() < 2 || old[1].hash != r.hash)) { return .Err("This commit is not part of the branch any more") }
+    let swap: bool = r.edit == .Up || r.edit == .Down
+    if swap && old.len() == 1 && old[0].hash == first { return .Err("This is the newest commit already") }
+    if swap && base.is_empty() { return .Err("Nothing can go below the first commit") }
+    if old.is_empty() || old[0].hash != first || (below && (old.len() < 2 || old[1].hash != r.hash)) { return .Err("This commit is not part of the branch any more") }
     let sign: bool = says(root, ["config", "--type=bool", "commit.gpgsign"]) == "true"
 
     // The edited commit, and the tree that the commits after it start from.
@@ -78,11 +76,27 @@ fn rewrite(root: str, r: Rewrite) -> Result<Undo, str> needs { std.sys.Process }
     let message: str = old[0].message.clone()
     let done: u64 = 1
     let staged: str = ""
+    let moved: str = ""
     match r.edit {
-        .Reword => { message = retitled(message, r.text) },
+        .Reword => { message = r.text.clone() },
         .Squash => {
             tree = old[1].tree.clone()
             message = "${message.trim_end()}\n\n${old[1].message}"
+            done = 2
+        },
+        .Up | .Down => {
+            // The newer one goes first, and then the older one on top, which makes the same files as before.
+            let low: str = says(root, ["rev-parse", "$base^{tree}"])
+            match merged_tree(root, Sides { base: first.clone(), ours: base.clone(), theirs: old[1].hash.clone() }) {
+                .Ok(t) => match t {
+                    .Some(h) if h == low && old[1].tree != old[0].tree => return .Err("\"${title_of(old[1])}\" takes back \"${title_of(old[0])}\", so they cannot change places. Nothing was changed"),
+                    .Some(h) => { at = match make_commit(root, old[1], h, base, old[1].message, sign) { .Ok(c) => c, .Err(e) => return .Err(e) } },
+                    .None => return .Err("\"${title_of(old[1])}\" builds on \"${title_of(old[0])}\", so they cannot change places. Nothing was changed"),
+                },
+                .Err(e) => return .Err(e),
+            }
+            moved = at.clone()
+            tree = old[1].tree.clone()
             done = 2
         },
         .Drop => { tree = says(root, ["rev-parse", "$base^{tree}"]) },
@@ -95,7 +109,8 @@ fn rewrite(root: str, r: Rewrite) -> Result<Undo, str> needs { std.sys.Process }
             }
         },
     }
-    if r.edit != .Drop { at = match make_commit(root, old[0], tree, base, message, sign) { .Ok(h) => h, .Err(e) => return .Err(e) } }
+    if r.edit != .Drop { at = match make_commit(root, old[0], tree, if swap { at.clone() } else { base.clone() }, message, sign) { .Ok(h) => h, .Err(e) => return .Err(e) } }
+    if r.edit != .Down { moved = at.clone() }
     for i in done..old.len() {
         let (from, to): (str, str) = (old[i - 1].tree.clone(), old[i].tree.clone())
         let next: str = tree.clone()
@@ -122,11 +137,11 @@ fn rewrite(root: str, r: Rewrite) -> Result<Undo, str> needs { std.sys.Process }
         return .Err(e)
     }
     let local: Vec<str> = ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"]
-    let what: str = match r.edit { .Reword => "Bring back the old message?", .Squash => "Make these two commits again?", .Drop => "Bring back the dropped commit?", .Fixup => "Take the staged changes out of that commit again?" }
-    .Ok(Undo {
+    let what: str = match r.edit { .Reword => "Bring back the old message?", .Squash => "Make these two commits again?", .Drop => "Bring back the dropped commit?", .Fixup => "Take the staged changes out of that commit again?", .Up | .Down => "Move the commit back?" }
+    .Ok((Undo {
         question: what,
         // Unlike `reset --keep`, this leaves what is staged as it is. It stops at the first one that fails.
         cmds: if r.edit == .Drop { [["read-tree", "-m", "-u", at.clone(), head.clone()], ["update-ref", "HEAD", head, at.clone()]] } else { [["reset", "-q", "--soft", head]] },
         checks: [Check { args: words(HEAD_AT), want: at.clone() }, Check { args: words(BRANCH_AT), want: says(root, words(BRANCH_AT)) }, Check { args: local.clone(), want: says(root, local) }],
-    })
+    }, if r.edit == .Drop { "" } else { moved }))
 }

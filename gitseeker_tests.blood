@@ -165,7 +165,7 @@ test "keys in the diff do not touch the selected file" {
 
 test "paint fits every size, and hides escape codes in names" {
     let a: App = app_with([file(' ', 'M', "d/ev\u{1b}[31mil"), file('?', '?', "日本語.txt")])
-    a.modal = .Input { ask: .Commit, text: "日本語".replace("日", "a long message that does not fit in the box at all, not even close to it ") }
+    a.modal = .Input { ask: .Branch, text: "日本語".replace("日", "a long message that does not fit in the box at all, not even close to it ") }
     a.main = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-const a = \"日本\"\n+const b = 2 // no\n")
     for size in [(1u64, 1u64), (40u64, 10u64), (89u64, 24u64), (200u64, 60u64)] {
         for focus in [false, true] {
@@ -870,7 +870,7 @@ test "pull and push: in the background, and a pull keeps the rest waiting" {
     let _ = a.on_event(key('c'))
     let _ = a.on_event(key('x'))
     assert a.on_event(key(terminal.KEY_ENTER)) is .None
-    assert if a.modal is .Input { text, .. } { text == "x" } else { false }
+    assert note_in(a) == "x|/"
     a.online = ""
     assert a.on_event(key(terminal.KEY_ENTER)) is .Foreground { .. }
     a.online = "Pushing"
@@ -1117,12 +1117,105 @@ test "side by side: no side is empty at the top, wherever one scrolls" {
     }
 }
 
-test "a new title keeps the rest of the message" {
-    assert retitled("old\n\nbody\n\nmore\n", "new") == "new\n\nbody\n\nmore\n"
-    // A title on two lines is one title.
-    assert retitled("old\ntitle\n\nbody\n", "new") == "new\n\nbody\n"
-    assert retitled("old\n", "new") == "new"
-    assert retitled("", "new") == "new"
+/// The note that is being written, with `|` at the cursor.
+fn note_in(a: App) -> str {
+    let .Note { n } = a.modal else { return "no note" }
+    if n.in_body { "${n.title}/${n.body[0..n.at]}|${n.body[n.at..n.body.len()]}" } else { "${n.title[0..n.at]}|${n.title[n.at..n.title.len()]}/${n.body}" }
+}
+
+fn type_in(mut a: App, text: str) { for c in text.chars() { let _ = a.on_event(key(c)) } }
+
+test "messages: the title is the first paragraph, and nothing else changes" {
+    for m in ["title", "title\n\nbody\n\nmore\n  in", "title\n\n\u{1F600}"] { assert note_of(m).message() == m && note_of("$m\n").was == m }
+    let n: Note = note_of("one\ntwo\n\n\nbody\n\n")
+    assert n.title == "one two" && n.body == "body" && n.at == 7
+}
+
+test "messages: an empty line is one row" {
+    assert rows_of("", 20).len() == 1 && rows_of("a\n\nb\n", 20).len() == 4
+    assert row_at(rows_of("a\n\nb", 20), 2) == 1 && row_at(rows_of("a\n\nb", 20), 3) == 2
+}
+
+test "messages: a title, a description, and all keys to edit them" {
+    let a: App = app_with([file('M', ' ', "a")])
+    a.cols = 100
+    assert a.on_event(key('c')) is .None
+    type_in(mut a, "Fix it")
+    for k in [terminal.KEY_LEFT, terminal.KEY_LEFT, terminal.KEY_BACKSPACE] { let _ = a.on_event(key(k)) }
+    assert note_in(a) == "Fix|it/"
+    let _ = a.on_event(key(terminal.KEY_HOME))
+    let _ = a.on_event(key(terminal.KEY_DELETE))
+    type_in(mut a, "é")
+    assert note_in(a) == "é|ixit/"
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    type_in(mut a, "one two")
+    let _ = a.on_event(key(terminal.KEY_ENTER))
+    type_in(mut a, "日本")
+    assert note_in(a) == "éixit/one two\n日本|"
+    let _ = a.on_event(key(terminal.KEY_UP))
+    assert note_in(a) == "éixit/one |two\n日本"
+    let _ = a.on_event(key(terminal.KEY_DOWN))
+    assert note_in(a) == "éixit/one two\n日本|"
+    let _ = a.on_event(terminal.Event.Key { code: 'w', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS })
+    let _ = a.on_event(key(terminal.KEY_BACKSPACE))
+    assert note_in(a) == "éixit/one two|"
+    // Above the first row is the title.
+    let _ = a.on_event(key(terminal.KEY_UP))
+    assert note_in(a) == "éixit|/one two"
+    let act: Act = a.on_event(key(terminal.KEY_ENTER))
+    let .Foreground { args } = act else { assert false; return }
+    assert std.text.join(args, "|") == "commit|-m|éixit|-m|one two"
+    // Without a description there is no second paragraph. Ctrl-s works in both fields.
+    a.draft = Note {}
+    let _ = a.on_event(key('c'))
+    type_in(mut a, "t")
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    let .Foreground { args: short } = a.on_event(terminal.Event.Key { code: 's', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }) else { assert false; return }
+    assert std.text.join(short, "|") == "commit|-m|t"
+}
+
+test "messages: what was typed is never lost" {
+    let a: App = app_with([file('M', ' ', "a")])
+    a.cols = 100
+    let _ = a.on_event(key('c'))
+    a.paste("Title\r\n\r\nline\tone\r\nline two\u{1b}[31m")
+    assert note_in(a) == "Title/line    one\nline two[31m|"
+    let _ = a.on_event(key(terminal.KEY_ESCAPE))
+    assert a.modal is .None
+    let _ = a.on_event(key('c'))
+    assert note_in(a) == "Title|/line    one\nline two[31m"
+    // A description alone is not a commit.
+    let _ = a.on_event(terminal.Event.Key { code: 'u', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS })
+    assert a.on_event(key(terminal.KEY_ENTER)) is .None && note_in(a).starts_with("|/line") && a.message.contains("title")
+    // A pull in the background makes it wait.
+    type_in(mut a, "T")
+    a.online = "Pulling"
+    assert a.on_event(key(terminal.KEY_ENTER)) is .None && note_in(a).starts_with("T|/line")
+    a.modal = .Input { ask: .Branch, text: "a" }
+    a.paste("b\n")
+    assert a.modal is .Input { text: "ab", .. }
+}
+
+test "messages: the cursor is where the next key goes, in any window" {
+    let words: str = "some words that go on "
+    for cols in [60u64, 78, 200] {
+        for rows in [10u64, 30] {
+            let a: App = app_with([file('M', ' ', "a")])
+            let g: terminal.Grid = terminal.new_grid(cols, rows)
+            a.paint(mut g)
+            let _ = a.on_event(key('c'))
+            type_in(mut a, words.repeat(4))
+            let _ = a.on_event(key(terminal.KEY_TAB))
+            for _ in 0..3u64 { type_in(mut a, words.repeat(9)); let _ = a.on_event(key(terminal.KEY_ENTER)) }
+            type_in(mut a, "ab")
+            let _ = a.on_event(key(terminal.KEY_LEFT))
+            a.paint(mut g)
+            let (x, y): (u64, u64) = (g.cursor_col, g.cursor_row)
+            assert terminal.cell_text(g, x - 1, y) == "a" && terminal.cell_text(g, x, y) == "b"
+            // All of the description can be reached, and every row fits.
+            for c in rows_of(words.repeat(9), a.note_room()) { assert c.1 - c.0 <= a.note_room() }
+        }
+    }
 }
 
 test "a pushed commit is not edited, a local one is, after a question" {
@@ -1133,8 +1226,9 @@ test "a pushed commit is not edited, a local one is, after a question" {
             a.commits = [Commit { hash: "abc", short: "a", author: "t", age: "1 day ago", subject: "one", pushed }]
             a.view = .History
             a.rebuild("")
-            assert a.on_event(key(k)) is .None
-            assert (a.modal is .None) == pushed && a.message.contains("already pushed") == pushed
+            let act: Act = a.on_event(key(k))
+            assert act is .None || (k == 'r' && act is .Message { .. })
+            assert (a.modal is .None && act is .None) == pushed && a.message.contains("already pushed") == pushed
         }
     }
 }
@@ -1318,4 +1412,38 @@ test "folders: discarding asks, drops what is new first, and refuses conflicts" 
     b.at = 1
     let _ = b.on_event(key('d'))
     assert b.modal is .None && b.message.contains("conflicts")
+}
+
+/// What is in `cuts` of `lines`, with each line whole again.
+fn whole(cuts: Vec<Cut>, lines: Vec<DiffLine>) -> Vec<str> {
+    let v: Vec<str> = []
+    for c in cuts { if c.from == 0 { v.push("") }; let n: u64 = v.len() - 1; v[n].push(lines[c.line].text[c.from..c.to]) }
+    v
+}
+
+test "conflicts: long lines go on in the next row, on each side by itself" {
+    let long: str = "call(first, second, third, 日本語) + ".repeat(6)
+    let ours: str = "a $long\nours $long\nb\n"
+    let theirs: str = "a $long\ntheirs\nb\n"
+    let text: str = "a $long\n<<<<<<< HEAD\nours $long\n=======\ntheirs\n>>>>>>> x\nb\n"
+    let .Some(m) = merge_of("x.ts", Versions { text, ours: ours.clone(), theirs: theirs.clone() }) else { assert false; return }
+    for pick in ["", "o", "t", "x"] {
+        if !pick.is_empty() { m.picks[0] = pick.clone() }
+        for w in [110u64, 160, 320, 0] {
+            let room: u64 = merge_room(w)
+            let (left, mid, right): (Vec<Cut>, Vec<Cut>, Vec<Cut>) = ([], [], [])
+            for r in m.rows(room) {
+                if r.left is .Some(c) { left.push(c) }
+                if r.mid is .Some(c) { mid.push(c) }
+                if r.right is .Some(c) { right.push(c) }
+                // What is the same everywhere stays beside itself.
+                if m.parts[r.part].block is .None { assert r.left is .Some(_) && r.mid is .Some(_) && r.right is .Some(_) }
+            }
+            for c in left { let l: DiffLine = c.show(m.left); assert room == 0 || std.text.str_width(l.text) + l.indent <= room }
+            assert std.text.join(whole(left, m.left), "\n") == ours.trim_end()
+            assert std.text.join(whole(right, m.right), "\n") == theirs.trim_end()
+            let result: str = match pick { "o" => ours.trim_end(), "t" => theirs.trim_end(), _ => "a $long\nb" }
+            assert std.text.join(whole(mid, m.mid), "\n") == result
+        }
+    }
 }

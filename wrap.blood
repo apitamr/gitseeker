@@ -40,33 +40,51 @@ fn piece(l: DiffLine, lo: u64, hi: u64) -> DiffLine {
 /// `l` in pieces of at most `room` cells, or whole if `room` is 0. They go on after a space or a
 /// sign between words if there is one, a little further in than the line itself.
 pub fn split_line(l: DiffLine, room: u64) -> Vec<DiffLine> {
-    if room == 0 || l.text.len() <= room || std.text.str_width(l.text) <= room { return [l.clone()] }
+    if fits(l.text, room) { return [l.clone()] }
+    let indent: u64 = if is_code_line(l) { hang(l.text, room) } else { 0 }
     let v: Vec<DiffLine> = []
-    let indent: u64 = 0
-    if is_code_line(l) {
-        while l.text.byte(indent) == ' ' && indent + 1 < l.text.len() { indent += 1 }
-        indent = if indent + 2 > room / 2 { 2 } else { indent + 2 }
-    }
+    for c in cuts(l.text, room, indent, MAX_PIECES) { v.push(part_of(l, c, indent)) }
+    v
+}
+
+fn fits(text: str, room: u64) -> bool { room == 0 || text.len() <= room || std.text.str_width(text) <= room }
+
+/// How far in the rows after the first one are.
+pub fn hang(text: str, room: u64) -> u64 {
+    let n: u64 = 0
+    while n + 1 < text.len() && text.byte(n) == ' ' { n += 1 }
+    if n + 2 > room / 2 { 2 } else { n + 2 }
+}
+
+/// Piece `c` of `l`, which goes on `indent` cells in if it is not the first one.
+pub fn part_of(l: DiffLine, c: (u64, u64), indent: u64) -> DiffLine {
+    let p: DiffLine = piece(l, c.0, c.1)
+    p.no_eol = l.no_eol && c.1 == l.text.len()
+    if c.0 > 0 { p.more = true; p.no = 0; p.other = 0; p.indent = indent }
+    p
+}
+
+/// The pieces of `text` for rows of `room` cells, all but the first with `indent` less, and at most `most`.
+pub fn cuts(text: str, room: u64, indent: u64, most: u64) -> Vec<(u64, u64)> {
+    if fits(text, room) { return [(0, text.len())] }
+    let v: Vec<(u64, u64)> = []
     let lo: u64 = 0
-    while lo < l.text.len() {
+    while lo < text.len() {
         let left: u64 = if lo == 0 { room } else { std.num.max<u64>(room - indent, 2) }
         let hi: u64 = lo
         let after: u64 = lo
-        while hi < l.text.len() && v.len() + 1 < MAX_PIECES {
+        while hi < text.len() && v.len() + 1 < most {
             let next: u64 = hi + 1
-            while !l.text.is_char_boundary(next) { next += 1 }
-            let w: u64 = std.text.str_width(l.text[hi..next])
+            while !text.is_char_boundary(next) { next += 1 }
+            let w: u64 = std.text.str_width(text[hi..next])
             if w > left { break }
             left -= w
             hi = next
-            match l.text.byte(hi - 1) { ' ' | ',' | ';' | '(' | '{' | '[' | '/' => { after = hi }, _ => () }
+            match text.byte(hi - 1) { ' ' | ',' | ';' | '(' | '{' | '[' | '/' => { after = hi }, _ => () }
         }
-        if v.len() + 1 == MAX_PIECES { hi = l.text.len() }
-        else if hi < l.text.len() && after > lo + (hi - lo) / 2 { hi = after }
-        let p: DiffLine = piece(l, lo, hi)
-        p.no_eol = l.no_eol && hi == l.text.len()
-        if lo > 0 { p.more = true; p.no = 0; p.other = 0; p.indent = indent }
-        v.push(p)
+        if v.len() + 1 == most { hi = text.len() }
+        else if hi < text.len() && after > lo + (hi - lo) / 2 { hi = after }
+        v.push((lo, hi))
         lo = hi
     }
     v

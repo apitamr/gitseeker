@@ -23,9 +23,28 @@ pub struct Merge {
     blocks: Vec<Block>, parts: Vec<Part>, picks: Vec<str>,
 }
 
-/// Row `k` of a part, with the line of the file the result has there and its number.
+/// Bytes `from..to` of a line: all of it, or a piece that fits into a row.
 @derive(Copy)
-pub struct MergeRow { part: u64, k: u64, mid: Option<u64>, no: u64 }
+pub struct Cut { line: u64, from: u64, to: u64, indent: u64 }
+
+fn Cut.show(c: Cut, lines: Vec<DiffLine>) -> DiffLine { part_of(lines[c.line], (c.from, c.to), c.indent) }
+
+/// Row `k` of a part, with what each side has there and the number of the line in the result.
+pub struct MergeRow { part: u64, k: u64, left: Option<Cut>, mid: Option<Cut>, right: Option<Cut>, no: u64 }
+
+/// Lines `which`, in pieces of at most `room` cells.
+fn cut_lines(lines: Vec<DiffLine>, which: Vec<u64>, room: u64) -> Vec<Cut> {
+    let v: Vec<Cut> = []
+    for line in which {
+        let text: str = lines[line].text.clone()
+        let indent: u64 = hang(text, room)
+        for c in cuts(text, room, indent, MAX_PIECES) { v.push(Cut { line, from: c.0, to: c.1, indent }) }
+    }
+    v
+}
+
+fn Range.all(r: Range) -> Vec<u64> { let v: Vec<u64> = []; for k in r.from..r.to { v.push(k) }; v }
+fn nth(v: Vec<Cut>, k: u64) -> Option<Cut> { if k < v.len() { .Some(v[k]) } else { .None } }
 
 /// The lines of `text`. Unlike `lines()` they keep their carriage returns.
 fn raw_lines(text: str) -> Vec<str> {
@@ -322,18 +341,21 @@ pub fn Merge.result(m: Merge) -> str {
     out
 }
 
-pub fn Merge.rows(m: Merge) -> Vec<MergeRow> {
+/// The rows of the file, for columns of `room` cells, or with whole lines if that is 0. Each side goes on at once
+/// after its own lines: the sides only start together in each part.
+pub fn Merge.rows(m: Merge, room: u64) -> Vec<MergeRow> {
     let v: Vec<MergeRow> = []
     let no: u64 = 0
     for i in 0..m.parts.len() {
         let p: Part = m.parts[i].clone()
-        let lines: Vec<u64> = []
-        if p.block is .Some(n) { lines = m.picked(n) } else { for k in p.mid.from..p.mid.to { lines.push(k) } }
+        let left: Vec<Cut> = cut_lines(m.left, p.left.all(), room)
+        let mid: Vec<Cut> = cut_lines(m.mid, if p.block is .Some(n) { m.picked(n) } else { p.mid.all() }, room)
+        let right: Vec<Cut> = cut_lines(m.right, p.right.all(), room)
         // An open block needs a row to say so.
-        let tall: u64 = std.num.max<u64>(std.num.max<u64>(p.left.len(), p.right.len()), std.num.max<u64>(lines.len(), if p.block is .Some(_) { 1 } else { 0 }))
+        let tall: u64 = std.num.max<u64>(std.num.max<u64>(left.len(), right.len()), std.num.max<u64>(mid.len(), if p.block is .Some(_) { 1 } else { 0 }))
         for k in 0..tall {
-            if k < lines.len() { no += 1 }
-            v.push(MergeRow { part: i, k, mid: if k < lines.len() { .Some(lines[k]) } else { .None }, no })
+            if nth(mid, k) is .Some(c) { if c.from == 0 { no += 1 } }
+            v.push(MergeRow { part: i, k, left: nth(left, k), mid: nth(mid, k), right: nth(right, k), no })
         }
     }
     v

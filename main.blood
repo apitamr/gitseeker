@@ -13,7 +13,7 @@ const REST_NS: u64 = 1_920_000_000_000
 const USAGE: str = "usage: gitseeker [PATH]\n\nA terminal UI for git. Press ? inside it for the keys.\n"
 
 fn reload(mut a: App) needs { std.sys.Process, std.sys.Fs } {
-    let key: str = a.key()
+    let key: str = if a.wanted.is_empty() { a.key() } else { std.mem.take(mut a.wanted) }
     match load_status(a.root) {
         .Ok(s) => { let (head, files) = s; a.head = head; a.files = files; a.head.busy = busy_in(a.git_dir) },
         .Err(e) => { a.message = e },
@@ -50,6 +50,7 @@ fn load_main(mut a: App) needs { std.sys.Process, std.sys.Fs } {
     let fresh: bool = false
     a.main = []
     a.main_own = 0
+    a.merge_rows = []
     if a.at < a.rows.len() {
         let i: u64 = a.rows[a.at].i
         a.main = match a.rows[a.at].kind {
@@ -354,6 +355,11 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
             // Whatever happened to the window, the pictures may be gone.
             if ev is terminal.Event.Resize { .. } || ev is terminal.Event.Focus { .. } { drawn = "" }
             if ev is terminal.Event.Focus { gained } { if gained { stale = true } }
+            if ev is terminal.Event.Paste { span } {
+                let from: u64 = span.off.to_u64()
+                a.paste(std.text.from_utf8_lossy(screen.rx.view_of()[from..from + span.len.to_u64()]))
+                continue
+            }
             let job: Vec<str> = []
             let ran: Vec<Vec<str>> = []
             let was: Was = Was { head: "", branch: "", busy: "", clean: false }
@@ -377,11 +383,19 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
                     continue
                 },
                 .Undo => undo_last(mut a),
+                .Message { hash, short } => {
+                    match git(a.root, ["log", "-1", "--no-show-signature", "--encoding=UTF-8", "--format=%B", hash.clone()]) {
+                        .Ok(m) => { a.modal = .Note { n: Note { hash: hash.clone(), short: short.clone(), ..note_of(m) } } },
+                        .Err(e) => { a.message = e },
+                    }
+                    continue
+                },
                 .Rewrite { how } => match rewrite(a.root, how) {
-                    .Ok(u) => {
+                    .Ok(done) => {
+                        let (u, hash) = done
                         a.undos.push(u)
-                        // The commit is another one now, so the selection has to find it by its place.
-                        a.message = match how.edit { .Reword => "The title is changed", .Squash => "Squashed", .Drop => "Dropped", .Fixup => "Inserted into the commit" }
+                        if !hash.is_empty() { a.wanted = "c$hash" }
+                        a.message = match how.edit { .Reword => "The message is changed", .Squash => "Squashed", .Drop => "Dropped", .Fixup => "Inserted into the commit", .Up => "Moved up. z takes it back", .Down => "Moved down. z takes it back" }
                     },
                     .Err(e) => { a.message = e },
                 },
@@ -426,7 +440,10 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
                 drawn = ""
                 let _ = terminal.Host.close(move host)
                 a.message = run_in_terminal(a.root, job)
-                if !ran.is_empty() { a.learn(ran, was) }
+                if !ran.is_empty() {
+                    if ran[0][0] == "commit" && says(a.root, words(HEAD_AT)) != was.head { a.draft = Note {} }
+                    a.learn(ran, was)
+                }
                 host = terminal.Host.open_options(opts)
                 let now: terminal.Winsize = host.size()
                 screen = terminal.Screen.from_caps(caps, ui.tokens.Theme.Dark, now.ws_col, now.ws_row)
