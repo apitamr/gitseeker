@@ -285,6 +285,16 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
             app.modal = .Input { ask: .Seek, text: app.filter.clone() }
         },
         'H' => return .Some(app.open_file_history()),
+        'w' => {
+            app.no_space = !app.no_space
+            app.by_line = false
+            app.message = if app.no_space {
+                "Whitespace changes are hidden. w shows them"
+            } else {
+                "Whitespace changes are shown"
+            }
+            return .Some(.Refresh)
+        },
         'J' => app.scroll_by(3),
         'K' => app.scroll_by(-3),
         'l' if app.in_diff => if !app.in_line_mode() { app.enter_line_mode() },

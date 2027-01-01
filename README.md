@@ -51,7 +51,7 @@ gitseeker PATH
 | Move | `j` `k` up and down, in Work within a group; `tab` next group; `g` `G` top and bottom |
 | Changes | `space` stage or unstage a file or folder, `a` all, `` ` `` folders or one list, `enter` fold a folder, `c` commit, `C` commit in your editor, `A` amend, `d` discard, `e` edit, `s` shelve everything (`git stash`) |
 | A file | `H` every commit that changed it, also before it moved; `b` blame: who last changed each line (`enter` opens that commit, `]` `[` go to the next one). Both work in a diff too |
-| Diff | `l` or `enter` goes in, `h` or `esc` comes back; `J` `K`, `ctrl-d` `ctrl-u` scroll it from the list; `v` chooses the style |
+| Diff | `l` or `enter` goes in, `h` or `esc` comes back; `J` `K`, `ctrl-d` `ctrl-u` scroll it from the list; `v` chooses the style, `w` hides whitespace changes or shows them |
 | In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage it; `enter` picks lines: `j` `k` next and previous line, `space` stage or unstage it, `h` back to whole changes |
 | Find in a diff | `/` in the diff, `n` `N` next and previous match, `esc` ends it |
 | In a conflict | `]` `[` next and previous, `o` ours, `t` theirs, `x` neither (press again to undo), `space` save and stage, `e` edit by hand |

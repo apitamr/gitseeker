@@ -30,12 +30,13 @@ pub fn parse_blame(out: str, path: str) -> Vec<DiffLine> {
 
 /// The file as it is on disk, or as it was in `rev`.
 /// shortcut: the window waits, some seconds for a file with a very long history; move it to the background then.
-fn load_blame(root: str, rev: str, path: str) -> Vec<DiffLine> needs { std.sys.Process } {
-    let v: Vec<DiffLine> = [note_line(.Title, "Who last changed $path"), note_line(.Text, "")]
+fn load_blame(root: str, b: Blame, no_space: bool) -> Vec<DiffLine> needs { std.sys.Process } {
+    let v: Vec<DiffLine> = [note_line(.Title, "Who last changed ${b.path}"), note_line(.Text, "")]
     let args: Vec<str> = ["blame", "-c", "-l", "--date=relative"]
-    if !rev.is_empty() { args.push(rev.clone()) }
-    match git(root, with_paths(args, [path.clone()])) {
-        .Ok(out) => append(mut v, parse_blame(out, path)),
+    if no_space { args.push("-w") }
+    if !b.rev.is_empty() { args.push(b.rev.clone()) }
+    match git(root, with_paths(args, [b.path.clone()])) {
+        .Ok(out) => append(mut v, parse_blame(out, b.path)),
         .Err(e) => v.push(note_line(.Text, e)),
     }
     v

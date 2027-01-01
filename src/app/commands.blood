@@ -66,6 +66,7 @@ fn commands() -> Vec<Command> {
         Command { code: ']', key: "]", label: "Next change" },
         Command { code: '[', key: "[", label: "Previous change" },
         Command { code: 'v', key: "v", label: "Choose the style of diffs" },
+        Command { code: 'w', key: "w", label: "Hide or show whitespace changes" },
         Command { code: '`', key: "`", label: "Show changes in folders, or as one list" },
         Command { code: '1', key: "1", label: "Go to Work" },
         Command { code: '2', key: "2", label: "Go to History" },

@@ -149,3 +149,13 @@ test "copy: the whole path, hash or name of the row" {
     app.open_view(.Branches)
     assert app.on_event(key('y')) is .Copy { text: "feat/x" }
 }
+
+test "whitespace: w hides the changes, and the footer says so until w shows them" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let grid: terminal.Grid = terminal.new_grid(150, 20)
+    assert app.on_event(key('w')) is .Refresh && app.no_space
+    app.message = ""
+    app.paint(mut grid)
+    assert grid_text(grid).contains("show whitespace")
+    assert app.on_event(key('w')) is .Refresh && !app.no_space
+}

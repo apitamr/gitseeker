@@ -202,6 +202,7 @@ fn App.footer_hints(app: App) -> Vec<Hint> {
     if (app.view != .Branches || app.compare != .Off) && app.merge is .None && !app.in_blame() {
         keys.push(hint("v", "style", 'v'))
     }
+    if app.no_space { keys.push(hint("w", "show whitespace", 'w')) }
     if !app.in_diff || !app.three_way { keys.push(hint("/", if app.in_diff { "find" } else { "seek" }, '/')) }
     keys
 }

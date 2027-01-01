@@ -31,6 +31,8 @@ fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.rebuild(key)
 }
 
+fn App.look(app: App) -> Look { Look { fill: app.fill_lines, no_space: app.no_space } }
+
 /// shortcut: a folder shows only its first files, as each costs a git run; load more on scrolling if that is missed.
 const FOLLOWING: u64 = 8
 
@@ -39,7 +41,7 @@ fn folder_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     let files: Vec<u64> = app.files_in_folder(app.cursor)
     for k in 0..std.num.min<u64>(files.len(), FOLLOWING) {
         if k > 0 { v.push(note_line(.Text, "")) }
-        append(mut v, file_diff(app.root, app.files[files[k]], files[k], app.fill_lines))
+        append(mut v, file_diff(app.root, app.files[files[k]], files[k], app.look()))
     }
     if files.len() > FOLLOWING {
         v.push(note_line(.Text, ""))
@@ -71,7 +73,7 @@ fn App.add_following_files(mut app: App) needs { std.sys.Process } {
         if app.rows[k].kind == .Folder { continue }
         let n: u64 = app.rows[k].i
         app.diff.push(note_line(.Text, ""))
-        append(mut app.diff, file_diff(app.root, app.files[n], n, app.fill_lines))
+        append(mut app.diff, file_diff(app.root, app.files[n], n, app.look()))
     }
 }
 
@@ -83,18 +85,18 @@ fn App.branch_side(app: App, ref: str, name: str) -> Vec<DiffLine> needs { std.s
     }
     if app.compare == .Off { return branch_log(app.root, ref, name) }
     if ref == own { return [note_line(.Title, "You are on $name. Select another branch to compare it with")] }
-    if app.compare == .Mine { branch_diff(app.root, ref, own, app.fill_lines) }
-    else { branch_diff(app.root, own, ref, app.fill_lines) }
+    if app.compare == .Mine { branch_diff(app.root, ref, own, app.look()) }
+    else { branch_diff(app.root, own, ref, app.look()) }
 }
 
 fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
-    if app.in_blame() { return load_blame(app.root, app.blame.rev, app.blame.path) }
+    if app.in_blame() { return load_blame(app.root, app.blame, app.no_space) }
     let i: u64 = app.rows[app.cursor].i
     match app.rows[app.cursor].kind {
-        .File => file_diff(app.root, app.files[i], i, app.fill_lines),
+        .File => file_diff(app.root, app.files[i], i, app.look()),
         .Folder => folder_diff(app),
-        .Stash => stash_diff(app.root, app.stashes[i], app.fill_lines),
-        .Commit => commit_diff(app.root, app.commit_at(i).hash, app.commit_at(i).paths, app.fill_lines),
+        .Stash => stash_diff(app.root, app.stashes[i], app.look()),
+        .Commit => commit_diff(app.root, app.commit_at(i).hash, app.commit_at(i).paths, app.look()),
         .Branch => app.branch_side("refs/heads/${app.branches[i].name}", app.branches[i].name),
         .Remote => app.branch_side("refs/remotes/${app.remotes[i].name}", app.remotes[i].name),
         .Heading => [],

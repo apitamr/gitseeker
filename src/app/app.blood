@@ -133,6 +133,7 @@ pub struct App {
     covered: Vec<Rect> = [],
     scroll: u64 = 0,
     fill_lines: u64 = 0,
+    no_space: bool = false,
     // `style` is the chosen one, and `layout` the one that fits the window.
     style: Style = Style.Sides,
     layout: Style = Style.One,
