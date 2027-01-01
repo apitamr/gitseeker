@@ -12,7 +12,7 @@ fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
         .Err(e) => { app.message = e },
     }
     app.stashes = load_stashes(app.root)
-    app.commits = load_commits(app.root)
+    app.commits = load_commits(app.root, app.commit_limit)
     app.branches = load_branches(app.root)
     app.remotes = load_remotes(app.root, app.branches)
     app.merges.retain({ m => app.files.any({ f => f.path == m.path && f.conflicted() }) })
@@ -115,4 +115,15 @@ fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process,
         shown = now
     }
     load_diff(mut app)
+}
+
+/// Reads older commits once the cursor comes near the last one.
+fn load_older(mut app: App) needs { std.sys.Process } {
+    while app.wants_older() {
+        let key: str = app.selected_key()
+        app.commit_limit *= 4
+        app.commits = load_commits(app.root, app.commit_limit)
+        app.rebuild(key)
+        if app.filter.is_empty() || app.commit_limit >= SEEK_LIMIT { return }
+    }
 }

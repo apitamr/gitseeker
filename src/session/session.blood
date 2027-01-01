@@ -77,6 +77,7 @@ fn Watch.update(mut w: Watch, mut app: App, now: u64) needs { std.sys.Process, s
         w.refresh_at = now + REFRESH_NS
         w.stale = true
     }
+    load_older(mut app)
     sync_diff(mut app, mut w.item, w.stale)
     if app.style != w.style {
         w.style = app.style

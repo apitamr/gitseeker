@@ -2,6 +2,9 @@ namespace gitseeker
 
 pub const COMMIT_LIMIT: u64 = 300
 
+/// shortcut: seeking goes back this far by itself, and further with each G; let git search if that is missed.
+const SEEK_LIMIT: u64 = 19_200
+
 /// `rewritten` says that the branch on the server is an older version of this one, with nothing new in it.
 pub struct Head {
     branch: str = "",
@@ -172,13 +175,13 @@ fn load_branches(root: str) -> Vec<Branch> needs { std.sys.Process } {
     ))
 }
 
-fn load_commits(root: str) -> Vec<Commit> needs { std.sys.Process } {
+fn load_commits(root: str, limit: u64) -> Vec<Commit> needs { std.sys.Process } {
     let all: Vec<Commit> = parse_commits(git_or_empty(
         root,
-        ["log", "--no-color", "--no-show-signature", "-n", "$COMMIT_LIMIT", "--format=%H%x00%h%x00%an%x00%ar%x00%s"],
+        ["log", "--no-color", "--no-show-signature", "-n", "$limit", "--format=%H%x00%h%x00%an%x00%ar%x00%s"],
     ))
     let unpushed: Set<str> = Set.new<str>()
-    for h in git_or_empty(root, ["rev-list", "-n", "$COMMIT_LIMIT", "HEAD", "--not", "--remotes"]).lines() {
+    for h in git_or_empty(root, ["rev-list", "-n", "$limit", "HEAD", "--not", "--remotes"]).lines() {
         let _ = unpushed.insert(h.clone())
     }
     for c in mut all { c.pushed = !unpushed.contains(c.hash) }

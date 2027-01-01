@@ -84,6 +84,7 @@ pub struct App {
     files: Vec<File> = [],
     stashes: Vec<Stash> = [],
     commits: Vec<Commit> = [],
+    commit_limit: u64 = COMMIT_LIMIT,
     branches: Vec<Branch> = [],
     remotes: Vec<Remote> = [],
     view: View = View.Work,

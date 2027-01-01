@@ -124,3 +124,17 @@ test "groups: j and k stay in one, tab goes on and comes back to the same item" 
     let _ = b.on_event(key(terminal.KEY_TAB))
     assert b.cursor == 0
 }
+
+test "history: asks for older commits near the end, and only while there can be more" {
+    let app: App = app_with([])
+    app.page = 20
+    for i in 0..COMMIT_LIMIT { app.commits.push(commit("h$i", "work", true)) }
+    app.open_view(.History)
+    assert !app.wants_older()
+    let _ = app.on_event(key('G'))
+    assert app.wants_older()
+    app.commit_limit = 4 * COMMIT_LIMIT
+    assert !app.wants_older()
+    app.open_view(.Work)
+    assert !app.wants_older() && app.commit_limit == COMMIT_LIMIT
+}

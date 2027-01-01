@@ -163,8 +163,13 @@ fn App.seek(mut app: App, text: str) {
 
 fn App.open_view(mut app: App, view: View) {
     app.view = view
+    app.commit_limit = COMMIT_LIMIT
     app.in_diff = false
     app.filter = ""
     app.cursor = 0
     app.rebuild("")
+}
+
+pub fn App.wants_older(app: App) -> bool {
+    app.view == .History && app.commits.len() >= app.commit_limit && app.cursor + app.page >= app.rows.len()
 }
