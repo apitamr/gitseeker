@@ -43,3 +43,14 @@ test "context: a long addition keeps what fills the other side, the rest is as u
     assert v.len() == 14 + 10 + 20 && v[v.len() - 1].text == "line50"
     assert trim_context(all, 80).len() == 14 + 10 + 3
 }
+
+test "context: a gap of three lines is shown, and a longer one is folded" {
+    for gap in 9..11u64 {
+        let text: str = "diff --git a/x b/x\n@@ -1,20 +1,22 @@\n+first\n"
+        for i in 0..gap { text = "$text line$i\n" }
+        text = "$text+second\n"
+        for i in gap..20 { text = "$text line$i\n" }
+        let v: Vec<DiffLine> = trim_context(parse_diff(text), 60)
+        assert v.any({ l => l.kind == .Hunk }) == (gap == 10)
+    }
+}

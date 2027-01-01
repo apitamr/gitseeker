@@ -210,6 +210,9 @@ fn leaves_hole(c: Change, fill: u64) -> bool {
 
 const CONTEXT: u64 = 3
 
+/// A gap this small is shown: both sides have to line up again at a fold, which can take more rows than it saves.
+const SMALL_GAP: u64 = 3
+
 /// Keeps the extra context only where a long change would leave the other side empty.
 fn trim_context(v: Vec<DiffLine>, fill: u64) -> Vec<DiffLine> {
     let out: Vec<DiffLine> = []
@@ -232,7 +235,7 @@ fn trim_context(v: Vec<DiffLine>, fill: u64) -> Vec<DiffLine> {
         let to: u64 = i
         while to < v.len() && v[to].kind == .Same { to += 1 }
         let before: u64 = if next < all.len() && all[next].from == to { CONTEXT } else { 0 }
-        if to - i <= after + before + 1 {
+        if to - i <= after + before + SMALL_GAP {
             append(mut out, v[i..to].to_vec())
         } else {
             append(mut out, v[i..i + after].to_vec())

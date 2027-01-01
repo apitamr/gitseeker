@@ -53,7 +53,10 @@ fn git_diff(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
 
 fn plain_diff(args: Vec<str>, more: Vec<str>) -> Vec<str> {
     let v: Vec<str> = args.clone()
-    append(mut v, ["--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"])
+    append(
+        mut v,
+        ["--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--inter-hunk-context=$SMALL_GAP"],
+    )
     append(mut v, more.clone())
     v
 }

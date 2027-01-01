@@ -56,13 +56,18 @@ class Terminal:
 
 os.mkdir(repo)
 git("init", "-q", "-b", "main")
-write("one\ntwo\nthree\n")
+same = "".join(f"same {i}\n" for i in range(9))
+write("one\n" + same)
 git("add", ".")
 git("commit", "-qm", "first")
-write("ONE\ntwo\nthree\nfour\nfive\n")
+write("ONE\n" + same + "four\nfive\n")
 
 t = Terminal()
 t.shows("a.txt")
+t.shows("five")
+if "⋯".encode() in t.seen:
+    sys.exit("FAIL a gap of three lines is folded")
+print("ok   a small gap is not folded")
 t.press("l")
 t.shows("lines")
 t.press("\r]")  # Pick lines, in the second change.
