@@ -217,3 +217,13 @@ test "side by side: no side is empty at the top, wherever one scrolls" {
         }
     }
 }
+
+test "side by side: both sides have the same room for code, also in a very wide window" {
+    let app: App = app_with([])
+    for w in [100u64, 161, 430] {
+        app.diff_width = w
+        let v: Vec<u64> = app.text_widths(parse_diff("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"), .Sides)
+        let (old, new): (u64, u64) = (v[v.len() - 2], v[v.len() - 1])
+        assert old > w / 3 && new >= old && new <= old + 2
+    }
+}

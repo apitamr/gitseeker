@@ -3,9 +3,8 @@ namespace gitseeker
 pub const SIDE_COLS: u64 = 100
 pub const MARGIN_COLS: u64 = 130
 pub const MERGE_COLS: u64 = 110
-const SIDE_LIMIT: u64 = 104
 
-fn side_width(w: u64) -> u64 { std.num.min<u64>(std.u64.saturating_sub(w, 20) / 2, SIDE_LIMIT) }
+fn side_width(w: u64) -> u64 { std.u64.saturating_sub(w, 20) / 2 }
 
 /// Depends on the window only. If it followed the code, the split would jump from file to file.
 fn code_width(w: u64) -> u64 { w / 2 }
