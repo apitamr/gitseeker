@@ -111,6 +111,10 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
     keys
 }
 
+fn App.compare_hint(app: App) -> Hint {
+    hint("=", match app.compare { .Off => "compare", .Mine => "the other way", .Theirs => "its log" }, '=')
+}
+
 fn App.item_hints(app: App) -> Vec<Hint> {
     if app.cursor >= app.rows.len() { return [] }
     let row: Row = app.rows[app.cursor].clone()
@@ -151,17 +155,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         ],
         .Branch => [
             hint("space", "check out", ' '),
-            hint(
-                "=",
-                if app.compare == .Mine {
-                    "the other way"
-                } else if app.compare == .Theirs {
-                    "its log"
-                } else {
-                    "compare"
-                },
-                '=',
-            ),
+            app.compare_hint(),
             hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
@@ -170,21 +164,18 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         ],
         .Remote => [
             hint("space", "check out", ' '),
-            hint(
-                "=",
-                if app.compare == .Mine {
-                    "the other way"
-                } else if app.compare == .Theirs {
-                    "its log"
-                } else {
-                    "compare"
-                },
-                '=',
-            ),
+            app.compare_hint(),
             hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
             hint("d", "delete on the server", 'd'),
+        ],
+        .Tag => [
+            hint("space", "check out", ' '),
+            hint("u", "push", 'u'),
+            app.compare_hint(),
+            hint("o", "its commits", 'o'),
+            hint("d", "delete", 'd'),
         ],
         .Heading => [],
     }
@@ -298,6 +289,7 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
             text,
             "feature/name",
         ),
+        .Input { ask: .Tag, text } => app.paint_input(mut grid, "Tag ${app.about[1]}", text, "v1.0.0"),
         .Input { text, .. } => app.paint_input(
             mut grid,
             "Shelve ${plural(app.files_to_shelve(), "file")}",

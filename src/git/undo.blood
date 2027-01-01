@@ -112,6 +112,7 @@ fn take_snapshot(
                 s.note = git_trimmed(root, ["log", "-g", "-1", "--format=%gs", args[2].clone()])
             }
         },
+        "tag" => { s.hash = git_trimmed(root, ["rev-parse", "-q", "--verify", "refs/tags/${tag_name(args)}"]) },
         "push" if args.contains("--delete") => {
             s.note = args[3].replace("refs/heads/", "")
             s.hash = git_trimmed(root, ["rev-parse", "-q", "--verify", "refs/remotes/${args[1]}/${s.note}"])
@@ -232,6 +233,25 @@ fn undo_branch_delete(name: str, was: Snapshot) -> Undo {
     u
 }
 
+fn tag_name(args: Vec<str>) -> str { if args[1] == "-d" { args[2].clone() } else { args[4].clone() } }
+
+fn undo_tag(root: str, args: Vec<str>, was: Snapshot) -> Undo needs { std.sys.Process } {
+    let name: str = tag_name(args)
+    let here: Vec<str> = ["rev-parse", "-q", "--verify", "refs/tags/$name"]
+    if args[1] == "-d" {
+        return Undo {
+            question: "Bring back the tag $name?",
+            cmds: [["update-ref", "refs/tags/$name", was.hash.clone()]],
+            checks: [Check { args: here, want: "" }],
+        }
+    }
+    Undo {
+        question: "Remove the new tag $name?",
+        cmds: [["tag", "-d", name]],
+        checks: [Check { args: here.clone(), want: git_trimmed(root, here) }],
+    }
+}
+
 /// How to undo `cmds`, which have run, or None if they changed nothing.
 fn undo_of(root: str, cmds: Vec<Vec<str>>, was: Snapshot) -> Option<Undo> needs { std.sys.Process } {
     let args: Vec<str> = main_command(cmds)
@@ -269,6 +289,7 @@ fn undo_of(root: str, cmds: Vec<Vec<str>>, was: Snapshot) -> Option<Undo> needs 
         },
         "switch" if moved && !was.head.is_empty() => .Some(undo_switch(args, was, here)),
         "branch" => .Some(undo_branch_delete(args[2], was)),
+        "tag" => .Some(undo_tag(root, args, was)),
         "stash" => undo_shelving(root, args[1], was, here),
         _ => .None,
     }

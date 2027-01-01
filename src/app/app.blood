@@ -26,7 +26,7 @@ fn Online.name(o: Online) -> str {
 }
 
 @derive(Copy, Eq)
-pub enum Ask { Branch, Stash, Seek, Find }
+pub enum Ask { Branch, Stash, Tag, Seek, Find }
 
 pub enum Modal {
     None,
@@ -61,7 +61,7 @@ pub fn Style.needs(s: Style) -> u64 { match s { .One => 0, .Sides | .Seam => SID
 pub enum View { Work, History, Branches }
 
 @derive(Copy, Eq)
-pub enum Kind { Heading, Folder, File, Stash, Commit, Branch, Remote }
+pub enum Kind { Heading, Folder, File, Stash, Commit, Branch, Remote, Tag }
 
 pub struct Row { kind: Kind, i: u64 = 0, label: str = "", path: str = "", depth: u64 = 0 }
 
@@ -109,6 +109,7 @@ pub struct App {
     compare: Compare = Compare.Off,
     branches: Vec<Branch> = [],
     remotes: Vec<Remote> = [],
+    tags: Vec<Tag> = [],
     view: View = View.Work,
     rows: Vec<Row> = [],
     tree_view: bool = false,
@@ -157,7 +158,7 @@ pub struct App {
     cols: u64 = 0,
     page: u64 = 20,
     modal: Modal = Modal.None,
-    // What the open input is about: the paths to shelve. Empty for all of them.
+    // What the open input is about: the paths to shelve, if not all, or the hash of the commit to tag.
     about: Vec<str> = [],
     message: str = "",
     undos: Vec<Undo> = [],

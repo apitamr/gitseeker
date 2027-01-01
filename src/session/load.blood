@@ -26,6 +26,7 @@ fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.load_commits()
     app.branches = load_branches(app.root)
     app.remotes = load_remotes(app.root, app.branches)
+    app.tags = load_tags(app.root)
     app.merges.retain({ m => app.files.any({ f => f.path == m.path && f.conflicted() }) })
     app.merge = .None
     app.rebuild(key)
@@ -77,14 +78,16 @@ fn App.add_following_files(mut app: App) needs { std.sys.Process } {
     }
 }
 
-fn App.branch_side(app: App, ref: str, name: str) -> Vec<DiffLine> needs { std.sys.Process } {
+fn App.branch_side(app: App, ref: str) -> Vec<DiffLine> needs { std.sys.Process } {
     let own: str = if app.head.upstream.is_empty() && branch_of(app.root).is_empty() {
         "HEAD"
     } else {
         "refs/heads/${app.head.branch}"
     }
-    if app.compare == .Off { return branch_log(app.root, ref, name) }
-    if ref == own { return [note_line(.Title, "You are on $name. Select another branch to compare it with")] }
+    if app.compare == .Off { return branch_log(app.root, ref, ref_name(ref)) }
+    if ref == own {
+        return [note_line(.Title, "You are on ${app.head.branch}. Select another branch to compare it with")]
+    }
     if app.compare == .Mine { branch_diff(app.root, ref, own, app.look()) }
     else { branch_diff(app.root, own, ref, app.look()) }
 }
@@ -97,8 +100,7 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
         .Folder => folder_diff(app),
         .Stash => stash_diff(app.root, app.stashes[i], app.look()),
         .Commit => commit_diff(app.root, app.commit_at(i).hash, app.commit_at(i).paths, app.look()),
-        .Branch => app.branch_side("refs/heads/${app.branches[i].name}", app.branches[i].name),
-        .Remote => app.branch_side("refs/remotes/${app.remotes[i].name}", app.remotes[i].name),
+        .Branch | .Remote | .Tag => app.branch_side(app.ref_here()),
         .Heading => [],
     }
 }

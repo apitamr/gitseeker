@@ -12,6 +12,7 @@ fn App.searchable_text(app: App, kind: Kind, i: u64) -> str {
         },
         .Branch => app.branches[i].name.clone(),
         .Remote => app.remotes[i].name.clone(),
+        .Tag => app.tags[i].name.clone(),
         .Heading | .Folder => "",
     }
 }
@@ -25,6 +26,7 @@ pub fn App.selected_key(app: App) -> str {
         .Commit => "c${app.commit_at(i).hash}",
         .Branch => "b${app.branches[i].name}",
         .Remote => "r${app.remotes[i].name}",
+        .Tag => "t${app.tags[i].name}",
         .Folder => "d${app.rows[app.cursor].path}",
         .Heading => "",
     }
@@ -70,6 +72,7 @@ pub fn App.rebuild(mut app: App, key: str) {
         .Branches => {
             app.add_group(.Branch, "Branches", 0, app.branches.len())
             app.add_group(.Remote, "On the server", 0, app.remotes.len())
+            app.add_group(.Tag, "Tags", 0, app.tags.len())
         },
     }
     let keep: u64 = app.cursor
@@ -188,6 +191,7 @@ fn App.copy_row(mut app: App) -> Act {
         .Commit => app.commit_at(i).hash,
         .Branch => app.branches[i].name.clone(),
         .Remote => app.remotes[i].name.clone(),
+        .Tag => app.tags[i].name.clone(),
         .Heading => "",
     }
     if text.is_empty() { .None } else { .Copy { text } }

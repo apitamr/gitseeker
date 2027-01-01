@@ -108,7 +108,7 @@ fn branch_diff(root: str, from: str, to: str, look: Look) -> Vec<DiffLine> needs
     titled_diff(root, title, ["diff"], ["$from...$to", "--"], look)
 }
 
-fn ref_name(ref: str) -> str { ref.replace("refs/heads/", "").replace("refs/remotes/", "") }
+fn ref_name(ref: str) -> str { ref.replace("refs/heads/", "").replace("refs/remotes/", "").replace("refs/tags/", "") }
 
 pub fn graph_lines(log: str, mut v: Vec<DiffLine>) {
     let nodes: Vec<Node> = []

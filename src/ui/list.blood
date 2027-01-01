@@ -179,6 +179,12 @@ fn App.paint_commit(app: App, mut grid: terminal.Grid, c: Commit, y: u64, r: Rec
         else {
             put_right(mut grid, end, y, short_age(c.age), fg(app.theme.faint))
         }
+    for t in app.tags {
+        if t.hash != c.hash { continue }
+        let name: str = clean(t.name)
+        stop = put_right(mut grid, stop - 1, y, name[0..name.floor_char_boundary(20)], fg(app.theme.accent))
+        break
+    }
     app.put_title(mut grid, r.x + 4, y, stop - 1, c.subject, style)
 }
 
@@ -221,6 +227,11 @@ fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect)
             let _ = put(mut grid, r.x + 2, y, end, "◇", fg(theme.faint))
             let stop: u64 = put_right(mut grid, end, y, short_age(app.remotes[row.i].age), fg(theme.faint))
             let _ = put(mut grid, r.x + 4, y, stop - 1, clean(app.remotes[row.i].name), style)
+        },
+        .Tag => {
+            let _ = put(mut grid, r.x + 2, y, end, "#", fg(theme.yellow))
+            let stop: u64 = put_right(mut grid, end, y, short_age(app.tags[row.i].age), fg(theme.faint))
+            let _ = put(mut grid, r.x + 4, y, stop - 1, clean(app.tags[row.i].name), style)
         },
         .Heading => (),
     }

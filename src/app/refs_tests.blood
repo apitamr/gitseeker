@@ -58,3 +58,29 @@ test "compare: = goes one way, the other way, and back to the log" {
         assert app.on_event(key('=')) is .None && app.compare == want
     }
 }
+
+test "tags: T on a commit asks for the name, and a tag has the hash of its commit" {
+    let app: App = app_with([])
+    app.commits = [commit("h1", "work", true)]
+    app.open_view(.History)
+    let _ = app.on_event(key('T'))
+    let typed: Vec<u32> = ['v', '1']
+    for c in typed { let _ = app.on_event(key(c)) }
+    let .Run { cmds } = app.on_event(key(terminal.KEY_ENTER)) else {
+        assert false
+        return
+    }
+    assert cmds == [["tag", "-m", "v1", "--", "v1", "h1"]]
+    app.tags = parse_tags("v1\u{0}tagobject\u{0}h1\u{0}2 days ago\nlight\u{0}h2\u{0}\u{0}3 days ago\n")
+    assert app.tags[0].hash == "h1" && app.tags[1].hash == "h2"
+    let grid: terminal.Grid = terminal.new_grid(120, 14)
+    app.paint(mut grid)
+    assert grid_text(grid).contains("v1") && !grid_text(grid).contains("light")
+    app.open_view(.Branches)
+    let _ = app.on_event(key('u'))
+    let .Remote { args } = app.on_event(key('y')) else {
+        assert false
+        return
+    }
+    assert args == ["push", "origin", "refs/tags/v1"]
+}

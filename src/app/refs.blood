@@ -77,3 +77,44 @@ fn App.next_comparison(mut app: App) -> Act {
     app.compare = match app.compare { .Off => .Mine, .Mine => .Theirs, .Theirs => .Off }
     .None
 }
+
+pub fn App.ref_here(app: App) -> str {
+    let i: u64 = app.rows[app.cursor].i
+    match app.rows[app.cursor].kind {
+        .Branch => "refs/heads/${app.branches[i].name}",
+        .Remote => "refs/remotes/${app.remotes[i].name}",
+        .Tag => "refs/tags/${app.tags[i].name}",
+        _ => "",
+    }
+}
+
+/// The server that the current branch is on, or would be published to.
+fn App.server(app: App) -> str {
+    let end: u64 = app.head.upstream.find("/") ?? 0
+    if end == 0 { "origin" } else { app.head.upstream[0..end].clone() }
+}
+
+fn App.ask_for_tag(mut app: App, c: Commit) -> Act {
+    app.about = [c.hash.clone(), c.short.clone()]
+    app.ask(.Tag)
+}
+
+fn App.on_tag_key(mut app: App, code: u32, name: str) -> Act {
+    match code {
+        ' ' => app.confirm(
+            "Check out $name? You will not be on a branch.",
+            .Run { cmds: [["switch", "--detach", "refs/tags/$name"]] },
+        ),
+        'u' => {
+            let act: Act = app.go_online(["push", app.server(), "refs/tags/$name"])
+            app.confirm("Push the tag $name to ${app.server()}?", act)
+        },
+        'd' => app.confirm(
+            "Delete the tag $name here? A server that has it keeps it.",
+            .Run { cmds: [["tag", "-d", name.clone()]] },
+        ),
+        'o' => app.open_log(Log { rev: "refs/tags/$name", name: name.clone() }),
+        '=' => app.next_comparison(),
+        _ => .None,
+    }
+}

@@ -18,6 +18,8 @@ pub struct File { x: u8, y: u8, path: str, orig: str, added: u64 = 0, removed: u
 pub struct Branch { current: bool, name: str, track: str, upstream: str = "" }
 /// A branch on a server. `name` starts with the remote, and `branch` is what it is called there.
 pub struct Remote { name: str, branch: str, age: str }
+/// `hash` is that of the commit.
+pub struct Tag { name: str, hash: str, age: str }
 pub struct Commit {
     hash: str,
     short: str,
@@ -257,4 +259,16 @@ fn load_file_commits(root: str, limit: u64, rev: str, path: str) -> Vec<Commit> 
         if i < paths.len() && paths[i].0 == v[i].hash { v[i].paths = paths[i].1.clone() }
     }
     v
+}
+
+pub fn parse_tags(out: str) -> Vec<Tag> {
+    records(out, 4).map(
+        { f => Tag { name: f[0].clone(), hash: if f[2].is_empty() { f[1].clone() } else { f[2].clone() }, age: f[3].clone() } },
+    )
+}
+
+/// shortcut: only the newest 1000, as all of them are drawn from one list; load more if older ones are missed.
+fn load_tags(root: str) -> Vec<Tag> needs { std.sys.Process } {
+    let format: str = "--format=%(refname:lstrip=2)%00%(objectname)%00%(*objectname)%00%(creatordate:relative)"
+    parse_tags(git_or_empty(root, ["for-each-ref", "--count=1000", "--sort=-creatordate", format, "refs/tags"]))
 }

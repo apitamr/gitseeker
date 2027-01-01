@@ -9,8 +9,8 @@ fn App.open_blame(mut app: App) -> Act {
     let rev: str = match app.rows[app.cursor].kind {
         .Commit => app.commit_at(i).hash,
         .Stash => app.stashes[i].name.clone(),
-        .Branch | .Remote if app.compare == .Theirs => app.searchable_text(app.rows[app.cursor].kind, i),
-        .Branch | .Remote => "HEAD",
+        .Branch | .Remote | .Tag if app.compare == .Theirs => app.ref_here(),
+        .Branch | .Remote | .Tag => "HEAD",
         _ => "",
     }
     if rev.is_empty() && app.files.any({ f => f.path == path && f.untracked() }) {
