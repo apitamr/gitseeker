@@ -1,8 +1,9 @@
 namespace gitseeker
 
 @derive(Copy, Eq)
-pub enum Edit { Reword, Squash, Drop, Fixup, Up, Down }
-pub struct Rewrite { edit: Edit, hash: str, text: str = "" }
+pub enum Edit { Reword, Squash, Drop, Fixup, Up, Down, TakeOut }
+/// For several commits at once, `all` has the hashes of all of them, the oldest first.
+pub struct Rewrite { edit: Edit, hash: str, text: str = "", all: Vec<str> = [], part: Option<Pick> = Option<Pick>.None }
 struct OldCommit { hash: str, tree: str, name: str, mail: str, date: str, message: str }
 
 fn title_of(o: OldCommit) -> str { clean(o.message.split("\n")[0]) }
@@ -97,6 +98,13 @@ fn plan_rewrite(root: str, r: Rewrite) -> Result<RewritePlan, str> needs { std.s
     if old.is_empty() || old[0].hash != first || (below && (old.len() < 2 || old[1].hash != r.hash)) {
         return .Err("This commit is not part of the branch any more")
     }
+    if r.edit == .Squash &&
+        old[0..std.num.min<u64>(r.all.len(), old.len())].to_vec().any({ o => !r.all.contains(o.hash) }) {
+        return .Err("These commits are not next to each other. Move them together first, with + and -")
+    }
+    if r.all.any({ h => !old.any({ o => o.hash == h }) }) {
+        return .Err("Not all of these are part of the branch any more")
+    }
     let sign: bool = git_trimmed(root, ["config", "--type=bool", "commit.gpgsign"]) == "true"
     .Ok(RewritePlan { first, base, head, sign, old })
 }
@@ -120,8 +128,10 @@ fn tree_with_staged(c: Chain, plan: RewritePlan, staged: str) -> Result<str, str
     merged_tree(c.root, sides)?.ok_or("What is staged does not fit into \"${title_of(plan.old[0])}\": later commits changed the same lines. Nothing was changed")
 }
 
-fn replay(mut c: Chain, old: Vec<OldCommit>, from: u64) -> Result<(), str> needs { std.sys.Process } {
+/// Makes the commits after `from` again, without those in `drop`.
+fn replay(mut c: Chain, old: Vec<OldCommit>, from: u64, drop: Vec<str>) -> Result<(), str> needs { std.sys.Process } {
     for i in from..old.len() {
+        if drop.contains(old[i].hash) { continue }
         let (before, after): (str, str) = (old[i - 1].tree.clone(), old[i].tree.clone())
         let tree: str = c.tree.clone()
         if c.tree == before {
@@ -160,10 +170,11 @@ fn undo_rewrite(root: str, edit: Edit, old: str, new: str) -> Undo needs { std.s
     Undo {
         question: match edit {
             .Reword => "Bring back the old message?",
-            .Squash => "Make these two commits again?",
-            .Drop => "Bring back the dropped commit?",
+            .Squash => "Make separate commits of it again?",
+            .Drop => "Bring back what was dropped?",
             .Fixup => "Take the staged changes out of that commit again?",
             .Up | .Down => "Move the commit back?",
+            .TakeOut => "Put the change back into its commit?",
         },
         cmds: if edit == .Drop {
             [["read-tree", "-m", "-u", new.clone(), old.clone()], ["update-ref", "HEAD", old.clone(), new.clone()]]
@@ -203,16 +214,31 @@ fn rewrite(root: str, r: Rewrite) -> Result<(Undo, str), str> needs { std.sys.Pr
     let old: Vec<OldCommit> = plan.old.clone()
     let base_tree: str = if plan.base.is_empty() { "" } else { git_trimmed(root, ["rev-parse", "${plan.base}^{tree}"]) }
     let chain: Chain = Chain { root: root.clone(), sign: plan.sign, head: plan.base.clone(), tree: base_tree.clone() }
-    let done: u64 = if r.edit == .Squash || r.edit == .Up || r.edit == .Down { 2 } else { 1 }
+    let done: u64 = match r.edit {
+        .Squash => std.num.max<u64>(r.all.len(), 2),
+        .Up | .Down => 2,
+        _ => 1,
+    }
     let staged: str = ""
     let selected: str = ""
     match r.edit {
         .Reword => chain.add(old[0], old[0].tree, r.text)?,
-        .Squash => chain.add(old[0], old[1].tree, "${old[0].message.trim_end()}\n\n${old[1].message}")?,
+        .Squash => {
+            let messages: Vec<str> = old[0..done].to_vec().map({ o => o.message.trim_end() })
+            chain.add(old[0], old[done - 1].tree, std.text.join(messages, "\n\n"))?
+        },
         .Drop => (),
         .Fixup => {
             staged = git(root, ["write-tree"])?.trim()
             let tree: str = tree_with_staged(chain, plan, staged)?
+            chain.add(old[0], tree, old[0].message)?
+        },
+        .TakeOut => {
+            let .Some(part) = r.part else { return .Err("Nothing was chosen") }
+            let tree: str = without_part(root, r.hash, part)?
+            if tree == base_tree {
+                return .Err("Nothing would be left in this commit. Press h, then d drops all of it")
+            }
             chain.add(old[0], tree, old[0].message)?
         },
         .Up | .Down => {
@@ -222,7 +248,7 @@ fn rewrite(root: str, r: Rewrite) -> Result<(Undo, str), str> needs { std.sys.Pr
         },
     }
     if r.edit != .Down { selected = if r.edit == .Drop { "" } else { chain.head.clone() } }
-    replay(mut chain, old, done)?
+    replay(mut chain, old, done, if r.edit == .Drop { r.all } else { [] })?
     if r.edit == .Fixup && chain.tree != staged {
         return .Err("The files would come out different, so nothing was changed")
     }

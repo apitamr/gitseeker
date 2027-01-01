@@ -1,0 +1,120 @@
+namespace gitseeker
+
+pub struct Choice { label: str, about: str, act: Act }
+pub struct Choices { title: str, all: Vec<Choice>, at: u64 = 0 }
+
+fn Choice.new(label: str, about: str, move act: Act) -> Choice {
+    Choice { label: label.clone(), about: about.clone(), act }
+}
+
+/// Asks which of these to do.
+fn App.offer(mut app: App, title: str, move all: Vec<Choice>) -> Act {
+    app.modal = .Choose { c: Choices { title: title.clone(), all } }
+    .None
+}
+
+fn App.on_choices(mut app: App, move c: Choices, code: u32) -> Act {
+    let .Some(to) = choose(c.at, c.all.len(), code) else { return .None }
+    if to.1 { return c.all[to.0].act.clone() }
+    app.modal = .Choose { c: Choices { at: to.0, ..c } }
+    .None
+}
+
+fn App.offer_reset(mut app: App, c: Commit) -> Act {
+    if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }
+    let at: Option<u64> = app.commits.find_index({ own => own.hash == c.hash })
+    if at is .Some(0) { return app.say("${app.head.branch} is at this commit already") }
+    let title: str = if at is .Some(n) {
+        "Take ${plural(n, "commit")} off ${app.head.branch}, back to ${c.short}"
+    } else {
+        "Move ${app.head.branch} to ${c.short}"
+    }
+    app.offer(title, [
+        Choice.new("Keep changes", "they stay in your files, staged", .Run {
+            cmds: [["reset", "-q", "--soft", c.hash.clone()]],
+        }),
+        // Unlike `--hard`, this keeps what is not committed yet, or stops if it cannot.
+        Choice.new("Drop changes", "your files become those of that commit", .Run {
+            cmds: [["reset", "-q", "--keep", c.hash.clone()]],
+        }),
+    ])
+}
+
+fn ignore_choice(label: str, lines: Vec<str>) -> Choice {
+    Choice.new(label, if lines.len() == 1 { lines[0].clone() } else { "${lines.len()} lines in .gitignore" }, .Ignore {
+        lines: lines.clone(),
+        alone: false,
+    })
+}
+
+fn App.offer_ignore(mut app: App, files: Vec<u64>) -> Act {
+    let fresh: Vec<u64> = files.filter({ i => app.files[i].untracked() })
+    if fresh.is_empty() {
+        return app.say("${if files.len() == 1 { "This file is" } else { "These files are" }} in git already, where .gitignore has no effect")
+    }
+    let lines: Vec<str> = fresh.map({ i => ignore_line(app.files[i].path) })
+    let path: str = app.files[fresh[0]].path.clone()
+    let one: bool = fresh.len() == 1
+    let all: Vec<Choice> = [ignore_choice(if one { "This file" } else { "These files" }, lines)]
+    if one {
+        let end: u64 = (std.text.rfind(path, "/") ?? path.len()) + 1
+        if end < path.len() { all.push(ignore_choice("Its folder", [ignore_line(path[0..end].clone())])) }
+        if ending_line(path) is .Some(line) { all.push(ignore_choice("This ending", [line])) }
+    }
+    all.push(Choice.new("Only for me", "not in .gitignore, so others still see it", .Ignore { lines, alone: true }))
+    app.offer("Ignore ${if one { clean(path) } else { plural(fresh.len(), "file") }}", all)
+}
+
+fn App.offer_ignore_folder(mut app: App) -> Act {
+    let path: str = app.rows[app.cursor].path.clone()
+    if path.is_empty() { return app.say("This is the whole project. Select a folder in it") }
+    if !app.files_in_folder(app.cursor).any({ i => app.files[i].untracked() }) {
+        return app.say("This folder is in git already, where .gitignore has no effect")
+    }
+    let lines: Vec<str> = [ignore_line(path)]
+    app.offer("Ignore ${clean(path)}", [
+        ignore_choice("This folder", lines),
+        Choice.new("Only for me", "not in .gitignore, so others still see it", .Ignore { lines, alone: true }),
+    ])
+}
+
+/// The names before and after in the title of a file in a diff.
+fn names_in(title: str) -> (str, str) {
+    let parts: Vec<str> = title.split(" b/")
+    if title.starts_with("a/") && parts.len() == 2 {
+        (parts[0][2..].clone(), parts[1].clone())
+    } else {
+        (title.clone(), "")
+    }
+}
+
+/// What can be done with some of the lines that a commit changed.
+fn App.offer_part(mut app: App, heads: Vec<u64>) -> Act {
+    if app.no_space { return app.say("Press w first: some changes of this commit are hidden") }
+    let i: u64 = heads[0]
+    while i > 0 && app.diff[i].kind != .File { i -= 1 }
+    let (old, new): (str, str) = names_in(app.diff[i].text)
+    let f: File = File { x: 'M', y: ' ', path: if new.is_empty() { old.clone() } else { new.clone() }, orig: "" }
+    if !new.is_empty() && old != new { f.orig = old }
+    let part: Pick = Pick { staged: true, ..pick_lines(app.diff, heads, f) }
+    let c: Commit = app.commit_at(app.rows[app.cursor].i)
+    let hash: str = c.hash.clone()
+    let all: Vec<Choice> = [
+        Choice.new("To my files", "make this change in your files too", .Part {
+            hash: hash.clone(),
+            part: part.clone(),
+            back: false,
+        }),
+        Choice.new("Undo in files", "take this change back in your files", .Part {
+            hash: hash.clone(),
+            part: part.clone(),
+            back: true,
+        }),
+    ]
+    if !c.pushed && !app.in_foreign_log() && app.head.busy.is_empty() {
+        all.push(Choice.new("Out of commit", "it stays in your files, staged for another one", .Rewrite {
+            how: Rewrite { edit: .TakeOut, hash, part: .Some(part) },
+        }))
+    }
+    app.offer("${plural(heads.len(), "line")} of ${clean(f.path)} in ${c.short}", all)
+}

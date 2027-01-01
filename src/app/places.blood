@@ -1,0 +1,61 @@
+namespace gitseeker
+
+/// The folder next to this one that a worktree of `branch` gets by default.
+fn App.worktree_path(app: App, branch: str) -> str { "${app.root}-${branch.replace("/", "-")}" }
+
+fn App.ask_for_worktree(mut app: App, branch: str) -> Act {
+    if app.branches.any({ b => b.current && b.name == branch }) {
+        return app.say("$branch is open here already. Another branch can have a folder of its own")
+    }
+    if app.worktrees.find_index({ w => w.branch == branch }) is .Some(n) {
+        return app.say("$branch has a folder already: ${app.worktrees[n].path}")
+    }
+    app.about = [branch.clone()]
+    app.modal = .Input { ask: .Worktree, text: app.worktree_path(branch) }
+    .None
+}
+
+fn App.open_place(mut app: App, path: str) -> Act {
+    if app.unsaved() { return app.say("What you picked in a conflicted file is not saved yet. Settle it first") }
+    .Open { path: path.clone(), back: false }
+}
+
+fn App.on_worktree_key(mut app: App, code: u32, w: Worktree) -> Act {
+    match code {
+        ' ' if w.here => app.say("This one is open now"),
+        ' ' => app.open_place(w.path),
+        'd' if w.here => app.say("This one is open now. Open another one to remove it from there"),
+        'd' => app.confirm(
+            "Remove the folder ${w.path}? Its branch stays. Git refuses if there is work that is not committed.",
+            .Run { cmds: [["worktree", "remove", w.path.clone()]] },
+        ),
+        _ => .None,
+    }
+}
+
+fn App.on_submodule_key(mut app: App, code: u32, m: Submodule) -> Act {
+    match code {
+        ' ' if !m.ready => app.say("${m.path} is not here yet. Press u to get it"),
+        ' ' => app.open_place(std.path.join(app.root, m.path)),
+        'u' => .Foreground { args: ["submodule", "update", "--init", "--recursive", "--", m.path.clone()] },
+        _ => .None,
+    }
+}
+
+/// Whether esc has nothing left to close here.
+fn App.is_at_top(app: App) -> bool {
+    app.view == .Work && !app.in_diff && app.filter.is_empty() && app.marked.is_empty() && !app.in_blame()
+}
+
+/// The opening and leaving of folders with a repository of their own.
+fn App.on_place_key(mut app: App, code: u32) -> Option<Act> {
+    if code == terminal.KEY_ESCAPE && !app.came_from.is_empty() && app.is_at_top() {
+        if app.unsaved() {
+            return .Some(app.say("What you picked in a conflicted file is not saved yet. Settle it first"))
+        }
+        return .Some(.Open { path: app.came_from[app.came_from.len() - 1].clone(), back: true })
+    }
+    if code != terminal.KEY_ENTER || app.in_diff || app.cursor >= app.rows.len() { return .None }
+    let kind: Kind = app.rows[app.cursor].kind
+    if kind == .Worktree || kind == .Submodule { .Some(app.on_item_key(' ')) } else { .None }
+}

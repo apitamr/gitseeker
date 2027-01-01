@@ -17,7 +17,10 @@ const SEND: u32 = 0x10FFFF
 fn key_event(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
 
 fn App.on_wheel(mut app: App, by: i64, x: u64) -> Act {
-    if app.modal is .Palette { .. } || app.modal is .Styles { .. } || app.modal is .Skins { .. } {
+    if app.modal is .Palette { .. } || app.modal is .Styles { .. } || app.modal is .Choose { .. } ||
+            app.modal is .Skins {
+        ..
+    } {
         return app.on_event(key_event(if by < 0 { terminal.KEY_UP } else { terminal.KEY_DOWN }))
     }
     if app.modal is .None { if app.in_diff || x >= app.diff_x { app.scroll_by(by * 3) } else { app.move_by(by) } }
@@ -42,6 +45,11 @@ fn App.select_row(mut app: App, i: u64) {
 
 fn App.on_click(mut app: App, click: Click) -> Act {
     match click {
+        // What is clicked is the key of gitseeker, whatever the user made of it.
+        .Key { code } if app.modal is .None => {
+            app.message = ""
+            app.on_key(code, false)
+        },
         .Key { code } => app.on_event(key_event(code)),
         .Row { i } => {
             if app.modal is .Palette { text, .. } {
@@ -52,6 +60,7 @@ fn App.on_click(mut app: App, click: Click) -> Act {
                 app.style = STYLES[i]
                 return app.on_event(key_event(terminal.KEY_ENTER))
             }
+            if app.modal is .Choose { c } { return app.on_choices(c.clone(), '1' + i.to_u32()) }
             if app.modal is .Skins { text, .. } {
                 let to: u64 = app.find_skins(text)[i]
                 app.wear(to)
@@ -62,7 +71,8 @@ fn App.on_click(mut app: App, click: Click) -> Act {
         },
         .Toggle { i } => {
             app.select_row(i)
-            app.on_event(key_event(' '))
+            app.message = ""
+            app.on_key(' ', false)
         },
         .Fold { i } => {
             app.in_diff = false
@@ -101,9 +111,11 @@ fn App.key_for(app: App, code: u32, shift: bool) -> Option<u32> {
 
 fn App.waits(app: App, act: Act) -> bool {
     match app.online {
-        .Pulling => act is .Run { .. } || act is .Stage { .. } || act is .Settle { .. } ||
-            act is .Foreground { .. } || act is .Remote { .. } || act is .Rewrite { .. } || act is .Undo,
-        .Pushing => act is .Undo || act is .Rewrite { .. } || act is .Remote { .. },
+        .Pulling => act is .Run { .. } || act is .Each { .. } || act is .Stage { .. } || act is .Settle { .. } ||
+            act is .Foreground { .. } || act is .Shell { .. } || act is .Part { .. } || act is .Bisect { .. } ||
+            act is .Open { .. } || act is .Remote { .. } || act is .Rewrite { .. } ||
+                act is .Undo,
+        .Pushing => act is .Undo || act is .Open { .. } || act is .Rewrite { .. } || act is .Remote { .. },
         _ => false,
     }
 }
@@ -135,9 +147,12 @@ fn App.handle(mut app: App, ev: terminal.Event) -> Act {
     if (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0 { return .None }
     app.message = ""
     match std.mem.replace(mut app.modal, Modal.None) {
-        .None => match app.key_for(code, shift) {
-            .Some(key) => app.on_key(key, false),
-            .None => app.on_key(code, ctrl),
+        .None => {
+            if app.on_own_key(code, ctrl) is .Some(act) { return act }
+            match app.key_for(code, shift) {
+                .Some(key) => app.on_key(key, false),
+                .None => app.on_key(code, ctrl),
+            }
         },
         .Palette { text, at, typing } => if typing {
             app.on_find(text, at, code, ctrl)
@@ -151,6 +166,7 @@ fn App.handle(mut app: App, ev: terminal.Event) -> Act {
         },
         .Input { ask, text } => app.on_input(ask, text, code, ctrl),
         .Note { n } => app.on_note(n, if code == SEND { terminal.KEY_ENTER } else { code }, ctrl || code == SEND),
+        .Choose { c } => app.on_choices(move c, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
         .Styles { was } => app.on_styles(was, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
         .Skins { was, text, typing } => if typing {
             app.on_skin_search(was, text, code, ctrl)
@@ -166,7 +182,7 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .Find if text.is_empty() || !app.find_lines().is_empty() => .None,
         .Find => app.say("No \"$text\" in this diff"),
         .Stash => .Run { cmds: shelve_commands(text, app.about) },
-        .Branch | .Tag if text.is_empty() => app.say("Cancelled: nothing typed"),
+        .Branch | .Tag | .Rename | .Worktree if text.is_empty() => app.say("Cancelled: nothing typed"),
         .Theme => {
             let wrong: str = if text.is_empty() {
                 "Cancelled: nothing typed"
@@ -179,7 +195,16 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
             app.wear_again()
             app.say(wrong)
         },
-        .Branch => .Run { cmds: [["switch", "-c", text.clone()]] },
+        .Branch => {
+            let args: Vec<str> = ["switch", "-c", text.clone()]
+            append(mut args, app.about.clone())
+            .Run { cmds: [args] }
+        },
+        .Worktree => {
+            app.select_next = "w$text"
+            .Run { cmds: [["worktree", "add", "-q", "--", text.clone(), app.about[0].clone()]] }
+        },
+        .Rename => app.rename_branch(app.about[0].clone(), text),
         .Tag => .Run { cmds: [["tag", "-m", text.clone(), "--", text.clone(), app.about[0].clone()]] },
     }
 }
@@ -310,6 +335,7 @@ fn App.step_back(mut app: App) {
     else if app.in_line_mode() { app.by_line = false }
     else if app.in_diff { app.in_diff = false }
     else if !app.filter.is_empty() { app.seek("") }
+    else if !app.marked.is_empty() { app.marked = [] }
     else if app.in_log() { app.close_log() }
     else if app.view != .Work { app.open_view(.Work) }
 }
@@ -386,6 +412,9 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
             app.in_diff = false
             app.modal = .Input { ask: .Seek, text: app.filter.clone() }
         },
+        'x' if !app.in_diff => return .Some(app.mark()),
+        'L' => return .Some(app.open_log(Log { rev: LOST, name: "" })),
+        'F' => return .Some(app.offer_bisect()),
         'H' => return .Some(app.open_file_history()),
         'w' => {
             app.no_space = !app.no_space
@@ -441,12 +470,13 @@ fn App.ask_to_undo(mut app: App) -> Act {
         return app.say("Nothing to undo. z takes back what you did here since you opened gitseeker")
     }
     let last: Undo = app.undos[app.undos.len() - 1].clone()
-    if last.cmds.is_empty() { .Undo } else { app.confirm(last.question, .Undo) }
+    if last.is_stuck() { .Undo } else { app.confirm(last.question, .Undo) }
 }
 
 fn App.continue_merge(mut app: App) -> Act {
     let busy: str = app.head.busy.clone()
     if busy.is_empty() { return app.say("There is no merge or rebase to continue") }
+    if busy == BISECT { return app.say("Press F to say if the commit that is checked out works") }
     let left: u64 = app.files.count({ f => f.conflicted() })
     if left > 0 {
         return app.say("${plural(left, "file")} with conflicts left. Settle and stage them first, or press X to cancel the $busy")
@@ -457,6 +487,12 @@ fn App.continue_merge(mut app: App) -> Act {
 fn App.cancel_merge(mut app: App) -> Act {
     let busy: str = app.head.busy.clone()
     if busy.is_empty() { return app.say("There is no merge or rebase to cancel") }
+    if busy == BISECT {
+        return app.confirm(
+            "End the search? You go back to where you started it.",
+            .Bisect { cmds: [[BISECT, "reset"]] },
+        )
+    }
     app.confirm(
         "Cancel the $busy? Everything goes back to before it, and what you settled is lost.",
         .Run { cmds: [[busy, "--abort"]] },
@@ -477,7 +513,10 @@ fn App.on_repo_key(mut app: App, code: u32) -> Option<Act> {
             app.about = []
             app.ask(.Stash)
         },
-        'n' => app.ask(.Branch),
+        'n' => {
+            app.about = []
+            app.ask(.Branch)
+        },
         'p' => app.pull(),
         'P' => app.push(),
         'f' => {
@@ -513,6 +552,8 @@ fn App.on_item_key(mut app: App, code: u32) -> Act {
         .Branch => app.on_branch_key(code, app.branches[i].name.clone()),
         .Remote => app.on_remote_key(code, app.remotes[i].clone()),
         .Tag => app.on_tag_key(code, app.tags[i].name.clone()),
+        .Worktree => app.on_worktree_key(code, app.worktrees[i].clone()),
+        .Submodule => app.on_submodule_key(code, app.submodules[i].clone()),
         .Heading => .None,
     }
 }
@@ -535,12 +576,14 @@ fn App.go_online(mut app: App, args: Vec<str>) -> Act {
 
 fn App.on_key(mut app: App, typed: u32, ctrl: bool) -> Act {
     if app.in_blame() && app.on_blame_key(blame_key(typed, ctrl)) is .Some(act) { return act }
+    if app.on_place_key(typed) is .Some(act) { return act }
     if app.on_navigation_key(typed, ctrl) || (ctrl && typed != 'p') { return .None }
     let code: u32 = if ctrl { '?' } else { vim_key(typed) }
     if app.on_move_key(code) { return .None }
     if app.on_view_key(code) is .Some(act) { return act }
     if app.on_repo_key(code) is .Some(act) { return act }
     if app.cursor >= app.rows.len() { return .None }
+    if !app.marked.is_empty() && !app.in_diff { return app.on_marked_key(code) }
     if code == 'y' { return app.copy_row() }
     if app.in_diff { app.on_diff_key(code) } else { app.on_item_key(code) }
 }
@@ -570,6 +613,7 @@ fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
     match code {
         'b' => app.open_blame(),
         'S' => app.shelve_files([i]),
+        'i' => app.offer_ignore([i]),
         ' ' => {
             if app.merge is .Some(n) {
                 if app.merges[n].open() == 0 { return app.settle() }
@@ -598,10 +642,16 @@ fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
 }
 
 fn App.on_commit_key(mut app: App, code: u32, c: Commit) -> Act {
-    if app.in_foreign_log() && code != ' ' && code != 'T' && code != 'O' { return app.on_log_key(code, c) }
+    let anywhere: bool = code == ' ' || code == 'T' || code == 'O' || code == 'B' || code == 'N'
+    if app.in_foreign_log() && !anywhere { return app.on_log_key(code, c) }
     match code {
         'b' => app.bring_commit(c),
         'T' => app.ask_for_tag(c),
+        'B' => app.offer_reset(c),
+        'N' => {
+            app.about = [c.hash.clone()]
+            app.ask(.Branch)
+        },
         'O' if !c.pushed => app.say("This commit is only here. Push it first"),
         'O' => .Browse { server: app.server(), commit: c.hash.clone(), branch: "" },
         ' ' => app.confirm(

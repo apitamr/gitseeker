@@ -56,7 +56,11 @@ fn load_settings(mut app: App) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
     load_themes(mut app)
     let said: str = app.message.clone()
     match read_if_there(config_path()) {
-        .Ok(.Some(text)) => app.take_settings(text),
+        .Ok(.Some(text)) => {
+            app.take_settings(text)
+            let wrong: str = app.take_keys(text)
+            if !wrong.is_empty() { app.message = "config.toml: $wrong" }
+        },
         .Ok(.None) => {
             // Version 0.1.0 kept each choice in a file of its own.
             for old in [("theme", "theme"), ("diff_style", "style"), ("file_list", "list")] {
@@ -119,15 +123,57 @@ fn halves(text: str, mark: str) -> Option<(str, str)> {
     if at == text.len { .None } else { .Some((text[..at].clone(), text[at + mark.len..].clone())) }
 }
 
+/// Each table of the file with its name and what it sets. Text before the first one is not in it.
+fn toml_tables(text: str) -> Vec<(str, Vec<(str, str)>)> {
+    let v: Vec<(str, Vec<(str, str)>)> = []
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.starts_with("[") {
+            let name: str = t.replace("[", "")
+            v.push((name[0..name.find("]") ?? name.len()].trim(), []))
+        } else if !v.is_empty() && toml_pair(t) is .Some(p) {
+            v[v.len() - 1].1.push(p)
+        }
+    }
+    v
+}
+
+fn toml_pair(line: str) -> Option<(str, str)> {
+    if line.starts_with("#") { return .None }
+    let quoted: bool = line.starts_with("\"") || line.starts_with("'")
+    let name: str = if quoted { split_toml_value(line).0 } else { halves(line, "=")?.0 }
+    let value: str = halves(if quoted { split_toml_value(line).1 } else { line.clone() }, "=")?.1
+    .Some((name.trim(), split_toml_value(value).0))
+}
+
+/// A text in double quotes, where a backslash goes before a quote or another backslash.
+fn split_escaped(text: str) -> Option<(str, str)> {
+    let said: str = ""
+    let parts: Vec<str> = text.split("\"")
+    for i in 0..parts.len() {
+        // Without the pairs of backslashes, one that is left belongs to the quote after it.
+        let goes_on: bool = parts[i].replace("\\\\", "").ends_with("\\")
+        said = "$said${parts[i]}"
+        if i + 1 == parts.len() { return .None }
+        if !goes_on {
+            let rest: str = std.text.join(parts[i + 1..parts.len()].to_vec(), "\"")
+            return .Some((said.replace("\\\\", NUL).replace("\\\"", "\"").replace(NUL, "\\"), rest))
+        }
+        said = "$said\""
+    }
+    .None
+}
+
 /// Splits what follows the `=` into the value and the rest of the line, such as a comment.
-/// shortcut: no escapes and no values over more lines, which no setting needs so far.
+/// shortcut: no lists, and no values over more lines, which no setting needs so far.
 fn split_toml_value(text: str) -> (str, str) {
     let t: str = text.trim()
-    for quote in ["\"", "'"] {
-        if !t.starts_with(quote) { continue }
-        let .Some(parts) = halves(t[1..].clone(), quote) else { break }
-        return parts
-    }
+    let quoted: Option<(str, str)> = if t.starts_with("\"") {
+        split_escaped(t[1..].clone())
+    } else if t.starts_with("'") {
+        halves(t[1..].clone(), "'")
+    } else { .None }
+    if quoted is .Some(parts) { return parts.clone() }
     let .Some(parts) = halves(t, "#") else { return (t.clone(), "") }
     (parts.0.trim().clone(), " #${parts.1}")
 }

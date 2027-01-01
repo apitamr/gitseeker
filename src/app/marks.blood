@@ -1,0 +1,144 @@
+namespace gitseeker
+
+/// Selects the row or lets go of it, and goes on to the next one.
+fn App.mark(mut app: App) -> Act {
+    if app.cursor >= app.rows.len() || app.in_diff { return .None }
+    let row: Row = app.rows[app.cursor].clone()
+    if row.kind == .Worktree || row.kind == .Submodule { return app.say("These work one at a time") }
+    let keys: Vec<str> = if row.kind == .Folder {
+        app.files_in_folder(app.cursor).map({ i => "f${app.files[i].path}" })
+    } else {
+        [app.selected_key()]
+    }
+    if keys[0].is_empty() { return .None }
+    if !app.marked.is_empty() && app.marked[0][0..1] != keys[0][0..1] {
+        return app.say("What you select together has to be of one kind. esc lets go of the others")
+    }
+    if keys.any({ k => !app.marked.contains(k) }) {
+        for k in keys { if !app.marked.contains(k) { app.marked.push(k.clone()) } }
+    } else {
+        app.marked.retain({ k => !keys.contains(k) })
+    }
+    app.move_in_group(1)
+    .None
+}
+
+pub fn App.is_marked(app: App, n: u64) -> bool {
+    if app.marked.is_empty() { return false }
+    if app.rows[n].kind != .Folder { return app.marked.contains(app.row_key(n)) }
+    app.files_in_folder(n).all({ i => app.marked.contains("f${app.files[i].path}") })
+}
+
+/// Lets go of what is not there any more, or not found by the filter: nothing may happen to what cannot be seen.
+fn App.keep_marks(mut app: App) {
+    if app.marked.is_empty() { return }
+    let there: Set<str> = Set.new<str>()
+    for n in 0..app.rows.len() { let _ = there.insert(app.row_key(n)) }
+    // A file in a folded folder has no row.
+    for i in 0..app.files.len() {
+        if app.view == .Work && app.matches(.File, i) { let _ = there.insert("f${app.files[i].path}") }
+    }
+    app.marked.retain({ k => there.contains(k) })
+}
+
+/// The rows of `kind` that are selected, as places in the list of their kind, from the top.
+fn App.marks(app: App, kind: Kind) -> Vec<u64> {
+    let v: Vec<u64> = []
+    if kind == .File {
+        for i in 0..app.files.len() { if app.marked.contains("f${app.files[i].path}") { v.push(i) } }
+        return v
+    }
+    for n in 0..app.rows.len() {
+        if app.rows[n].kind == kind && app.marked.contains(app.row_key(n)) { v.push(app.rows[n].i) }
+    }
+    v
+}
+
+pub fn App.marked_kind(app: App) -> Kind {
+    match app.marked[0].byte(0) {
+        'f' => .File,
+        's' => .Stash,
+        'c' => .Commit,
+        'b' => .Branch,
+        'r' => .Remote,
+        _ => .Tag,
+    }
+}
+
+fn backwards<T: std.Clone>(v: Vec<T>) -> Vec<T> {
+    let out: Vec<T> = v.clone()
+    out.reverse()
+    out
+}
+
+fn App.one_at_a_time(mut app: App) -> Act { app.say("This works on one at a time. esc lets go of the selection") }
+
+fn App.on_marked_key(mut app: App, code: u32) -> Act {
+    let kind: Kind = app.marked_kind()
+    let at: Vec<u64> = app.marks(kind)
+    if at.is_empty() { return .None }
+    match kind {
+        .File => match code {
+            ' ' => app.toggle_files(at, "these files"),
+            'd' => app.discard_files(at, "to"),
+            'S' => app.shelve_files(at),
+            'i' => app.offer_ignore(at),
+            'y' => .Copy { text: std.text.join(at.map({ i => app.files[i].path.clone() }), "\n") },
+            _ => app.one_at_a_time(),
+        },
+        .Commit => app.on_marked_commits(code, at.map({ i => app.commit_at(i) })),
+        // The last one first, as the names of those after it change.
+        .Stash if code == 'd' => app.confirm(
+            "Drop the ${at.len()} selected shelves? Until you quit, z brings them back, one at a time.",
+            .Each { cmds: backwards(at).map({ i => ["stash", "drop", app.stashes[i].name.clone()] }) },
+        ),
+        .Branch if code == 'd' => app.confirm(
+            "Delete the ${at.len()} selected branches?",
+            .Each { cmds: at.map({ i => ["branch", "-d", app.branches[i].name.clone()] }) },
+        ),
+        .Tag if code == 'd' => app.confirm(
+            "Delete ${plural(at.len(), "tag")} here? A server that has them keeps them.",
+            .Each { cmds: at.map({ i => ["tag", "-d", app.tags[i].name.clone()] }) },
+        ),
+        _ => app.one_at_a_time(),
+    }
+}
+
+/// `all` has the newest commit first.
+fn App.on_marked_commits(mut app: App, code: u32, all: Vec<Commit>) -> Act {
+    let n: str = plural(all.len(), "commit")
+    let newest: Vec<str> = all.map({ c => c.hash.clone() })
+    let oldest: Vec<str> = backwards(newest)
+    match code {
+        'y' => .Copy { text: std.text.join(newest, "\n") },
+        'b' => {
+            if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }
+            if all.any({ c => app.commits.any({ own => own.hash == c.hash }) }) {
+                return app.say("Some of these commits are on your branch already")
+            }
+            let args: Vec<str> = ["cherry-pick"]
+            append(mut args, oldest)
+            app.confirm("Bring $n to ${app.head.branch}? They become new commits there.", .Foreground { args })
+        },
+        _ if app.in_foreign_log() => app.say("This works on your own branch only. b brings these commits there"),
+        't' => {
+            let args: Vec<str> = ["revert", "--no-edit"]
+            append(mut args, newest)
+            app.confirm("Revert $n, each with a new commit?", .Foreground { args })
+        },
+        'd' | 'S' => {
+            if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }
+            if all.any({ c => c.pushed }) {
+                return app.say("Some of these are already pushed, so they stay as they are. t reverts them with new ones")
+            }
+            if code == 'S' && all.len() < 2 { return app.say("Select the commits to put together, two or more") }
+            let (edit, hash, question): (Edit, str, str) = if code == 'S' {
+                (.Squash, oldest[1].clone(), "Put $n together into one? All messages are kept.")
+            } else {
+                (.Drop, oldest[0].clone(), "Drop $n and their changes? Until you quit, z brings them back.")
+            }
+            app.confirm(question, .Rewrite { how: Rewrite { edit, hash, all: oldest } })
+        },
+        _ => app.one_at_a_time(),
+    }
+}

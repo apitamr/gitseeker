@@ -1,0 +1,10 @@
+namespace gitseeker
+
+test "worktrees: only when there is more than one, and not a bare one" {
+    let one: str = "worktree /r\u{0}HEAD aa\u{0}branch refs/heads/main\u{0}\u{0}"
+    assert parse_worktrees(one, "/r").is_empty()
+    let v: Vec<Worktree> = parse_worktrees("${one}worktree /a b\u{0}HEAD bb\u{0}detached\u{0}\u{0}", "/r")
+    assert v.len() == 2 && v[0].here && v[0].branch == "main" && v[1].path == "/a b" && v[1].branch.is_empty()
+    let bare: Vec<Worktree> = parse_worktrees("worktree /x.git\u{0}bare\u{0}\u{0}$one", "/other")
+    assert bare.len() == 1 && bare[0].path == "/r"
+}

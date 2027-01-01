@@ -13,21 +13,26 @@ fn App.searchable_text(app: App, kind: Kind, i: u64) -> str {
         .Branch => app.branches[i].name.clone(),
         .Remote => app.remotes[i].name.clone(),
         .Tag => app.tags[i].name.clone(),
+        .Worktree => "${app.worktrees[i].path} ${app.worktrees[i].branch}",
+        .Submodule => app.submodules[i].path.clone(),
         .Heading | .Folder => "",
     }
 }
 
-pub fn App.selected_key(app: App) -> str {
-    if app.cursor >= app.rows.len() { return "" }
-    let i: u64 = app.rows[app.cursor].i
-    match app.rows[app.cursor].kind {
+pub fn App.selected_key(app: App) -> str { if app.cursor < app.rows.len() { app.row_key(app.cursor) } else { "" } }
+
+fn App.row_key(app: App, n: u64) -> str {
+    let i: u64 = app.rows[n].i
+    match app.rows[n].kind {
         .File => "f${app.files[i].path}",
         .Stash => "s${app.stashes[i].name}",
         .Commit => "c${app.commit_at(i).hash}",
         .Branch => "b${app.branches[i].name}",
         .Remote => "r${app.remotes[i].name}",
         .Tag => "t${app.tags[i].name}",
-        .Folder => "d${app.rows[app.cursor].path}",
+        .Worktree => "w${app.worktrees[i].path}",
+        .Submodule => "m${app.submodules[i].path}",
+        .Folder => "d${app.rows[n].path}",
         .Heading => "",
     }
 }
@@ -72,9 +77,12 @@ pub fn App.rebuild(mut app: App, key: str) {
         .Branches => {
             app.add_group(.Branch, "Branches", 0, app.branches.len())
             app.add_group(.Remote, "On the server", 0, app.remotes.len())
+            app.add_group(.Worktree, "Worktrees", 0, app.worktrees.len())
+            app.add_group(.Submodule, "Submodules", 0, app.submodules.len())
             app.add_group(.Tag, "Tags", 0, app.tags.len())
         },
     }
+    app.keep_marks()
     let keep: u64 = app.cursor
     for i in 0..app.rows.len() {
         app.cursor = i
@@ -150,7 +158,8 @@ pub fn App.next_step(app: App) -> (str, str) {
         if f.staged() { staged += 1 }
     }
     let local: u64 = app.unpushed()
-    if conflicts == 0 && !app.head.busy.is_empty() { ("m", "continue the ${app.head.busy}") }
+    if conflicts == 0 && app.head.busy == BISECT { ("F", "say if it works") }
+    else if conflicts == 0 && !app.head.busy.is_empty() { ("m", "continue the ${app.head.busy}") }
     else if conflicts > 0 { ("", "${plural(conflicts, "conflict")} to fix") }
     else if staged > 0 { ("c", "commit ${plural(staged, "file")}") }
     else if !app.files.is_empty() { ("a", "stage ${plural(app.files.len(), "file")}") }
@@ -169,6 +178,7 @@ fn App.seek(mut app: App, text: str) {
 
 fn App.open_view(mut app: App, view: View) {
     app.view = view
+    app.marked = []
     app.commit_limit = COMMIT_LIMIT
     app.log = Log {}
     app.blame = Blame {}
@@ -192,6 +202,8 @@ fn App.copy_row(mut app: App) -> Act {
         .Branch => app.branches[i].name.clone(),
         .Remote => app.remotes[i].name.clone(),
         .Tag => app.tags[i].name.clone(),
+        .Worktree => app.worktrees[i].path.clone(),
+        .Submodule => app.submodules[i].path.clone(),
         .Heading => "",
     }
     if text.is_empty() { .None } else { .Copy { text } }

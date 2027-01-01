@@ -86,6 +86,9 @@ fn App.restyle(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     load_diff(mut app)
 }
 
+/// What a repository keeps while another one is open.
+struct Left { root: str, undos: Vec<Undo>, draft: Note }
+
 struct Watch { item: str, style: Style, refresh_at: u64, stale: bool = false }
 
 fn Watch.reloaded(mut w: Watch, mut app: App, now: u64) needs { std.sys.Env, std.sys.Fs } {
@@ -101,6 +104,39 @@ fn Watch.show(mut w: Watch, mut app: App) needs { std.sys.Process, std.sys.Fs } 
         app.restyle()
     }
     w.stale = false
+}
+
+/// Makes `app` one for another repository, or says why not.
+fn switch_to(
+    mut app: App,
+    mut left: Vec<Left>,
+    place: (str, bool),
+    screen: terminal.Screen,
+) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let (path, back) = place
+    let said: str = match git(path, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]) {
+        .Ok(t) => t,
+        .Err(e) => {
+            app.message = e
+            return false
+        },
+    }
+    let .Some(names) = halves(said, "\n") else { return false }
+    let came_from: Vec<str> = app.came_from.clone()
+    if back { came_from.truncate(came_from.len() - 1) } else { came_from.push(app.root.clone()) }
+    left.retain({ l => l.root != app.root })
+    left.push(Left { root: app.root.clone(), undos: app.undos.clone(), draft: app.draft.clone() })
+    let light: bool = app.light_terminal
+    app = new_app(names.0, names.1.replace("\n", ""), app.depth, screen)
+    app.came_from = came_from
+    app.light_terminal = light
+    let skin: u64 = app.skin
+    app.wear(skin)
+    if left.find_index({ l => l.root == app.root }) is .Some(n) {
+        app.undos = left[n].undos.clone()
+        app.draft = left[n].draft.clone()
+    }
+    true
 }
 
 fn run_ui(
@@ -125,6 +161,7 @@ fn run_ui(
     let buf: [u8; 4096] = [0u8; 4096]
     let frame: u64 = 0
     let quit: bool = false
+    let left: Vec<Left> = []
     while !quit {
         app.cell = pictures.cell(host.size())
         frame += 1
@@ -170,6 +207,16 @@ fn run_ui(
                     reload(mut app, mut work, scope)
                     watch.reloaded(mut app, host.now())
                     if app.in_diff { sync_diff(mut app, mut watch.item, true) }
+                },
+                .Open { path, back } => {
+                    if switch_to(mut app, mut left, (path, back), screen) {
+                        let old: Background = std.mem.replace(mut work, Background { fetch_at: host.now() })
+                        old.leave()
+                        reload(mut app, mut work, .All)
+                        watch.reloaded(mut app, host.now())
+                        watch.item = ""
+                        pictures.drawn = ""
+                    }
                 },
                 .Terminal { argv, args, was } => {
                     wipe_pictures(app, mut host)

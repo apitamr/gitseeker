@@ -3,6 +3,18 @@ namespace gitseeker
 /// The patch travels as one argument, and Linux allows those 128 KB.
 const PATCH_LIMIT: u64 = 100_000
 
+/// Every byte of a diff, or why a part of it cannot be used. `what` says for what it is too large.
+fn exact_diff(root: str, args: Vec<str>, what: str) -> Result<str, str> needs { std.sys.Process } {
+    try {
+        let o: std.sys.BytesOutput = std.sys.run_bytes(git_command(root, args), DIFF_LIMIT)?
+        if o.truncated { return .Err("This diff is too large $what") }
+        .Ok(std.text.from_utf8(o.stdout)?)
+    } catch {
+        std.sys.IoError { path, kind } => .Err("$path: $kind"),
+        std.Malformed { .. } => .Err("This file is not UTF-8 text, which it has to be $what"),
+    }
+}
+
 /// Stages lines, or takes them out again. Writes only the index, never the files.
 fn stage_change(root: str, p: Pick) -> Result<str, str> needs { std.sys.Process } {
     let more: Vec<str> = ["-U0", "--inter-hunk-context=0", "--no-textconv"]
@@ -12,16 +24,11 @@ fn stage_change(root: str, p: Pick) -> Result<str, str> needs { std.sys.Process 
     if p.fresh { more.push("/dev/null") }
     more.push(p.path.clone())
     if p.staged && !p.orig.is_empty() { more.push(p.orig.clone()) }
-    let diff: str = try {
-        let o: std.sys.BytesOutput = std.sys.run_bytes(git_command(root, plain_diff(["diff"], more)), DIFF_LIMIT)?
-        if o.truncated {
-            return .Err("This diff is too large to stage in parts. Press h, then space to stage the whole file")
-        }
-        std.text.from_utf8(o.stdout)?
-    } catch {
-        std.sys.IoError { path, kind } => return .Err("$path: $kind"),
-        std.Malformed { .. } => return .Err("This file is not UTF-8 text. Press h, then space to stage the whole file"),
-    }
+    let diff: str = exact_diff(
+        root,
+        plain_diff(["diff"], more),
+        "to stage in parts. Press h, then space to stage the whole file",
+    )?
     let .Some(patch) = pick_patch(diff, p) else {
         return .Err("That change is different now, so nothing was staged. This is the current diff")
     }

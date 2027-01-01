@@ -2,10 +2,19 @@ namespace gitseeker
 
 const FULL_EVERY: u64 = 6
 
+/// What to give git for the commits of the open log.
+fn App.log_revs(app: App) -> Vec<str> {
+    if app.log.rev != LOST { return [app.log.rev.clone()] }
+    let v: Vec<str> = ["--date-order", LOST, "--not", "--branches", "--remotes", "--tags", "HEAD"]
+    // Shelves are also among the old places, but are not lost.
+    for s in app.stashes { v.push(s.name.clone()) }
+    v
+}
+
 fn App.load_log(mut app: App) needs { std.sys.Process } {
     if !app.in_log() { return }
     app.log.commits = if app.log.path.is_empty() {
-        load_commits(app.root, app.commit_limit, app.log.rev)
+        load_commits(app.root, app.commit_limit, app.log_revs())
     } else {
         load_file_commits(app.root, app.commit_limit, app.log.rev, app.log.path)
     }
@@ -40,11 +49,13 @@ fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process
             mut cmds,
             [
                 stash_args(),
-                log_args(own, "HEAD"),
-                unpushed_args(own, "HEAD"),
+                log_args(own, ["HEAD"]),
+                unpushed_args(own, ["HEAD"]),
                 branch_args(),
                 remote_args(),
                 tag_args(),
+                worktree_args(),
+                submodule_args(),
                 ["config", "--get", "--type=int", "diff.context"],
             ],
         )
@@ -63,7 +74,9 @@ fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process
         app.branches = parse_branches(or_empty(said[4]))
         app.remotes = parse_remotes(or_empty(said[5]), app.branches)
         app.tags = parse_tags(or_empty(said[6]))
-        app.context = std.num.parse_u64(or_empty(said[7]).trim()) ?? 3
+        app.worktrees = parse_worktrees(or_empty(said[7]), app.root)
+        app.submodules = load_submodules(app.root, or_empty(said[8]))
+        app.context = std.num.parse_u64(or_empty(said[9]).trim()) ?? 3
     }
     // Staging changes no counts, and after an edit they may come a moment later.
     b.take_counts(mut app, if scope == .All { COUNT_NS } else { 0 })
@@ -184,6 +197,11 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
         .Stash => stash_diff(app.root, app.stashes[i], app.look()),
         .Commit => commit_diff(app.root, app.commit_at(i).hash, app.commit_at(i).paths, app.look()),
         .Branch | .Remote | .Tag => app.branch_side(app.ref_here()),
+        .Worktree => {
+            let w: Worktree = app.worktrees[i].clone()
+            branch_log(app.root, w.hash, if w.branch.is_empty() { w.path } else { "${w.branch} in ${w.path}" })
+        },
+        .Submodule => submodule_log(app.root, app.submodules[i]),
         .File | .Heading => [],
     }
 }
@@ -244,7 +262,7 @@ fn load_older(mut app: App) needs { std.sys.Process } {
     while app.wants_older() {
         let key: str = app.selected_key()
         app.commit_limit *= 4
-        if app.in_log() { app.load_log() } else { app.commits = load_commits(app.root, app.commit_limit, "HEAD") }
+        if app.in_log() { app.load_log() } else { app.commits = load_commits(app.root, app.commit_limit, ["HEAD"]) }
         app.rebuild(key)
         if app.filter.is_empty() || app.commit_limit >= SEEK_LIMIT { return }
     }

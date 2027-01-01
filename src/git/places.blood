@@ -1,0 +1,42 @@
+namespace gitseeker
+
+/// A folder with a checkout of its own. `branch` is empty when it is on none.
+pub struct Worktree { path: str, hash: str, branch: str, here: bool = false }
+pub struct Submodule { path: str, ready: bool = false }
+
+fn worktree_args() -> Vec<str> { ["worktree", "list", "--porcelain", "-z"] }
+
+/// None if there is only the one that is open.
+pub fn parse_worktrees(out: str, root: str) -> Vec<Worktree> {
+    let v: Vec<Worktree> = []
+    for l in out.split(NUL) {
+        let (name, value) = halves(l, " ") ?? (l.clone(), "")
+        if name == "worktree" {
+            v.push(Worktree { path: value.clone(), hash: "", branch: "", here: value == root })
+            continue
+        }
+        if v.is_empty() { continue }
+        let n: u64 = v.len() - 1
+        match name {
+            "HEAD" => { v[n].hash = value.clone() },
+            "branch" => { v[n].branch = value.replace("refs/heads/", "") },
+            // A repository without files has nothing to open.
+            "bare" => { let _ = try { v.pop()? } catch { std.NotFound { .. } => continue } },
+            _ => (),
+        }
+    }
+    if v.len() == 1 && v[0].here { [] } else { v }
+}
+
+fn submodule_args() -> Vec<str> { ["config", "-z", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.path$"] }
+
+fn load_submodules(root: str, out: str) -> Vec<Submodule> needs { std.sys.Fs } {
+    let v: Vec<Submodule> = []
+    for l in out.split(NUL) {
+        let .Some(parts) = halves(l, "\n") else { continue }
+        let git: str = std.path.join(root, "${parts.1}/.git")
+        let ready: bool = try { std.sys.Fs.exists(git)? } catch { std.sys.IoError { .. } => false }
+        v.push(Submodule { path: parts.1.clone(), ready })
+    }
+    v
+}

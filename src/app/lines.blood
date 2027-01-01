@@ -23,7 +23,14 @@ fn has_unstaged(v: Vec<DiffLine>, heads: Vec<u64>) -> bool { heads.any({ k => !v
 
 pub fn App.in_line_mode(app: App) -> bool {
     app.in_diff && app.by_line && app.merge is .None && app.change < app.own_changes() &&
-        app.diff[app.changes[app.change].from].owner is .Some(_)
+        app.can_pick(app.changes[app.change].from)
+}
+
+/// Whether the line can be used on its own: staged, or taken from a commit.
+pub fn App.can_pick(app: App, i: u64) -> bool { app.diff[i].owner is .Some(_) || app.shows_commit() }
+
+fn App.shows_commit(app: App) -> bool {
+    app.cursor < app.rows.len() && app.rows[app.cursor].kind == .Commit && !app.in_blame()
 }
 
 pub fn App.has_line_marks(app: App, n: u64) -> bool {
@@ -181,6 +188,7 @@ pub fn App.resume_cursor(mut app: App) {
 }
 
 fn App.toggle_lines(mut app: App, heads: Vec<u64>) -> Act {
+    if app.shows_commit() { return app.offer_part(heads) }
     let .Some(i) = app.diff[heads[0]].owner else { return app.say("Only changes in your files can be staged") }
     if i >= app.files.len() { return .None }
     let on: bool = has_unstaged(app.diff, heads)

@@ -9,9 +9,11 @@ fn commands() -> Vec<Command> {
         Command { code: terminal.KEY_ENTER, key: "enter", label: "Fold or unfold this folder", on: .Some(.Folder) },
         Command { code: 'd', key: "d", label: "Discard all changes in this folder", on: .Some(.Folder) },
         Command { code: 'S', key: "S", label: "Shelve only this folder", on: .Some(.Folder) },
+        Command { code: 'i', key: "i", label: "Ignore this folder", on: .Some(.Folder) },
         Command { code: 'e', key: "e", label: "Edit this file", on: .Some(.File) },
         Command { code: 'd', key: "d", label: "Discard this file's changes", on: .Some(.File) },
         Command { code: 'S', key: "S", label: "Shelve only this file", on: .Some(.File) },
+        Command { code: 'i', key: "i", label: "Ignore this file, its folder or its ending", on: .Some(.File) },
         Command { code: 'H', key: "H", label: "History of this file", on: .Some(.File) },
         Command { code: 'b', key: "b", label: "Blame: who last changed each line", on: .Some(.File) },
         Command { code: 'u', key: "u", label: "Unshelve: apply and remove", on: .Some(.Stash) },
@@ -21,6 +23,8 @@ fn commands() -> Vec<Command> {
         Command { code: 't', key: "t", label: "Revert this commit", on: .Some(.Commit) },
         Command { code: 'b', key: "b", label: "Bring this commit to your branch (cherry-pick)", on: .Some(.Commit) },
         Command { code: 'T', key: "T", label: "Tag this commit", on: .Some(.Commit) },
+        Command { code: 'B', key: "B", label: "Reset your branch to this commit", on: .Some(.Commit) },
+        Command { code: 'N', key: "N", label: "New branch from this commit", on: .Some(.Commit) },
         Command { code: 'O', key: "O", label: "Open this commit in the browser", on: .Some(.Commit) },
         Command { code: 'r', key: "r", label: "Change the message of this commit", on: .Some(.Commit) },
         Command { code: 'i', key: "i", label: "Insert what is staged into this commit", on: .Some(.Commit) },
@@ -40,6 +44,17 @@ fn commands() -> Vec<Command> {
         Command { code: 'o', key: "o", label: "Open its commits, to bring one to your branch", on: .Some(.Branch) },
         Command { code: 'O', key: "O", label: "Start a pull request in the browser", on: .Some(.Branch) },
         Command { code: 'd', key: "d", label: "Delete this branch", on: .Some(.Branch) },
+        Command { code: 'e', key: "e", label: "Rename this branch", on: .Some(.Branch) },
+        Command {
+            code: 'W',
+            key: "W",
+            label: "Open this branch in a folder of its own (worktree)",
+            on: .Some(.Branch),
+        },
+        Command { code: ' ', key: "enter", label: "Open this worktree", on: .Some(.Worktree) },
+        Command { code: 'd', key: "d", label: "Remove this worktree", on: .Some(.Worktree) },
+        Command { code: ' ', key: "enter", label: "Open this submodule", on: .Some(.Submodule) },
+        Command { code: 'u', key: "u", label: "Get this submodule, or update it", on: .Some(.Submodule) },
         Command { code: ' ', key: "space", label: "Check out this branch, as one of yours", on: .Some(.Remote) },
         Command { code: 'M', key: "M", label: "Merge this branch into the current one", on: .Some(.Remote) },
         Command { code: 'r', key: "r", label: "Rebase the current branch onto this one", on: .Some(.Remote) },
@@ -57,6 +72,7 @@ fn commands() -> Vec<Command> {
         Command { code: '=', key: "=", label: "Compare it with the current branch, both ways", on: .Some(.Tag) },
         Command { code: 'o', key: "o", label: "Open its commits", on: .Some(.Tag) },
         Command { code: 'd', key: "d", label: "Delete this tag here", on: .Some(.Tag) },
+        Command { code: 'x', key: "x", label: "Select several, to work on them together" },
         Command { code: 'a', key: "a", label: "Stage or unstage everything" },
         Command { code: 'c', key: "c", label: "Commit" },
         Command { code: 'C', key: "C", label: "Commit in your editor" },
@@ -69,6 +85,8 @@ fn commands() -> Vec<Command> {
         Command { code: 'z', key: "z", label: "Undo the last step" },
         Command { code: 'm', key: "m", label: "Continue a merge or rebase" },
         Command { code: 'X', key: "X", label: "Cancel a merge or rebase" },
+        Command { code: 'L', key: "L", label: "Lost commits, which no branch has any more" },
+        Command { code: 'F', key: "F", label: "Find the commit that broke something (bisect)" },
         Command { code: '/', key: "/", label: "Seek files, commits and authors, or text in a diff" },
         Command { code: 'l', key: "l", label: "Read the diff, or settle conflicts" },
         Command { code: 'J', key: "J", label: "Scroll the diff down" },
@@ -92,13 +110,21 @@ fn commands() -> Vec<Command> {
 pub fn App.palette(app: App, text: str) -> Vec<Command> {
     let want: str = std.text.ascii_lower_str(text)
     let v: Vec<Command> = []
-    for c in commands() {
+    let all: Vec<Command> = commands()
+    for i in 0..app.own_commands.len() {
+        let c: OwnCommand = app.own_commands[i].clone()
+        all.push(Command { code: OWN_COMMAND + i.to_u32(), key: c.key, label: c.name })
+    }
+    for c in all {
         let fits: bool = match c.on {
             .Some(k) => app.cursor < app.rows.len() && app.rows[app.cursor].kind == k,
             .None => true,
         }
         if fits && std.text.ascii_lower_str(c.label).contains(want) {
-            v.push(c.clone())
+            v.push(Command {
+                key: if c.code >= OWN_COMMAND { c.key.clone() } else { app.shown_name(c.key, c.code) },
+                ..c.clone(),
+            })
         }
     }
     v
@@ -106,7 +132,9 @@ pub fn App.palette(app: App, text: str) -> Vec<Command> {
 
 fn App.run_command(mut app: App, found: Vec<Command>, at: u64) -> Act {
     app.in_diff = false
-    if at < found.len() { app.on_key(found[at].code, false) } else { .None }
+    if at >= found.len() { return .None }
+    let code: u32 = found[at].code
+    if code >= OWN_COMMAND { app.run_own((code - OWN_COMMAND).to_u64()) } else { app.on_key(code, false) }
 }
 
 fn palette_step(code: u32, ctrl: bool) -> i64 {

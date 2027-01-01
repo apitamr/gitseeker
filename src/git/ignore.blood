@@ -1,0 +1,49 @@
+namespace gitseeker
+
+fn escaped(text: str) -> str {
+    let t: str = text.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?").replace("[", "\\[")
+    if t.ends_with(" ") { "${t[0..t.len() - 1]}\\ " } else { t }
+}
+
+/// The line of a `.gitignore` in the root that means this path, and no other.
+pub fn ignore_line(path: str) -> str { "/${escaped(path)}" }
+
+/// The line for every file with the ending of this one, if it has one.
+pub fn ending_line(path: str) -> Option<str> {
+    let parts: Vec<str> = path.split("/")
+    let name: str = parts[parts.len() - 1].clone()
+    let dot: u64 = std.text.rfind(name, ".") ?? 0
+    if dot == 0 || dot + 1 == name.len() { .None } else { .Some("*${escaped(name[dot..name.len()].clone())}") }
+}
+
+pub fn with_added(text: str, lines: Vec<str>) -> str {
+    let now: str = if text.is_empty() || text.ends_with("\n") { text.clone() } else { "$text\n" }
+    let there: Vec<str> = text.lines()
+    for l in lines { if !there.contains(l) { now = "$now$l\n" } }
+    now
+}
+
+/// Adds `lines` to the `.gitignore`, or with `alone` to a file of this clone that nobody else gets.
+fn ignore(
+    root: str,
+    lines: Vec<str>,
+    alone: bool,
+) -> Result<Undo, str> needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let name: str = if alone { git(root, ["rev-parse", "--git-path", "info/exclude"])?.trim() } else { ".gitignore" }
+    let path: str = if name.starts_with("/") { name } else { std.path.join(root, name) }
+    let was: Option<str> = read_if_there(path)?
+    let now: str = with_added(was ?? "", lines)
+    if !write_file(path, now) { return .Err("Could not write $path") }
+    .Ok(Undo { question: "Stop ignoring what you just ignored?", file: .Some(Edited { path, was, now }) })
+}
+
+/// Puts a file back, unless it was edited since.
+fn Edited.back(e: Edited) -> Result<(), str> needs { std.sys.Fs, std.os.Libc } {
+    if (read_if_there(e.path)? ?? "") != e.now {
+        return .Err("${e.path} has changed since then, so nothing was undone. Press z again for the step before it")
+    }
+    if e.was is .Some(text) {
+        return if write_file(e.path, text) { .Ok(()) } else { .Err("Could not write ${e.path}") }
+    }
+    try { .Ok(std.sys.Fs.remove(e.path)?) } catch { std.sys.IoError { path, kind } => .Err("$path: $kind") }
+}

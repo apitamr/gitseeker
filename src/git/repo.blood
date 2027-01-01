@@ -149,13 +149,14 @@ pub fn parse_stashes(out: str) -> Vec<Stash> {
 }
 
 fn busy_in(dir: str) -> str needs { std.sys.Fs } {
-    let signs: [(str, str); 6] = [
+    let signs: [(str, str); 7] = [
         ("rebase-merge", "rebase"),
         ("rebase-apply/applying", "am"),
         ("rebase-apply", "rebase"),
         ("MERGE_HEAD", "merge"),
         ("CHERRY_PICK_HEAD", "cherry-pick"),
         ("REVERT_HEAD", "revert"),
+        ("BISECT_LOG", BISECT),
     ]
     for s in signs {
         let there: bool = try { std.sys.Fs.exists(std.path.join(dir, s.0))? } catch { std.sys.IoError { .. } => false }
@@ -193,20 +194,28 @@ fn branch_args() -> Vec<str> {
     ]
 }
 
-fn log_args(limit: u64, rev: str) -> Vec<str> {
-    [
+fn log_args(limit: u64, revs: Vec<str>) -> Vec<str> {
+    let v: Vec<str> = [
         "log",
         "--no-color",
         "--no-show-signature",
         "-n",
         "$limit",
         "--format=%H%x00%h%x00%an%x00%ar%x00%s",
-        rev.clone(),
-        "--",
     ]
+    append(mut v, revs.clone())
+    v.push("--")
+    v
 }
 
-fn unpushed_args(limit: u64, rev: str) -> Vec<str> { ["rev-list", "-n", "$limit", rev.clone(), "--not", "--remotes"] }
+fn unpushed_args(limit: u64, revs: Vec<str>) -> Vec<str> {
+    let v: Vec<str> = ["rev-list", "-n", "$limit"]
+    append(mut v, revs.clone())
+    // A second `--not` would take back the first.
+    if !revs.contains("--not") { v.push("--not") }
+    v.push("--remotes")
+    v
+}
 
 /// From what git answers to `log_args` and `unpushed_args`.
 pub fn commits_of(log: str, unpushed: str) -> Vec<Commit> {
@@ -219,8 +228,8 @@ pub fn commits_of(log: str, unpushed: str) -> Vec<Commit> {
     v
 }
 
-fn load_commits(root: str, limit: u64, rev: str) -> Vec<Commit> needs { std.sys.Process } {
-    let said: Vec<Result<str, str>> = git_at_once(root, [log_args(limit, rev), unpushed_args(limit, rev)])
+fn load_commits(root: str, limit: u64, revs: Vec<str>) -> Vec<Commit> needs { std.sys.Process } {
+    let said: Vec<Result<str, str>> = git_at_once(root, [log_args(limit, revs), unpushed_args(limit, revs)])
     commits_of(or_empty(said[0]), or_empty(said[1]))
 }
 

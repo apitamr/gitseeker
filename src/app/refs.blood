@@ -17,6 +17,12 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
         'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
         'r' => app.rebase_onto(name),
         'O' => app.open_request(name),
+        'W' => app.ask_for_worktree(name),
+        'e' => {
+            app.about = [name.clone()]
+            app.modal = .Input { ask: .Rename, text: name.clone() }
+            .None
+        },
         '=' => app.next_comparison(),
         'o' => app.open_log(Log { rev: "refs/heads/$name", name: name.clone() }),
         'M' => app.confirm(
@@ -25,6 +31,19 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
         ),
         _ => .None,
     }
+}
+
+/// The server keeps the old name, so the branch lets go of it. Else a push would go there, or fail.
+fn App.rename_branch(mut app: App, old: str, new: str) -> Act {
+    if old == new { return app.say("$old is its name already") }
+    let cmds: Vec<Vec<str>> = [["branch", "-m", old.clone(), new.clone()]]
+    let followed: bool = app.branches.any({ b => b.name == old && b.track != "gone" && b.upstream.ends_with("/$old") })
+    if followed {
+        cmds.push(["branch", "--unset-upstream", new.clone()])
+        app.message = "Renamed here. The server still has $old, and P publishes $new"
+    }
+    app.select_next = "b$new"
+    .Run { cmds }
 }
 
 fn Remote.server(r: Remote) -> str { r.name[0..r.name.len() - r.branch.len() - 1].clone() }

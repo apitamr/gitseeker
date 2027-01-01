@@ -1,0 +1,77 @@
+namespace gitseeker
+
+test "x selects files, and a key works on all of them" {
+    let app: App = app_with([file(' ', 'M', "a"), file('?', '?', "b"), file(' ', 'M', "c")])
+    let .Run { cmds } = press(mut app, ['x', 'x', ' ']) else {
+        assert false
+        return
+    }
+    assert cmds == [["add", "--", "a", "b"]] && app.marked.len() == 2
+    let _ = press(mut app, ['e'])
+    assert app.message.contains("one at a time")
+    let _ = press(mut app, [terminal.KEY_ESCAPE])
+    assert app.marked.is_empty()
+}
+
+test "x again lets go, and what is not found any more is no longer selected" {
+    let app: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b")])
+    let _ = press(mut app, ['x', 'x', 'x'])
+    assert app.marked == ["fa"]
+    let _ = press(mut app, ['x', 'x', '/', 'b'])
+    assert app.marked.is_empty()
+}
+
+test "a folder selects its files, also when it is folded" {
+    let app: App = app_with([file(' ', 'M', "d/a"), file(' ', 'M', "d/b"), file(' ', 'M', "z")])
+    app.tree_view = true
+    app.folded = ["d/"]
+    app.rebuild("dd/")
+    let _ = press(mut app, ['x'])
+    assert app.marked == ["fd/a", "fd/b"] && app.is_marked(2)
+    app.rebuild("")
+    assert app.marked.len() == 2
+}
+
+test "commits: several at once, in the order git needs" {
+    let app: App = app_with([])
+    app.commits = [commit("ccccccc", "3", false), commit("bbbbbbb", "2", false), commit("aaaaaaa", "1", true)]
+    app.open_view(.History)
+    let .Rewrite { how } = press(mut app, ['x', 'x', 'S', 'y']) else {
+        assert false
+        return
+    }
+    assert how.edit == .Squash && how.hash == "ccccccc" && how.all == ["bbbbbbb", "ccccccc"]
+    let _ = press(mut app, ['x', 'd'])
+    assert app.message.contains("already pushed") && app.modal is .None
+    let .Foreground { args } = press(mut app, ['t', 'y']) else {
+        assert false
+        return
+    }
+    assert args == ["revert", "--no-edit", "ccccccc", "bbbbbbb", "aaaaaaa"]
+}
+
+test "reset: offers to keep or drop the changes, and is no step of staging" {
+    let app: App = app_with([])
+    app.head.branch = "main"
+    app.commits = [commit("bbbbbbb", "2", false), commit("aaaaaaa", "1", true)]
+    app.open_view(.History)
+    let _ = press(mut app, ['B'])
+    assert app.message.contains("already")
+    let .Run { cmds } = press(mut app, ['j', 'B', 'j', terminal.KEY_ENTER]) else {
+        assert false
+        return
+    }
+    assert cmds == [["reset", "-q", "--keep", "aaaaaaa"]] && !is_staging(cmds[0])
+    assert press(mut app, ['B', 'q']) is .None && app.modal is .None
+}
+
+test "rename: the branch lets go of the old name on the server" {
+    let app: App = app_with([])
+    app.branches = [Branch { current: true, name: "old", track: "", upstream: "origin/old" }]
+    app.open_view(.Branches)
+    let .Run { cmds } = press(mut app, ['e', '2', terminal.KEY_ENTER]) else {
+        assert false
+        return
+    }
+    assert cmds == [["branch", "-m", "old", "old2"], ["branch", "--unset-upstream", "old2"]]
+}

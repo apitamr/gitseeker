@@ -1,0 +1,134 @@
+namespace gitseeker
+
+/// A key of the user, by name, and the one of gitseeker that it stands for. 0 switches the key off.
+pub struct OwnKey { key: str, means: u32 }
+pub struct OwnCommand { key: str, name: str, run: str, wait: bool = false }
+
+/// More than any character. The commands of the user have their place in the list added to it.
+const OWN_COMMAND: u32 = 0x200000
+
+const NAMED_KEYS: [(str, u32); 7] = [
+    ("space", ' '), ("enter", terminal.KEY_ENTER), ("tab", terminal.KEY_TAB), ("up", terminal.KEY_UP),
+    ("down", terminal.KEY_DOWN), ("left", terminal.KEY_LEFT), ("right", terminal.KEY_RIGHT),
+]
+
+pub fn key_name(code: u32, ctrl: bool) -> str {
+    let name: str = ""
+    for k in NAMED_KEYS { if k.1 == code { name = k.0.clone() } }
+    if name.is_empty() && std.text.Char.check(code) is .Some(c) { std.text.push_char(mut name, c) }
+    if ctrl { "ctrl-$name" } else { name }
+}
+
+pub fn key_code(name: str) -> Option<u32> {
+    for k in NAMED_KEYS { if k.0 == name { return .Some(k.1) } }
+    if std.text.char_count(name) != 1 { return .None }
+    for c in std.text.chars(name) { return .Some(c) }
+    .None
+}
+
+fn is_key(name: str) -> bool {
+    let key: str = if name.starts_with("ctrl-") { name[5..name.len()].clone() } else { name.clone() }
+    key_code(key) is .Some(_)
+}
+
+/// Reads `[keys]` and every `[[commands]]`. Returns what is wrong with them, or nothing.
+pub fn App.take_keys(mut app: App, text: str) -> str {
+    let wrong: str = ""
+    for table in toml_tables(text) {
+        let (title, pairs) = table
+        if title == "keys" {
+            for p in pairs {
+                let means: u32 = if p.1.is_empty() { 0 } else { key_code(p.1) ?? OWN_COMMAND }
+                if !is_key(p.0) || means == OWN_COMMAND {
+                    wrong = "${p.0} = \"${p.1}\" does not name two keys"
+                } else {
+                    app.own_keys.push(OwnKey { key: p.0.clone(), means })
+                }
+            }
+        }
+        if title != "commands" { continue }
+        let c: OwnCommand = OwnCommand { key: "", name: "", run: "" }
+        for p in pairs {
+            match p.0 {
+                "key" => { c.key = p.1.clone() },
+                "name" => { c.name = p.1.clone() },
+                "run" => { c.run = p.1.clone() },
+                "wait" => { c.wait = p.1 == "true" },
+                _ => { wrong = "a command has no ${p.0}" },
+            }
+        }
+        if c.name.is_empty() { c.name = c.run.clone() }
+        if c.run.is_empty() { wrong = "a command needs a line with run" }
+        else if !c.key.is_empty() && !is_key(c.key) { wrong = "\"${c.key}\" is not a key" }
+        else { app.own_commands.push(c) }
+    }
+    wrong
+}
+
+/// What to do for a key that the user set, or None for all others.
+fn App.on_own_key(mut app: App, code: u32, ctrl: bool) -> Option<Act> {
+    let name: str = key_name(code, ctrl)
+    if app.own_commands.find_index({ c => c.key == name }) is .Some(n) { return .Some(app.run_own(n)) }
+    let n: u64 = app.own_keys.find_index({ k => k.key == name })?
+    let means: u32 = app.own_keys[n].means
+    .Some(if means == 0 { .None } else { app.on_key(means, false) })
+}
+
+/// The key to show for one of gitseeker, or nothing if the user gave it another job.
+pub fn App.shown_name(app: App, name: str, code: u32) -> str {
+    if app.own_keys.find_index({ k => k.means == code }) is .Some(n) { return app.own_keys[n].key.clone() }
+    let taken: bool = app.own_keys.any({ k => k.key == name }) || app.own_commands.any({ c => c.key == name })
+    if taken { "" } else { name.clone() }
+}
+
+fn shell_quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// The paths of what is selected, each quoted for a shell.
+fn App.paths_for_shell(app: App) -> str {
+    let paths: Vec<str> = if app.cursor >= app.rows.len() {
+        []
+    } else if !app.marked.is_empty() {
+        app.marks(.File).map({ i => app.files[i].path.clone() })
+    } else if app.rows[app.cursor].kind == .Folder && !app.in_diff {
+        [if app.rows[app.cursor].path.is_empty() { "." } else { app.rows[app.cursor].path.clone() }]
+    } else if app.path_here().is_empty() {
+        []
+    } else {
+        [app.path_here()]
+    }
+    std.text.join(paths.map({ p => shell_quote(p) }), " ")
+}
+
+fn App.hash_here(app: App) -> str {
+    if app.cursor >= app.rows.len() { return "" }
+    let i: u64 = app.rows[app.cursor].i
+    match app.rows[app.cursor].kind {
+        .Commit => app.commit_at(i).hash,
+        .Tag => app.tags[i].hash.clone(),
+        .Stash => app.stashes[i].name.clone(),
+        _ => "",
+    }
+}
+
+fn App.branch_here(app: App) -> str {
+    if app.cursor >= app.rows.len() { return app.head.branch.clone() }
+    let i: u64 = app.rows[app.cursor].i
+    match app.rows[app.cursor].kind {
+        .Branch => app.branches[i].name.clone(),
+        .Remote => app.remotes[i].name.clone(),
+        _ => app.head.branch.clone(),
+    }
+}
+
+fn App.run_own(mut app: App, n: u64) -> Act {
+    let c: OwnCommand = app.own_commands[n].clone()
+    let (path, hash): (str, str) = (app.paths_for_shell(), app.hash_here())
+    if path.is_empty() && c.run.contains("{path}") { return app.say("${c.name}: select a file first") }
+    if hash.is_empty() && c.run.contains("{hash}") { return app.say("${c.name}: select a commit first") }
+    // Each part is filled once, so that a branch called `{path}` stays text.
+    let branch: str = shell_quote(app.branch_here())
+    let parts: Vec<str> = c.run.split("{path}").map(
+        { p => p.replace("{hash}", shell_quote(hash)).replace("{branch}", branch) },
+    )
+    .Shell { run: std.text.join(parts, path), wait: c.wait }
+}

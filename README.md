@@ -22,7 +22,12 @@
 - **Side by side diffs** that read on without gaps: a change bends from its old place to its new one. Three other styles are a key away.
 - **Stage a file, a folder, a change or a single line.** The circle fills as you stage: `○`, `◐`, `●`.
 - **Settle conflicts** with ours, the result and theirs beside each other.
-- **Edit commits you have not pushed:** change the message, squash, drop, reorder, or add what you forgot.
+- **Edit commits you have not pushed:** change the message, squash, drop, reorder, add what you forgot, or take a single change out.
+- **Select several** files, commits or branches with `x`, and work on them together.
+- **Nothing is lost:** `L` lists the commits that no branch has any more, to bring them back.
+- **Find the commit that broke something** with `F`, by answering a few times whether it works.
+- **Worktrees and submodules** open inside gitseeker, and `esc` comes back.
+- **Yours to change:** 24 themes and your own, your own keys, and your own commands.
 - **Undo** with `z`: staging, commits, discarded changes, merges, deleted branches and more.
 - **The next step is always on the screen**, with its key. `?` lists every other command.
 - **Fetches by itself**, and pulls and pushes in the background.
@@ -53,20 +58,22 @@ gitseeker PATH
 |---|---|
 | Views | `1` work, `2` history, which reads older commits as you go down, `3` branches |
 | Move | `j` `k` up and down, in Work within a group; `tab` next group; `g` `G` top and bottom |
-| Changes | `space` stage or unstage a file or folder, `a` all, `` ` `` folders or one list, `enter` fold a folder, `c` commit, `C` commit in your editor, `A` amend, `d` discard, `e` edit, `S` shelve a file or folder (`git stash`), `s` shelve everything |
+| Changes | `space` stage or unstage a file or folder, `a` all, `` ` `` folders or one list, `enter` fold a folder, `c` commit, `C` commit in your editor, `A` amend, `d` discard, `i` ignore a new file, its folder or its ending, `e` edit, `S` shelve a file or folder (`git stash`), `s` shelve everything |
+| Several | `x` selects a row or lets go of it, and goes on to the next; a folder selects its files; then `space` `d` `S` `i` on files, `S` (into one) `d` `t` `b` on commits, `d` on branches, tags and shelves, `y` copies; `esc` lets go |
 | A file | `H` every commit that changed it, also before it moved; `b` blame: who last changed each line (`enter` opens that commit, `]` `[` go to the next one). Both work in a diff too |
 | Diff | `l` or `enter` goes in, `h` or `esc` comes back; `J` `K`, `ctrl-d` `ctrl-u` scroll it from the list; `v` chooses the style, `w` hides whitespace changes or shows them |
-| In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage it; `enter` picks lines: `j` `k` next and previous line, `space` stage or unstage it, `h` back to whole changes |
+| In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage it; `enter` picks lines: `j` `k` next and previous line, `space` stage or unstage it, `h` back to whole changes. In a commit, `space` offers to make the change in your files too, to undo it there, or to take it out of the commit |
 | Find in a diff | `/` in the diff, `n` `N` next and previous match, `esc` ends it |
 | In a conflict | `]` `[` next and previous, `o` ours, `t` theirs, `x` neither (press again to undo), `space` save and stage, `e` edit by hand |
 | Commit message | `tab` title or description, `enter` in the title or `ctrl-s` commits, `esc` keeps what you wrote for the next `c` |
-| Commits | `space` check out, `t` revert, `T` tag, `O` open in the browser; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop |
+| Commits | `space` check out, `t` revert, `T` tag, `N` new branch from it, `B` reset your branch to it and keep or drop the changes, `O` open in the browser; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop |
 | Shelved | `space` apply, `u` unshelve (apply and remove), `d` drop |
-| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `d` delete, `M` merge into current, `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way, `O` start a pull or merge request in the browser |
+| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `e` rename, `d` delete, `W` open it in a folder of its own (worktree), `M` merge into current, `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way, `O` start a pull or merge request in the browser |
 | On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r`, `=` and `O` as above, `d` delete for everyone |
 | Tags | in `3` branches: `space` check out, `u` push, `d` delete here, `o` and `=` as above |
+| Worktrees, submodules | in `3` branches: `enter` open, `esc` back; worktree: `d` remove; submodule: `u` get or update |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it |
-| Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
+| Anywhere | `z` undo, `L` lost commits, `F` find the commit that broke something (bisect; `X` ends it), `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 
 The mouse works too: click rows, tabs, buttons, keys and circles, and scroll either side. To select text, hold `shift` (`option` in some macOS terminals).
 
@@ -121,6 +128,30 @@ file_list = "folders"          # "flat" or "folders"
 
 gitseeker changes only the values, so your comments stay, and the file can be a link into your dotfiles. An edit counts from the next start.
 
+#### Your own keys and commands
+
+Add them at the end of the same file:
+
+```toml
+[keys]
+W = "space"        # W does what space does
+"ctrl-s" = "s"
+d = ""             # d does nothing
+
+[[commands]]
+key = "E"
+name = "Open in VS Code"
+run = "code {path}"
+
+[[commands]]
+key = "ctrl-t"
+name = "Run the tests"
+run = "make test"
+wait = true        # what it prints stays until you press enter
+```
+
+A key is one character, `space`, `enter`, `tab`, an arrow such as `up`, or any of them after `ctrl-`. Commands run in a shell in the root of the project, and `?` lists them too. `{path}` is what is selected, also several files, `{hash}` the commit, and `{branch}` the selected branch or the current one. Each comes quoted, so write none around them.
+
 ## Neovim and Vim
 
 The plugin opens gitseeker on the repository of the current file. It works in Neovim 0.11 or later, and in Vim.
@@ -161,7 +192,9 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 
 - **Editing commits** works back to the last merge, and git hooks do not run on the commits it makes again. There is no rebase that can stop halfway: if an edit does not fit, gitseeker says why and nothing changes.
 - **After a rebase or an amend** of pushed commits, `P` offers to replace the branch on the server. It refuses if someone else has pushed.
-- **Undo** covers what you did since you opened gitseeker. It asks first, and does nothing if something else changed since. Discarded changes are gone once you quit, and what you discard during a conflict cannot be brought back. A push, a settled conflict and a rebase that stopped halfway cannot be undone.
+- **Lost commits** are those git still keeps, usually for 30 days or more: after a deleted branch, a reset, a rebase or an amend.
+- **Renaming a branch** changes it here. The server keeps the old name until you publish the new one with `P` and delete the old one under "On the server".
+- **Undo** covers what you did since you opened gitseeker. It asks first, and does nothing if something else changed since. Discarded changes are gone once you quit, and what you discard during a conflict cannot be brought back. A push, a removed worktree, a settled conflict and a rebase that stopped halfway cannot be undone.
 - **The fetch by itself** runs when it opens and about a minute after the last one. It never deletes a remote branch here; `f` does, for those that are gone on the server.
 - **If a pull, push or fetch fails**, press its key again to run it in the terminal, where git can ask for a password.
 - **Your editor** is the one git uses: `$GIT_EDITOR`, then `core.editor`, `$VISUAL` and `$EDITOR`.

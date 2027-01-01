@@ -1,7 +1,5 @@
 namespace gitseeker
 
-fn press(mut app: App, keys: Vec<u32>) { for k in keys { let _ = app.on_event(key(k)) } }
-
 test "own themes: a copy of each theme reads back as the same colours" {
     for s in skins() {
         let (copy, wrong): (Skin, str) = own_skin("Mine", own_theme_text("Mine", s))
@@ -25,11 +23,11 @@ test "own themes: one colour is enough, changed lines follow it, and mistakes ar
 
 test "own themes: e asks a name for a copy, opens your own, and esc goes back" {
     let app: App = app_with([file(' ', 'M', "a")])
-    press(mut app, ['V', 'j', 'e'])
+    let _ = press(mut app, ['V', 'j', 'e'])
     assert app.modal is .Input { ask: .Theme, .. } && app.skins[app.skin].name == "Blood"
     let _ = app.on_event(key(terminal.KEY_ESCAPE))
     assert app.skin == 0 && app.modal is .None
-    press(mut app, ['V', 'j', 'e'])
+    let _ = press(mut app, ['V', 'j', 'e'])
     assert app.on_event(key(terminal.KEY_ENTER)) is .EditTheme { name } && name == "My Blood"
     for bad in ["nord", "a/b", ".x", "a\"b", ""] {
         app.about = ["Violet"]
@@ -38,7 +36,7 @@ test "own themes: e asks a name for a copy, opens your own, and esc goes back" {
     app.message = ""
     app.take_themes([("Mine", "from = \"Nord\"\n"), ("Dracula", "")])
     assert app.skins.len() == skins().len() + 1 && app.message.contains("themes/Dracula.toml")
-    press(mut app, ['V', 'k'])
+    let _ = press(mut app, ['V', 'k'])
     assert app.skins[app.skin].name == "Mine" && app.on_event(key('e')) is .EditTheme { name } && name == "Mine"
     app.take_themes([])
     assert app.skins[app.skin].name == "Mine"

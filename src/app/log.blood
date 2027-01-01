@@ -2,6 +2,9 @@ namespace gitseeker
 
 pub fn App.in_log(app: App) -> bool { app.view == .History && !app.log.rev.is_empty() }
 
+/// As the `rev` of a log: the commits that git still has, and that no branch, tag or server does.
+pub const LOST: str = "--reflog"
+
 pub fn App.commit_count(app: App) -> u64 { if app.in_log() { app.log.commits.len() } else { app.commits.len() } }
 
 pub fn App.commit_at(app: App, i: u64) -> Commit {
@@ -46,7 +49,7 @@ pub fn App.path_here(app: App) -> str {
 fn App.open_file_history(mut app: App) -> Act {
     let path: str = app.path_here()
     if path.is_empty() { return app.say("Select a file first, or go into a diff with l") }
-    let rev: str = if app.in_log() { app.log.rev.clone() } else { "HEAD" }
+    let rev: str = if app.in_log() && app.log.rev != LOST { app.log.rev.clone() } else { "HEAD" }
     app.open_log(Log { rev, name: path.clone(), path })
 }
 

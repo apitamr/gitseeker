@@ -1,8 +1,19 @@
 namespace gitseeker
 
 pub struct Check { args: Vec<str>, want: str }
-/// `cmds` only run while git still answers `checks` like before. Without `cmds`, `question` says why not.
-pub struct Undo { question: str, cmds: Vec<Vec<str>> = [], checks: Vec<Check> = [] }
+/// `trees` is a change to make in the files, from the first one to the second.
+/// `cmds` only run while git still answers `checks` like before. With nothing to do, `question` says why not.
+pub struct Undo {
+    question: str,
+    cmds: Vec<Vec<str>> = [],
+    checks: Vec<Check> = [],
+    file: Option<Edited> = Option<Edited>.None,
+    trees: Option<(str, str)> = Option<(str, str)>.None,
+}
+/// A file that was written here, with its text before, if it was there, and after.
+pub struct Edited { path: str, was: Option<str>, now: str }
+
+pub fn Undo.is_stuck(u: Undo) -> bool { u.cmds.is_empty() && u.file is .None && u.trees is .None }
 struct Snapshot {
     head: str,
     branch: str,
@@ -52,7 +63,8 @@ fn main_command(cmds: Vec<Vec<str>>) -> Vec<str> {
     if last[0] == "stash" { last } else { cmds[0].clone() }
 }
 
-fn is_staging(args: Vec<str>) -> bool { args[0] == "add" || args[0] == "reset" }
+/// A `reset` without paths moves the branch.
+fn is_staging(args: Vec<str>) -> bool { args[0] == "add" || (args[0] == "reset" && args.contains("--")) }
 fn is_discarding(args: Vec<str>) -> bool { args[0] == "clean" || args[0] == "restore" || args[0] == "rm" }
 
 /// Fails if git would remove a file that is not in `paths` to put those back, which it does without a word.
@@ -214,7 +226,8 @@ fn undo_switch(args: Vec<str>, was: Snapshot, here: Vec<Check>) -> Undo {
     if args[1] == "-c" {
         return Undo {
             question: "Remove the new branch ${args[2]} and go back?",
-            cmds: [back, ["branch", "-q", "-d", args[2].clone()]],
+            // It has nothing new, but may start at a commit that no other branch has.
+            cmds: [back, ["branch", "-q", "-D", args[2].clone()]],
             checks: here.clone(),
         }
     }
@@ -229,6 +242,16 @@ fn undo_branch_delete(name: str, was: Snapshot) -> Undo {
         checks: [Check { args: ["for-each-ref", "refs/heads/$name"], want: "" }],
     }
     if !was.upstream.is_empty() { u.cmds.push(["branch", "-q", "-u", was.upstream.clone(), name.clone()]) }
+    u
+}
+
+fn undo_branch_rename(old: str, new: str, was: Snapshot) -> Undo {
+    let u: Undo = Undo {
+        question: "Call $new $old again?",
+        cmds: [["branch", "-m", new.clone(), old.clone()]],
+        checks: [Check { args: ["for-each-ref", "refs/heads/$old"], want: "" }],
+    }
+    if !was.upstream.is_empty() { u.cmds.push(["branch", "-q", "-u", was.upstream.clone(), old.clone()]) }
     u
 }
 
@@ -285,7 +308,13 @@ fn undo_of(root: str, cmds: Vec<Vec<str>>, was: Snapshot) -> Option<Undo> needs 
                 checks: here,
             })
         },
+        "reset" if committed => .Some(Undo {
+            question: "Move ${if branch.is_empty() { "back" } else { "$branch back" }} to where it was?",
+            cmds: [["reset", "-q", args[2].clone(), was.head.clone()]],
+            checks: here,
+        }),
         "switch" if moved && !was.head.is_empty() => .Some(undo_switch(args, was, here)),
+        "branch" if args[1] == "-m" => .Some(undo_branch_rename(args[2], args[3], was)),
         "branch" => .Some(undo_branch_delete(args[2], was)),
         "tag" => .Some(undo_tag(root, args, was)),
         "stash" => undo_shelving(root, args[1], was, here),
@@ -293,7 +322,9 @@ fn undo_of(root: str, cmds: Vec<Vec<str>>, was: Snapshot) -> Option<Undo> needs 
     }
 }
 
-fn run_undo(root: str, u: Undo) -> Result<(), str> needs { std.sys.Process } {
+fn run_undo(root: str, u: Undo) -> Result<(), str> needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    if u.file is .Some(e) { return e.back() }
+    if u.trees is .Some(t) { return change_files(root, t.0, t.1) }
     for c in u.checks {
         if git_trimmed(root, c.args) != c.want {
             return .Err("Something has changed since then, so nothing was undone. Press z again for the step before it")

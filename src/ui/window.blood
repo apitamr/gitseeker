@@ -14,7 +14,8 @@ fn App.paint_next_step(mut app: App, mut grid: terminal.Grid, end: u64, y: u64) 
         return put_right(mut grid, end, y, " $sign $what ", fg_bg(color, theme.raised))
     }
     let x: u64 = put_right(mut grid, end, y, " $what ", fg_bg(theme.text, theme.raised))
-    x = put_right(mut grid, x, y, " $key ", bold(fg_bg(theme.base, theme.accent)))
+    let shown: str = app.shown_name(key, key.byte(0).to_u32())
+    if !shown.is_empty() { x = put_right(mut grid, x, y, " $shown ", bold(fg_bg(theme.base, theme.accent))) }
     app.hits.push(ClickArea { x0: x, x1: end, y, click: .Key { code: key.byte(0).to_u32() } })
     x
 }
@@ -87,12 +88,21 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
         return keys
     }
     if app.in_line_mode() {
-        let what: str = if has_unstaged(app.diff, app.cursor_lines) { "stage line" } else { "unstage line" }
+        let what: str = if app.shows_commit() {
+            "use this line"
+        } else if has_unstaged(app.diff, app.cursor_lines) {
+            "stage line"
+        } else {
+            "unstage line"
+        }
         return [hint("space", what, ' '), hint("j", "next line", 'j'), hint("h", "whole changes", 'h')]
     }
     if app.change >= app.own_changes() { return [hint("h", "back", 'h')] }
     let keys: Vec<Hint> = []
     let c: Change = app.changes[app.change]
+    if app.shows_commit() {
+        append(mut keys, [hint("space", "use this change", ' '), hint("enter", "lines", terminal.KEY_ENTER)])
+    }
     if app.diff[c.from].owner is .Some(_) {
         keys.push(hint(
             "space",
@@ -115,14 +125,39 @@ fn App.compare_hint(app: App) -> Hint {
     hint("=", match app.compare { .Off => "compare", .Mine => "the other way", .Theirs => "its log" }, '=')
 }
 
+fn App.mark_hints(app: App) -> Vec<Hint> {
+    let n: u64 = app.marked.len()
+    let keys: Vec<Hint> = [hint("x", "select", 'x'), hint("esc", "let go", terminal.KEY_ESCAPE)]
+    append(mut keys, match app.marked_kind() {
+        .File => {
+            let on: bool = app.marks(.File).any({ i => app.files[i].unstaged() })
+            [
+                hint("space", "${if on { "stage" } else { "unstage" }} $n", ' '), hint("d", "discard", 'd'),
+                hint("S", "shelve", 'S'), hint("i", "ignore", 'i'),
+            ]
+        },
+        .Commit if app.in_foreign_log() => [hint("b", "bring $n to your branch", 'b')],
+        .Commit => [
+            hint("S", "squash $n into one", 'S'), hint("d", "drop", 'd'), hint("t", "revert", 't'),
+            hint("y", "copy the hashes", 'y'),
+        ],
+        .Stash => [hint("d", "drop $n", 'd')],
+        .Branch | .Tag => [hint("d", "delete $n", 'd')],
+        _ => [],
+    })
+    keys
+}
+
 fn App.item_hints(app: App) -> Vec<Hint> {
+    if !app.marked.is_empty() { return app.mark_hints() }
     if app.cursor >= app.rows.len() { return [] }
     let row: Row = app.rows[app.cursor].clone()
     match row.kind {
         .File => [
             hint("space", if app.files[row.i].unstaged() { "stage" } else { "unstage" }, ' '),
-            hint("e", "edit", 'e'), hint("d", "discard", 'd'), hint("S", "shelve", 'S'), hint("H", "history", 'H'),
-            hint("b", "blame", 'b'),
+            hint("x", "select", 'x'), hint("e", "edit", 'e'), hint("d", "discard", 'd'),
+            if app.files[row.i].untracked() { hint("i", "ignore", 'i') } else { hint("b", "blame", 'b') },
+            hint("S", "shelve", 'S'), hint("H", "history", 'H'),
             hint("`", if app.tree_view { "one list" } else { "folders" }, '`'),
         ],
         .Folder => {
@@ -137,12 +172,16 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         .Commit if app.in_foreign_log() => [
             hint("l", "read", 'l'),
             hint("b", "bring to your branch", 'b'),
+            hint("N", "new branch here", 'N'),
+            hint("x", "select", 'x'),
             hint("space", "check out", ' '),
             hint("esc", "back", terminal.KEY_ESCAPE),
         ],
         .Commit if app.commit_at(row.i).pushed => [
             hint("l", "read", 'l'),
             hint("t", "revert", 't'),
+            hint("B", "reset to here", 'B'),
+            hint("x", "select", 'x'),
             hint("space", "check out", ' '),
             hint("T", "tag", 'T'),
             hint("O", "open in browser", 'O'),
@@ -154,6 +193,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
                 'i',
             ),
             hint("d", "drop", 'd'), hint("+", "up", '+'), hint("-", "down", '-'),
+            hint("B", "reset to here", 'B'), hint("x", "select", 'x'),
         ],
         .Branch => [
             hint("space", "check out", ' '),
@@ -162,6 +202,8 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
             hint("O", "pull request", 'O'),
+            hint("e", "rename", 'e'),
+            hint("W", "own folder", 'W'),
             hint("d", "delete", 'd'),
             hint("n", "new", 'n'),
         ],
@@ -181,25 +223,43 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("o", "its commits", 'o'),
             hint("d", "delete", 'd'),
         ],
+        .Worktree => [
+            hint("enter", "open", terminal.KEY_ENTER),
+            hint("l", "its commits", 'l'),
+            hint("d", "remove", 'd'),
+        ],
+        .Submodule => [
+            hint("enter", "open", terminal.KEY_ENTER),
+            hint("l", "its commits", 'l'),
+            hint("u", "get or update", 'u'),
+        ],
         .Heading => [],
     }
 }
 
 fn App.footer_hints(app: App) -> Vec<Hint> {
-    let keys: Vec<Hint> = if app.in_diff {
+    // What gitseeker is in the middle of comes first, as the end is cut off in a narrow window.
+    let keys: Vec<Hint> = if app.no_space { [hint("w", "show whitespace", 'w')] } else { [] }
+    if !app.came_from.is_empty() && app.is_at_top() {
+        keys.push(hint("esc", "back to the project", terminal.KEY_ESCAPE))
+    }
+    if !app.in_diff && !app.head.busy.is_empty() {
+        keys.push(hint("X", if app.head.busy == BISECT { "end the search" } else { "cancel ${app.head.busy}" }, 'X'))
+    }
+    append(mut keys, if app.in_diff {
         app.diff_hints()
     } else if app.merge is .Some(_) {
         [hint("l", "settle", 'l'), hint("e", "edit", 'e')]
     } else {
         app.item_hints()
-    }
-    if !app.in_diff && !app.head.busy.is_empty() { keys.push(hint("X", "cancel ${app.head.busy}", 'X')) }
+    })
     if (app.view != .Branches || app.compare != .Off) && app.merge is .None && !app.in_blame() {
         keys.push(hint("v", "style", 'v'))
     }
-    if app.no_space { keys.push(hint("w", "show whitespace", 'w')) }
     if !app.in_diff || !app.three_way { keys.push(hint("/", if app.in_diff { "find" } else { "seek" }, '/')) }
-    keys
+    let shown: Vec<Hint> = keys.map({ k => Hint { key: app.shown_name(k.key, k.code), ..k.clone() } })
+    shown.retain({ k => !k.key.is_empty() })
+    shown
 }
 
 fn App.paint_spinner(app: App, mut grid: terminal.Grid, r: Rect) -> u64 {
@@ -211,9 +271,19 @@ fn App.paint_spinner(app: App, mut grid: terminal.Grid, r: Rect) -> u64 {
 fn App.paint_footer_step(mut app: App, mut grid: terminal.Grid, x: u64, end: u64, y: u64) -> u64 {
     let (key, what) = app.next_step()
     if key.is_empty() || app.online == .Pulling || app.online == .Pushing { return x }
-    let label: str = if key == "a" { "stage all" } else { what.split(" ")[0].clone() }
-    let at: u64 = put(mut grid, x, y, end, " $key ", bold(fg_bg(app.theme.base, app.theme.accent)))
-    at = put(mut grid, at + 1, y, end, label, bold(fg(app.theme.text)))
+    let label: str = if key == "a" {
+        "stage all"
+    } else if key == "F" {
+        what.clone()
+    } else {
+        what.split(" ")[0].clone()
+    }
+    let shown: str = app.shown_name(key, key.byte(0).to_u32())
+    let at: u64 = x
+    if !shown.is_empty() {
+        at = put(mut grid, x, y, end, " $shown ", bold(fg_bg(app.theme.base, app.theme.accent))) + 1
+    }
+    at = put(mut grid, at, y, end, label, bold(fg(app.theme.text)))
     app.hits.push(ClickArea { x0: x, x1: at, y, click: .Key { code: key.byte(0).to_u32() } })
     at + 2
 }
@@ -284,15 +354,28 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
     match app.modal.clone() {
         .None | .Input { ask: .Seek | .Find, .. } => (),
         .Palette { text, at, typing } => app.paint_palette(mut grid, text, at, typing),
+        .Choose { c } => app.paint_offer(mut grid, c),
         .Styles { .. } => app.paint_styles(mut grid),
         .Skins { text, typing, .. } => app.paint_skins(mut grid, text, typing),
         .Confirm { question, .. } => app.paint_confirm(mut grid, clean(question)),
         .Note { n } => app.paint_note(mut grid, n),
         .Input { ask: .Branch, text } => app.paint_input(
             mut grid,
-            "New branch from ${clean(app.head.branch)}",
+            "New branch from ${if app.about.is_empty() { clean(app.head.branch) } else { app.about[0][0..7].clone() }}",
             text,
             "feature/name",
+        ),
+        .Input { ask: .Rename, text } => app.paint_input(
+            mut grid,
+            "New name of ${clean(app.about[0])}",
+            text,
+            "feature/name",
+        ),
+        .Input { ask: .Worktree, text } => app.paint_input(
+            mut grid,
+            "Folder for ${clean(app.about[0])}, next to this one",
+            text,
+            "a path",
         ),
         .Input { ask: .Theme, text } => app.paint_input(
             mut grid,

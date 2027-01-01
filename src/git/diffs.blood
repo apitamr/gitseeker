@@ -183,3 +183,10 @@ fn branch_log(root: str, ref: str, name: str) -> Vec<DiffLine> needs { std.sys.P
 fn stash_diff(root: str, s: Stash, look: Look) -> Vec<DiffLine> needs { std.sys.Process } {
     titled_diff(root, "${s.subject}\nShelved on ${s.branch}\n\n", ["stash", "show"], [s.name.clone()], look)
 }
+
+fn submodule_log(root: str, m: Submodule) -> Vec<DiffLine> needs { std.sys.Process } {
+    if !m.ready {
+        return [note_line(.Title, m.path), note_line(.Text, ""), note_line(.Text, "Not here yet. Press u to get it")]
+    }
+    branch_log(std.path.join(root, m.path), "HEAD", m.path)
+}

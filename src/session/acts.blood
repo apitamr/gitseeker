@@ -5,11 +5,13 @@ enum Next {
     Reload { scope: Scope },
     Quit,
     Copy { text: str },
+    Open { path: str, back: bool },
     Terminal { argv: Vec<str>, args: Vec<str>, was: Snapshot },
 }
 
 fn App.snapshot(app: App, cmds: Vec<Vec<str>>) -> Result<Snapshot, str> needs { std.sys.Process } {
-    take_snapshot(app.root, cmds, app.head.busy, app.files.is_empty())
+    // During a bisect commits and the like work as always.
+    take_snapshot(app.root, cmds, if app.head.busy == BISECT { "" } else { app.head.busy }, app.files.is_empty())
 }
 
 fn rewrite_commit(mut app: App, how: Rewrite) needs { std.sys.Process } {
@@ -68,6 +70,11 @@ fn perform(
             return .Stay
         },
         .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
+        .Shell { run, wait } => {
+            let end: str = "\ns=$$?; [ $$s -eq 0 ] && { printf '\\nPress enter to return '; read -r _; }; exit $$s"
+            let script: str = if wait { "$run$end" } else { run }
+            return .Terminal { argv: ["sh", "-c", script], args: [], was: Snapshot.none() }
+        },
         .Edit { path } => return edit(mut app, std.path.join(app.root, path)),
         .EditTheme { name } => return edit_theme(mut app, name),
         .Copy { text } => return copy(mut app, text),
@@ -82,6 +89,35 @@ fn perform(
         .Run { cmds } => {
             run_all(mut app, cmds)
             if is_discarding(main_command(cmds)) { return .Reload { scope: .Files } }
+        },
+        .Each { cmds } => {
+            for c in cmds {
+                run_all(mut app, [c.clone()])
+                if !app.message.is_empty() { break }
+            }
+        },
+        .Part { hash, part, back } => {
+            match use_part(app.root, hash, part, back) {
+                .Ok(u) => {
+                    app.undos.push(u)
+                    app.message = if back {
+                        "Undone in your files. 1 shows them"
+                    } else {
+                        "Now in your files too. 1 shows them"
+                    }
+                },
+                .Err(e) => { app.message = e },
+            }
+            return .Reload { scope: .Files }
+        },
+        .Bisect { cmds } => bisect(mut app, cmds),
+        .Open { path, back } => return .Open { path, back },
+        .Ignore { lines, alone } => {
+            match ignore(app.root, lines, alone) {
+                .Ok(u) => { app.undos.push(u) },
+                .Err(e) => { app.message = e },
+            }
+            return .Reload { scope: .Files }
         },
         .Stage { pick } => {
             app.stage(.Stage { pick }, now)
@@ -100,6 +136,45 @@ fn Edit.done(e: Edit) -> str {
         .Fixup => "Inserted into the commit",
         .Up => "Moved up. z takes it back",
         .Down => "Moved down. z takes it back",
+        .TakeOut => "Taken out of the commit, and staged",
+    }
+}
+
+/// Says what git found, or how far it is.
+fn bisect(mut app: App, cmds: Vec<Vec<str>>) needs { std.sys.Process } {
+    let said: str = ""
+    for c in cmds {
+        match git(app.root, c) {
+            .Ok(text) => { said = text },
+            .Err(e) => {
+                app.message = e
+                return
+            },
+        }
+    }
+    // The commit that is checked out now is the one to try.
+    app.cursor = 0
+    app.select_next = "c${head_of(app.root)}"
+    for l in said.lines() {
+        if l.contains(" is the first ") {
+            let commit: str = git_trimmed(
+                app.root,
+                ["log", "-1", "--no-show-signature", "--format=%h \"%s\" by %an, %ar", l.split(" ")[0].clone()],
+            )
+            app.message = "Found what broke it:\n$commit\nPress X to go back to your branch"
+            return
+        }
+        if l.starts_with("Bisecting: ") {
+            app.message = "${l.replace("Bisecting: ", "").replace(" left to test after this", " left")}. Try this one, then press F"
+            return
+        }
+    }
+    app.message = if cmds[cmds.len() - 1][1] == "reset" {
+        "The search is over"
+    } else if cmds[cmds.len() - 1][1] == "bad" {
+        "Now go to an older commit that works, and press F there"
+    } else {
+        "Now go to a commit that is broken, and press F there"
     }
 }
 
@@ -180,9 +255,9 @@ fn App.remember_undo(mut app: App, cmds: Vec<Vec<str>>, was: Snapshot) needs { s
     if undo_of(app.root, cmds, was) is .Some(u) { app.undos.push(u) }
 }
 
-fn undo_last(mut app: App) needs { std.sys.Process } {
+fn undo_last(mut app: App) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
     let u: Undo = try { app.undos.pop()? } catch { std.NotFound { .. } => return }
-    if u.cmds.is_empty() {
+    if u.is_stuck() {
         app.message = "${u.question} Press z again for the step before it"
         return
     }

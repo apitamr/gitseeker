@@ -1,0 +1,14 @@
+namespace gitseeker
+
+test "ignore: a line means exactly the path, whatever is in its name" {
+    assert ignore_line("docs/a.log") == "/docs/a.log" && ignore_line("out/") == "/out/"
+    assert ignore_line("a[1]*?\\b") == "/a\\[1]\\*\\?\\\\b" && ignore_line("end ") == "/end\\ "
+    assert ending_line("docs/a.b.log") == .Some("*.log")
+    assert ending_line(".env") is .None && ending_line("x.d/Makefile") is .None && ending_line("dot.") is .None
+}
+
+test "ignore: lines are added once, and after an end of line" {
+    assert with_added("", ["/a"]) == "/a\n"
+    assert with_added("/b", ["/a"]) == "/b\n/a\n"
+    assert with_added("/a\n/b\n", ["/a", "/c"]) == "/a\n/b\n/c\n"
+}

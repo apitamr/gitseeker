@@ -2,6 +2,12 @@ namespace gitseeker
 
 fn key(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
 
+fn press(mut app: App, keys: Vec<u32>) -> Act {
+    let act: Act = .None
+    for k in keys { act = app.on_event(key(k)) }
+    act
+}
+
 fn file(x: u8, y: u8, path: str) -> File { File { x, y, path: path.clone(), orig: "" } }
 
 fn app_with(move files: Vec<File>) -> App {

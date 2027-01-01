@@ -1,0 +1,27 @@
+namespace gitseeker
+
+const BISECT: str = "bisect"
+
+fn answer(start: Vec<Vec<str>>, word: str, hash: str) -> Act {
+    let cmds: Vec<Vec<str>> = start.clone()
+    cmds.push([BISECT, word.clone(), hash.clone()])
+    .Bisect { cmds }
+}
+
+/// Finds the commit that broke something: each answer halves the commits that are left.
+fn App.offer_bisect(mut app: App) -> Act {
+    let searching: bool = app.head.busy == BISECT
+    if !searching && !app.head.busy.is_empty() {
+        return app.say("Finish the ${app.head.busy} first, or cancel it with X")
+    }
+    if app.commits.is_empty() { return app.say("There are no commits yet") }
+    let chosen: bool = app.cursor < app.rows.len() && app.rows[app.cursor].kind == .Commit
+    let c: Commit = if chosen { app.commit_at(app.rows[app.cursor].i) } else { app.commits[0].clone() }
+    let start: Vec<Vec<str>> = if searching { [] } else { [[BISECT, "start"]] }
+    let all: Vec<Choice> = [
+        Choice.new("Broken", "this commit has the problem", answer(start, "bad", c.hash)),
+        Choice.new("Works", "this commit does not have it yet", answer(start, "good", c.hash)),
+    ]
+    if searching { all.push(Choice.new("Cannot tell", "try another one near it", answer(start, "skip", c.hash))) }
+    app.offer("Find what broke: is ${c.short} \"${clean(c.subject)}\" broken?", all)
+}

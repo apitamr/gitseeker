@@ -202,6 +202,10 @@ fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect)
         let _ = put(mut grid, r.x, y, end, "▌", fg(if app.in_diff { theme.faint } else { theme.accent }))
         style = bold(style)
     }
+    if app.is_marked(i) {
+        if i != app.cursor { fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, theme.raised) }
+        let _ = put(mut grid, r.x + 1, y, end, "✓", bold(fg(theme.accent)))
+    }
     let fold: u64 = r.x + 4 + 2 * row.depth
     if row.kind == .Folder { app.hits.push(ClickArea { x0: fold, x1: fold + 2, y, click: .Fold { i } }) }
     if row.kind == .File || row.kind == .Folder {
@@ -233,6 +237,18 @@ fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect)
             let stop: u64 = put_right(mut grid, end, y, short_age(app.tags[row.i].age), fg(theme.faint))
             let _ = put(mut grid, r.x + 4, y, stop - 1, clean(app.tags[row.i].name), style)
         },
+        .Worktree => {
+            let w: Worktree = app.worktrees[row.i].clone()
+            if w.here { let _ = put(mut grid, r.x + 2, y, end, "●", fg(theme.green)) }
+            let stop: u64 = put_right(mut grid, end, y, clean(w.branch), fg(theme.faint))
+            let parts: Vec<str> = w.path.split("/")
+            let _ = put(mut grid, r.x + 4, y, stop - 1, clean(parts[parts.len() - 1]), style)
+        },
+        .Submodule => {
+            let m: Submodule = app.submodules[row.i].clone()
+            let stop: u64 = put_right(mut grid, end, y, if m.ready { "" } else { "not here yet" }, fg(theme.yellow))
+            let _ = put(mut grid, r.x + 4, y, stop - 1, clean(m.path), style)
+        },
         .Heading => (),
     }
 }
@@ -255,7 +271,9 @@ fn App.paint_list(mut app: App, mut grid: terminal.Grid, card: Rect) {
             r.x + 2,
             r.y,
             r.end() - 2,
-            if app.log.path.is_empty() { "Commits of " } else { "History of " },
+            if app.log.rev == LOST {
+                "Lost commits, which no branch has"
+            } else if app.log.path.is_empty() { "Commits of " } else { "History of " },
             fg(theme.muted),
         )
         let _ = put(mut grid, x, r.y, r.end() - 2, clean(app.log.name), bold(fg(theme.accent)))

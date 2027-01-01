@@ -1,0 +1,46 @@
+namespace gitseeker
+
+test "own keys: one key does what another does, or nothing" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    assert app.take_keys("theme = \"x\"\n[keys]\nW = \"space\" # mine\n\"=\" = 'q'\nd = \"\"\n").is_empty()
+    assert app.on_event(key('W')) is .Run { .. } && app.on_event(key('=')) is .Quit
+    assert app.on_event(key('d')) is .None && app.modal is .None
+    assert app.shown_name("space", ' ') == "W" && app.shown_name("d", 'd').is_empty() && app.shown_name("e", 'e') == "e"
+    let _ = app.on_event(key('/'))
+    let _ = app.on_event(key('W'))
+    assert app.filter == "W"
+}
+
+test "own keys: the button for the next step shows the key that works" {
+    let app: App = app_with([file('M', ' ', "a")])
+    let grid: terminal.Grid = terminal.new_grid(150, 20)
+    assert app.take_keys("[keys]\nc = \"\"\nU = \"c\"\n").is_empty()
+    app.paint(mut grid)
+    assert grid_row(grid, 0).contains(" U  commit 1 file") && grid_text(grid).contains(" U  commit  ")
+}
+
+test "own commands: run with what is selected, quoted for the shell" {
+    let app: App = app_with([file(' ', 'M', "it's $$a.txt")])
+    let wrong: str = app.take_keys("[[commands]]\nkey = \"ctrl-o\"\nname = \"Open\"\nrun = \"code -g {path} \\\"$$X\\\"\"\n[[commands]]\nkey = 'E'\nrun = 'show {hash}'\nwait = true\n")
+    assert wrong.is_empty() && app.own_commands.len() == 2 && app.own_commands[1].wait
+    let .Shell { run, wait } = app.on_event(terminal.Event.Key {
+        code: 'o',
+        mods: terminal.MOD_CTRL,
+        kind: terminal.KEY_PRESS,
+    }) else {
+        assert false
+        return
+    }
+    assert run == "code -g 'it'\\''s $$a.txt' \"$$X\"" && !wait
+    app.head.branch = "x{path}"
+    app.own_commands.push(OwnCommand { key: "B", name: "", run: "echo {branch} {path}" })
+    assert app.on_event(key('B')) is .Shell { run: "echo 'x{path}' 'it'\\''s $$a.txt'", .. }
+    assert app.on_event(key('E')) is .None && app.message.contains("select a commit")
+    assert app.palette("open").len() == 1
+}
+
+test "own keys: says what it does not understand" {
+    let app: App = app_with([])
+    assert app.take_keys("[keys]\nab = \"q\"\n").contains("ab") && app.own_keys.is_empty()
+    assert app.take_keys("[[commands]]\nkey = \"W\"\n").contains("run")
+}

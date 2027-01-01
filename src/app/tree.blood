@@ -63,20 +63,28 @@ fn App.fold(mut app: App, n: u64) {
 fn App.on_folder_key(mut app: App, code: u32) -> Act {
     if code == 'd' { return app.discard_folder() }
     if code == 'S' { return app.shelve_files(app.files_in_folder(app.cursor)) }
+    if code == 'i' { return app.offer_ignore_folder() }
     if code != ' ' { return .None }
-    let files: Vec<u64> = app.files_in_folder(app.cursor)
-    let on: bool = app.has_unstaged_in(app.cursor)
+    app.toggle_files(app.files_in_folder(app.cursor), "all of this folder")
+}
+
+fn App.toggle_files(mut app: App, files: Vec<u64>, what: str) -> Act {
+    let on: bool = files.any({ i => app.files[i].unstaged() })
     let act: Act = app.stage_files(files, on)
     if on && files.any({ i => app.files[i].conflicted() }) {
-        return app.confirm("Stage all of this folder? Files with conflicts are then marked as resolved.", act)
+        return app.confirm("Stage $what? Files with conflicts are then marked as resolved.", act)
     }
     act
 }
 
 fn App.discard_folder(mut app: App) -> Act {
-    let files: Vec<u64> = app.files_in_folder(app.cursor)
+    let path: str = clean(app.rows[app.cursor].path)
+    app.discard_files(app.files_in_folder(app.cursor), if path.is_empty() { "to" } else { "in $path," })
+}
+
+fn App.discard_files(mut app: App, files: Vec<u64>, place: str) -> Act {
     if files.len() > PATHS {
-        return app.say("This folder has more than $PATHS changed files. Shelve them with s, or discard a smaller folder")
+        return app.say("These are more than $PATHS changed files. Shelve them with s, or discard fewer at once")
     }
     let cmds: Vec<Vec<str>> = [
         ["clean", "-f", "-d", "--"],
@@ -86,14 +94,13 @@ fn App.discard_folder(mut app: App) -> Act {
     let fresh: u64 = 0
     for i in files {
         let .Some(own) = discard_commands(app.files[i]) else {
-            return app.say("Resolve the conflicts in this folder first")
+            return app.say("Resolve the conflicts in these files first")
         }
         if app.files[i].untracked() || app.files[i].x == 'A' { fresh += 1 }
         for c in own { cmds[match c[0] { "clean" => 0, "rm" => 1, _ => 2 }].push(c[c.len() - 1].clone()) }
     }
     cmds.retain({ c => c[c.len() - 1] != "--" })
-    let path: str = clean(app.rows[app.cursor].path)
-    let what: str = "Discard ALL changes ${if path.is_empty() { "to" } else { "in $path," }} ${plural(files.len(), "file")}${if fresh > 0 { ", $fresh of them new" } else { "" }}?"
+    let what: str = "Discard ALL changes $place ${plural(files.len(), "file")}${if fresh > 0 { ", $fresh of them new" } else { "" }}?"
     app.confirm("$what ${app.discard_warning()}", .Run { cmds })
 }
 
