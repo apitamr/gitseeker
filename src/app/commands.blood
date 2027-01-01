@@ -11,6 +11,7 @@ fn commands() -> Vec<Command> {
         Command { code: 'e', key: "e", label: "Edit this file", on: .Some(.File) },
         Command { code: 'd', key: "d", label: "Discard this file's changes", on: .Some(.File) },
         Command { code: 'H', key: "H", label: "History of this file", on: .Some(.File) },
+        Command { code: 'b', key: "b", label: "Blame: who last changed each line", on: .Some(.File) },
         Command { code: 'u', key: "u", label: "Unshelve: apply and remove", on: .Some(.Stash) },
         Command { code: ' ', key: "space", label: "Apply this shelf and keep it", on: .Some(.Stash) },
         Command { code: 'd', key: "d", label: "Drop this shelf", on: .Some(.Stash) },

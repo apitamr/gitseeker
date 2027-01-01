@@ -1,0 +1,40 @@
+namespace gitseeker
+
+test "blame: lines with tabs and brackets, and keys that go by line and by commit" {
+    let (a, b): (str, str) = ("a".repeat(40), "b".repeat(40))
+    let out: str = "$a\t(     Ada L\t2 days ago\t1)fn f() {\n$a\t(     Ada L\t2 days ago\t2)\tx)\ty\n$b\t(Bo\t3 weeks ago\t3)}\n$UNCOMMITTED\t(Not Committed Yet\t0 seconds ago\t4)\n"
+    let v: Vec<DiffLine> = parse_blame(out, "x.rs")
+    assert v.len() == 4 && v[1].text == "    x)    y" && v[3].text.is_empty() && v[2].no == 3
+    assert if v[0].origin is .Some(o) { o.author == "Ada L" && o.age == "2 days ago" } else { false }
+    let app: App = app_with([file(' ', 'M', "x.rs")])
+    assert app.on_event(key('b')) is .None && app.in_blame()
+    app.diff = [note_line(.Title, "x.rs")]
+    append(mut app.diff, v)
+    app.own_lines = app.diff.len()
+    let _ = app.on_event(key('g'))
+    assert app.blame.at == 1
+    let _ = app.on_event(key(']'))
+    assert app.blame.at == 3
+    let _ = app.on_event(key('G'))
+    assert app.on_event(key(terminal.KEY_ENTER)) is .None && app.message.contains("not committed")
+    let _ = app.on_event(key('['))
+    let _ = app.on_event(key('['))
+    assert app.blame.at == 1
+    let grid: terminal.Grid = terminal.new_grid(120, 14)
+    app.paint(mut grid)
+    assert grid_text(grid).contains("aaaaaaa") && grid_text(grid).contains("Ada L")
+    assert app.on_event(key(terminal.KEY_ENTER)) is .Refresh && app.log.rev == a && !app.in_blame()
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    assert app.view == .Work && app.selected_key() == "fx.rs"
+}
+
+test "blame: from the diff of a folder, where the row is not a file" {
+    let app: App = app_with([file('?', '?', "d/new"), file(' ', 'M', "d/old")])
+    app.tree_view = true
+    app.rebuild("d")
+    app.diff = parse_diff("diff --git a/d/old b/d/old\n@@ -1 +1 @@\n-a\n+b\n")
+    app.own_lines = app.diff.len()
+    app.lay_out(.One)
+    let _ = app.on_event(key('l'))
+    assert app.on_event(key('b')) is .None && app.blame.path == "d/old"
+}

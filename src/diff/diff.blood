@@ -3,15 +3,17 @@ namespace gitseeker
 fn clean(s: str) -> str { terminal.sanitize(s.replace("\t", "    ")) }
 
 @derive(Copy, Eq)
-pub enum LineKind { Title, Text, Stat, File, Hunk, Same, Add, Del, Graph }
+pub enum LineKind { Title, Text, Stat, File, Hunk, Same, Add, Del, Graph, Blame }
+
+pub struct Origin { hash: str, author: str, age: str }
 
 /// `no` is the line number in its own file and `other` the one across. `at` is the number in the diff it is staged
-/// from, if that is another. `from..to` is the part that was edited. With `more` it continues the line above.
+/// from, if that is another. `origin` is the commit of a line in a blame. `from..to` is the part that was edited. With `more` it continues the line above.
 pub struct DiffLine {
     kind: LineKind, no: u64 = 0, other: u64 = 0, text: str, spans: Vec<syntax.Span> = [],
     from: u64 = 0, to: u64 = 0, removed: u64 = 0, no_eol: bool = false,
     owner: Option<u64> = Option<u64>.None, staged: bool = false,
-    more: bool = false, indent: u64 = 0, at: u64 = 0,
+    more: bool = false, indent: u64 = 0, at: u64 = 0, origin: Option<Origin> = Option<Origin>.None,
 }
 
 /// Lines `from..mid` were replaced by `mid..to`. `row` and `rows` are its place on the screen.

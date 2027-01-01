@@ -90,6 +90,8 @@ pub struct Log {
     limit: u64 = COMMIT_LIMIT,
 }
 
+pub struct Blame { path: str = "", rev: str = "", at: u64 = 0 }
+
 pub struct App {
     root: str,
     head: Head = Head {},
@@ -98,6 +100,7 @@ pub struct App {
     commits: Vec<Commit> = [],
     commit_limit: u64 = COMMIT_LIMIT,
     log: Log = Log {},
+    blame: Blame = Blame {},
     branches: Vec<Branch> = [],
     remotes: Vec<Remote> = [],
     view: View = View.Work,

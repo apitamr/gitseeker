@@ -1,0 +1,42 @@
+namespace gitseeker
+
+const UNCOMMITTED: str = "0000000000000000000000000000000000000000"
+
+/// Reads `git blame -c -l`: the hash, `(` and the author, the age, then the number, `)` and the line itself.
+pub fn parse_blame(out: str, path: str) -> Vec<DiffLine> {
+    let v: Vec<DiffLine> = []
+    let lexer: syntax.Lexer = syntax.start(language(path))
+    for raw in out.lines() {
+        let f: Vec<str> = raw.split("\t")
+        if f.len() < 4 { continue }
+        let start: u64 = f[0].len() + f[1].len() + f[2].len() + 3
+        let close: u64 = start + (f[3].find(")") ?? 0)
+        let text: str = clean(raw[close + 1..raw.len()].clone())
+        let spans: Vec<syntax.Span> = lex(mut lexer, text)
+        v.push(DiffLine {
+            kind: .Blame,
+            no: v.len() + 1,
+            text,
+            spans,
+            origin: .Some(Origin {
+                hash: f[0].clone(),
+                author: f[1][1..f[1].len()].clone().trim(),
+                age: f[2].trim(),
+            }),
+        })
+    }
+    v
+}
+
+/// The file as it is on disk, or as it was in `rev`.
+/// shortcut: the window waits, some seconds for a file with a very long history; move it to the background then.
+fn load_blame(root: str, rev: str, path: str) -> Vec<DiffLine> needs { std.sys.Process } {
+    let v: Vec<DiffLine> = [note_line(.Title, "Who last changed $path"), note_line(.Text, "")]
+    let args: Vec<str> = ["blame", "-c", "-l", "--date=relative"]
+    if !rev.is_empty() { args.push(rev.clone()) }
+    match git(root, with_paths(args, [path.clone()])) {
+        .Ok(out) => append(mut v, parse_blame(out, path)),
+        .Err(e) => v.push(note_line(.Text, e)),
+    }
+    v
+}

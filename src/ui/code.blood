@@ -133,6 +133,7 @@ fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64
             app.mark_found(mut grid, x, y, end, l, l.text)
         },
         .Hunk => { let _ = put(mut grid, x + 3, y, end, "⋯ ${l.text}", fg(theme.faint)) },
+        .Blame => app.paint_blame(mut grid, i, r, y),
         .Graph => app.paint_graph(mut grid, l.text, x, y, end),
         .Stat => app.paint_stat(mut grid, l.text, x, y, end),
         .File => app.paint_file_line(mut grid, l, r, y, own),
@@ -215,4 +216,28 @@ fn App.paint_diff_pane(mut app: App, mut grid: terminal.Grid, p: Pane, y: u64, k
     app.paint_cursor(mut grid, k, p.from, y)
     let .Some(n) = app.change_at(k) else { return }
     if app.has_line_marks(n) { app.paint_mark(mut grid, k, p.mark, y) }
+}
+
+/// The commit is written on the first of its lines, and on the first one of the screen.
+fn App.paint_blame(app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64) {
+    let theme: Theme = app.theme.clone()
+    let l: DiffLine = app.diff[i].clone()
+    let (x, end) = (r.x + 2, r.end() - 2)
+    if app.in_blame() && i == app.blame.at {
+        fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, theme.select)
+        let _ = put(mut grid, r.x, y, end, "▌", fg(theme.accent))
+    }
+    let code: u64 = x + if r.w >= 70 { 32 } else { 15 }
+    let .Some(o) = l.origin else { return }
+    if y == r.y || app.origin_at(i - 1) != o.hash {
+        if o.hash == UNCOMMITTED { let _ = put(mut grid, x, y, code - 8, "not committed", fg(theme.yellow)) } else {
+            let at: u64 = put(mut grid, x, y, end, o.hash[0..7], fg(theme.faint)) + 1
+            if r.w >= 70 {
+                let _ = put(mut grid, at, y, at + 11, clean(o.author), fg(app.author_color(o.author)))
+                let _ = put_right(mut grid, code - 8, y, short_age(o.age), fg(theme.faint))
+            }
+        }
+    }
+    app.put_number(mut grid, l, l.no, code - 2, y, theme.faint)
+    app.paint_code(mut grid, l, code, y, end, theme.card)
 }

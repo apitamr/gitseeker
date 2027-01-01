@@ -76,6 +76,7 @@ fn App.add_following_files(mut app: App) needs { std.sys.Process } {
 }
 
 fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
+    if app.in_blame() { return load_blame(app.root, app.blame.rev, app.blame.path) }
     let i: u64 = app.rows[app.cursor].i
     match app.rows[app.cursor].kind {
         .File => file_diff(app.root, app.files[i], i, app.fill_lines),
@@ -88,6 +89,11 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     }
 }
 
+/// Changes when the right side has to show something else.
+fn App.shown_key(app: App) -> str {
+    if app.in_blame() { "${app.selected_key()} blame ${app.blame.path}" } else { app.selected_key() }
+}
+
 fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.merge = .None
     app.merge_rows = []
@@ -97,12 +103,12 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     if app.cursor < app.rows.len() {
         let row: Row = app.rows[app.cursor].clone()
         app.diff = app.selected_diff()
-        if row.kind == .File && app.files[row.i].conflicted() {
+        if row.kind == .File && app.files[row.i].conflicted() && !app.in_blame() {
             new_conflict = app.load_conflict(app.files[row.i].clone())
         }
         app.own_lines = app.diff.len()
         app.wrapped_width = 0
-        if row.kind == .File && app.merge is .None { app.add_following_files() }
+        if row.kind == .File && app.merge is .None && !app.in_blame() { app.add_following_files() }
     }
     app.three_way = app.three_way && app.merge is .Some(_)
     let style: Style = app.layout
@@ -115,7 +121,7 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
 }
 
 fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process, std.sys.Fs } {
-    let now: str = app.selected_key()
+    let now: str = app.shown_key()
     if now == shown && !stale { return }
     if now != shown {
         app.scroll = 0
@@ -126,6 +132,7 @@ fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process,
         shown = now
     }
     load_diff(mut app)
+    if app.in_blame() { app.move_blame(0) }
 }
 
 /// Reads older commits once the cursor comes near the last one.

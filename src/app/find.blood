@@ -14,6 +14,7 @@ fn App.find_lines(app: App) -> Vec<u64> {
 
 fn App.go_to_line(mut app: App, i: u64) {
     app.find_at = i
+    if app.in_blame() { app.blame.at = i }
     if app.change_at(i) is .Some(n) { if n < app.own_changes() { app.change = n } }
     let row: u64 = if app.layout == .One {
         i

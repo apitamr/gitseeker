@@ -1,0 +1,92 @@
+namespace gitseeker
+
+pub fn App.in_blame(app: App) -> bool { app.in_diff && !app.blame.path.is_empty() }
+
+fn App.open_blame(mut app: App) -> Act {
+    let path: str = app.path_here()
+    if path.is_empty() { return app.say("Select a file first, or go into a diff with l") }
+    let i: u64 = app.rows[app.cursor].i
+    let rev: str = match app.rows[app.cursor].kind {
+        .Commit => app.commit_at(i).hash,
+        .Stash => app.stashes[i].name.clone(),
+        _ => "",
+    }
+    if rev.is_empty() && app.files.any({ f => f.path == path && f.untracked() }) {
+        return app.say("This file is new, so no commit has changed it")
+    }
+    app.blame = Blame { path, rev }
+    app.in_diff = true
+    app.by_line = false
+    app.find = ""
+    .None
+}
+
+fn App.close_blame(mut app: App) {
+    app.blame = Blame {}
+    app.in_diff = false
+}
+
+fn App.origin_at(app: App, i: u64) -> str {
+    if i >= app.diff.len() { return "" }
+    if app.diff[i].origin is .Some(o) { o.hash.clone() } else { "" }
+}
+
+fn App.move_blame(mut app: App, by: i64) {
+    let .Some(first) = app.diff.find_index({ l => l.kind == .Blame }) else { return }
+    app.blame.at = std.num.max<u64>(step(app.blame.at, by, app.diff.len()), first)
+    if app.blame.at < app.scroll || (app.blame.at == first && by < 0) {
+        app.scroll = if app.blame.at == first { 0 } else { app.blame.at }
+    }
+    if app.blame.at >= app.scroll + app.page { app.scroll = app.blame.at + 1 - app.page }
+}
+
+/// Goes to the next or previous lines of another commit.
+fn App.next_origin(mut app: App, forward: bool) {
+    let by: i64 = if forward { 1 } else { -1 }
+    let from: u64 = app.blame.at
+    let hash: str = app.origin_at(from)
+    while app.origin_at(app.blame.at) == hash {
+        let was: u64 = app.blame.at
+        app.move_blame(by)
+        if app.blame.at == was { return }
+    }
+    if forward { return }
+    hash = app.origin_at(app.blame.at)
+    while app.blame.at > 0 && app.origin_at(app.blame.at - 1) == hash { app.move_blame(-1) }
+}
+
+fn App.open_origin(mut app: App) -> Act {
+    let hash: str = app.origin_at(app.blame.at)
+    if hash.is_empty() { return .None }
+    if hash == UNCOMMITTED { return app.say("This line is not committed yet") }
+    app.close_blame()
+    app.open_log(Log { rev: hash.clone(), name: "${hash[0..8]} and before" })
+}
+
+/// The keys that work differently in a blame. None for the others.
+fn App.on_blame_key(mut app: App, code: u32) -> Option<Act> {
+    let half: i64 = std.num.max<u64>(app.page / 2, 1).to_i64()
+    let far: i64 = 1_000_000_000
+    match code {
+        'j' => app.move_blame(1),
+        'k' => app.move_blame(-1),
+        'J' => app.move_blame(half),
+        'K' => app.move_blame(-half),
+        'g' => app.move_blame(-far),
+        'G' => app.move_blame(far),
+        ']' => app.next_origin(true),
+        '[' => app.next_origin(false),
+        'l' => return .Some(app.open_origin()),
+        'h' | 'b' => app.close_blame(),
+        ' ' | 'v' => (),
+        _ => return .None,
+    }
+    .Some(.None)
+}
+
+fn blame_key(code: u32, ctrl: bool) -> u32 {
+    if code == terminal.KEY_PAGE_DOWN || (ctrl && code == 'd') { 'J' }
+    else if code == terminal.KEY_PAGE_UP || (ctrl && code == 'u') { 'K' }
+    else if ctrl { 0 }
+    else { vim_key(code) }
+}

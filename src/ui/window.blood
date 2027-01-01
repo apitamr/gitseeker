@@ -61,6 +61,14 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
             hint("esc", "end the search", terminal.KEY_ESCAPE),
         ]
     }
+    if app.in_blame() {
+        return [
+            hint("enter", "open the commit", terminal.KEY_ENTER),
+            hint("]", "next commit", ']'),
+            hint("[", "previous", '['),
+            hint("h", "back", 'h'),
+        ]
+    }
     if app.three_way {
         let open: u64 = if app.merge is .Some(n) { app.merges[n].open() } else { 0 }
         let keys: Vec<Hint> = if open == 0 { [hint("space", "save and stage", ' ')] } else { [] }
@@ -110,6 +118,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         .File => [
             hint("space", if app.files[row.i].unstaged() { "stage" } else { "unstage" }, ' '),
             hint("e", "edit", 'e'), hint("d", "discard", 'd'), hint("s", "shelve", 's'), hint("H", "history", 'H'),
+            hint("b", "blame", 'b'),
             hint("`", if app.tree_view { "one list" } else { "folders" }, '`'),
         ],
         .Folder => {
@@ -168,7 +177,7 @@ fn App.footer_hints(app: App) -> Vec<Hint> {
         app.item_hints()
     }
     if !app.in_diff && !app.head.busy.is_empty() { keys.push(hint("X", "cancel ${app.head.busy}", 'X')) }
-    if app.view != .Branches && app.merge is .None { keys.push(hint("v", "style", 'v')) }
+    if app.view != .Branches && app.merge is .None && !app.in_blame() { keys.push(hint("v", "style", 'v')) }
     if !app.in_diff || !app.three_way { keys.push(hint("/", if app.in_diff { "find" } else { "seek" }, '/')) }
     keys
 }
@@ -295,7 +304,7 @@ fn App.fit_diff(mut app: App, width: u64, height: u64) {
         }
     }
     app.page = if three_way { height - 1 } else { height }
-    app.lay_out(if !three_way && width >= app.style.needs() { app.style } else { .One })
+    app.lay_out(if !three_way && !app.in_blame() && width >= app.style.needs() { app.style } else { .One })
 }
 
 pub fn App.paint(mut app: App, mut grid: terminal.Grid) {

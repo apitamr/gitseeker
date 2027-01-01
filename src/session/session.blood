@@ -100,7 +100,7 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
     let pictures: Pictures = Pictures.from_env()
     let work: Background = Background { fetch_at: host.now() }
     reload(mut app)
-    let watch: Watch = Watch { item: app.selected_key(), style: app.style, refresh_at: host.now() + REFRESH_NS }
+    let watch: Watch = Watch { item: app.shown_key(), style: app.style, refresh_at: host.now() + REFRESH_NS }
     load_diff(mut app)
     let buf: [u8; 4096] = [0u8; 4096]
     let frame: u64 = 0

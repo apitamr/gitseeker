@@ -205,6 +205,7 @@ fn App.type_ahead(mut app: App, ask: Ask, text: str) {
 
 fn App.step_back(mut app: App) {
     if app.in_diff && !app.find.is_empty() { app.find = "" }
+    else if app.in_blame() { app.close_blame() }
     else if app.in_line_mode() { app.by_line = false }
     else if app.in_diff { app.in_diff = false }
     else if !app.filter.is_empty() { app.seek("") }
@@ -381,6 +382,7 @@ fn App.on_diff_key(mut app: App, code: u32) -> Act {
         'o' => app.pick_side(app.change, "o"),
         't' => app.pick_side(app.change, "t"),
         'x' => app.pick_side(app.change, "x"),
+        'b' if app.merge is .None => app.open_blame(),
         'e' if app.merge is .Some(_) => app.on_file_key(code, app.rows[app.cursor].i),
         _ => .None,
     }
@@ -416,6 +418,7 @@ fn App.go_online(mut app: App, args: Vec<str>) -> Act {
 }
 
 fn App.on_key(mut app: App, typed: u32, ctrl: bool) -> Act {
+    if app.in_blame() && app.on_blame_key(blame_key(typed, ctrl)) is .Some(act) { return act }
     if app.on_navigation_key(typed, ctrl) || (ctrl && typed != 'p') { return .None }
     let code: u32 = if ctrl { '?' } else { vim_key(typed) }
     if app.on_move_key(code) { return .None }
@@ -448,6 +451,7 @@ fn App.edit_commit(mut app: App, code: u32, c: Commit) -> Act {
 fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
     let path: str = app.files[i].path.clone()
     match code {
+        'b' => app.open_blame(),
         ' ' => {
             if app.merge is .Some(n) {
                 if app.merges[n].open() == 0 { return app.settle() }
