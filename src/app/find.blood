@@ -1,0 +1,49 @@
+namespace gitseeker
+
+/// shortcut: finds nothing across the end of a wrapped line; search the whole lines if that is missed.
+fn App.find_lines(app: App) -> Vec<u64> {
+    let v: Vec<u64> = []
+    if app.find.is_empty() { return v }
+    let want: str = std.text.ascii_lower_str(app.find)
+    for i in 0..app.diff.len() {
+        let readable: bool = match app.diff[i].kind { .Graph | .Stat | .Hunk => false, _ => true }
+        if readable && std.text.ascii_lower_str(app.diff[i].text).contains(want) { v.push(i) }
+    }
+    v
+}
+
+fn App.go_to_line(mut app: App, i: u64) {
+    app.find_at = i
+    if app.change_at(i) is .Some(n) { if n < app.own_changes() { app.change = n } }
+    let row: u64 = if app.layout == .One {
+        i
+    } else {
+        app.pairs.find_index({ p => p.left == .Some(i) || p.right == .Some(i) }) ?? 0
+    }
+    if app.layout == .Sides || row < app.scroll || row >= app.scroll + app.page { app.scroll_to(row) }
+    app.clamp_scroll()
+}
+
+fn App.find_from(mut app: App, text: str, from: u64) {
+    app.find = text.clone()
+    let all: Vec<u64> = app.find_lines()
+    if !all.is_empty() { app.go_to_line(all[all.find_index({ i => i >= from }) ?? 0]) }
+}
+
+fn App.find_next(mut app: App, forward: bool) -> Act {
+    let all: Vec<u64> = app.find_lines()
+    if all.is_empty() { return app.say("No \"${app.find}\" in this diff") }
+    let to: u64 = if forward {
+        all.find_index({ i => i > app.find_at }) ?? 0
+    } else {
+        (all.find_index({ i => i >= app.find_at }) ?? 0) + all.len() - 1
+    }
+    app.go_to_line(all[to % all.len()])
+    .None
+}
+
+fn App.find_place(app: App) -> str {
+    let all: Vec<u64> = app.find_lines()
+    if all.is_empty() { return "no match" }
+    "${(all.find_index({ i => i >= app.find_at }) ?? 0) + 1} of ${all.len()}"
+}

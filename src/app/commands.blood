@@ -39,7 +39,7 @@ fn commands() -> Vec<Command> {
         Command { code: 'z', key: "z", label: "Undo the last step" },
         Command { code: 'm', key: "m", label: "Continue a merge or rebase" },
         Command { code: 'X', key: "X", label: "Cancel a merge or rebase" },
-        Command { code: '/', key: "/", label: "Seek files, commits and authors" },
+        Command { code: '/', key: "/", label: "Seek files, commits and authors, or text in a diff" },
         Command { code: 'l', key: "l", label: "Read the diff, or settle conflicts" },
         Command { code: 'J', key: "J", label: "Scroll the diff down" },
         Command { code: 'K', key: "K", label: "Scroll the diff up" },

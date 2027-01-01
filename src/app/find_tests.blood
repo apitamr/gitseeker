@@ -1,0 +1,48 @@
+namespace gitseeker
+
+fn finding(style: Style) -> App {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let text: str = "diff --git a/a b/a\n@@ -1,40 +1,40 @@\n"
+    for i in 1..40u64 { text = "$text ${if i % 15 == 0 { "Needle $i" } else { "line $i" }}\n" }
+    text = "$text-old\n+a needle\n"
+    app.diff = parse_diff(text)
+    app.own_lines = app.diff.len()
+    app.style = style
+    app.in_diff = true
+    app
+}
+
+test "find: / in a diff jumps while typing, n and N go round, esc ends it" {
+    for style in [Style.One, Style.Sides, Style.Seam] {
+        let app: App = finding(style)
+        let grid: terminal.Grid = terminal.new_grid(160, 14)
+        app.paint(mut grid)
+        for c in "/needle".chars() { let _ = app.on_event(key(c)) }
+        assert app.modal is .Input { ask: .Find, .. } && app.find_place() == "1 of 3"
+        let _ = app.on_event(key(terminal.KEY_ENTER))
+        app.paint(mut grid)
+        assert grid_text(grid).contains("Needle 15") && grid_text(grid).contains("1 of 3")
+        let _ = app.on_event(key('n'))
+        let _ = app.on_event(key('n'))
+        app.paint(mut grid)
+        assert grid_text(grid).contains("a needle") && app.find_place() == "3 of 3"
+        let _ = app.on_event(key('n'))
+        assert app.find_place() == "1 of 3"
+        let _ = app.on_event(key('N'))
+        assert app.find_place() == "3 of 3" && app.modal is .None
+        let _ = app.on_event(key(terminal.KEY_ESCAPE))
+        assert app.find.is_empty() && app.in_diff
+        let _ = app.on_event(key('n'))
+        assert app.modal is .Input { ask: .Branch, .. }
+    }
+}
+
+test "find: says so when there is nothing, and / in the list still seeks there" {
+    let app: App = finding(.One)
+    for c in "/zzz".chars() { let _ = app.on_event(key(c)) }
+    assert app.on_event(key(terminal.KEY_ENTER)) is .None && app.message.contains("No \"zzz\"")
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    let _ = app.on_event(key('h'))
+    let _ = app.on_event(key('/'))
+    assert app.modal is .Input { ask: .Seek, .. }
+}

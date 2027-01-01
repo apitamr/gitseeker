@@ -25,7 +25,7 @@ fn Online.name(o: Online) -> str {
 }
 
 @derive(Copy, Eq)
-pub enum Ask { Branch, Stash, Seek }
+pub enum Ask { Branch, Stash, Seek, Find }
 
 pub enum Modal {
     None,
@@ -93,6 +93,8 @@ pub struct App {
     folded: Vec<str> = [],
     cursor: u64 = 0,
     filter: str = "",
+    find: str = "",
+    find_at: u64 = 0,
     in_diff: bool = false,
     diff: Vec<DiffLine> = [],
     // The selected item ends here in `diff`. The files below it follow.

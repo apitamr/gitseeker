@@ -188,7 +188,7 @@ pub fn App.paste(mut app: App, pasted: str) {
         },
         .Input { ask, text } => {
             let next: str = "$text${said.trim().replace("\n", " ")}"
-            if ask == .Seek { app.seek(next) }
+            app.type_ahead(ask, next)
             app.modal = .Input { ask, text: next }
         },
         other => { app.modal = other },

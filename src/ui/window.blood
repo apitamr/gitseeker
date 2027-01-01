@@ -54,6 +54,13 @@ fn App.paint_header(mut app: App, mut grid: terminal.Grid, r: Rect) {
 }
 
 fn App.diff_hints(app: App) -> Vec<Hint> {
+    if !app.find.is_empty() && !app.three_way {
+        return [
+            hint("n", "next (${app.find_place()})", 'n'),
+            hint("N", "previous", 'N'),
+            hint("esc", "end the search", terminal.KEY_ESCAPE),
+        ]
+    }
     if app.three_way {
         let open: u64 = if app.merge is .Some(n) { app.merges[n].open() } else { 0 }
         let keys: Vec<Hint> = if open == 0 { [hint("space", "save and stage", ' ')] } else { [] }
@@ -152,7 +159,7 @@ fn App.footer_hints(app: App) -> Vec<Hint> {
     }
     if !app.in_diff && !app.head.busy.is_empty() { keys.push(hint("X", "cancel ${app.head.busy}", 'X')) }
     if app.view != .Branches && app.merge is .None { keys.push(hint("v", "style", 'v')) }
-    if !app.in_diff { keys.push(hint("/", "seek", '/')) }
+    if !app.in_diff || !app.three_way { keys.push(hint("/", if app.in_diff { "find" } else { "seek" }, '/')) }
     keys
 }
 
@@ -192,9 +199,23 @@ fn App.paint_diff(mut app: App, mut grid: terminal.Grid, r: Rect) {
     app.paint_scrollbar(mut grid, r, app.scroll, app.diff_rows())
 }
 
+fn App.paint_find(mut app: App, mut grid: terminal.Grid, r: Rect) {
+    let x: u64 = put(mut grid, r.x, r.y, r.end(), "/ ", bold(fg(app.theme.accent)))
+    x = put(mut grid, x, r.y, r.end() - 2, app.find, fg(app.theme.text))
+    terminal.set_cursor(mut grid, x, r.y, true)
+    let said: str = if app.find.is_empty() { "find in this diff" } else { app.find_place() }
+    x = put(mut grid, x + 2, r.y, r.end(), said, fg(app.theme.muted)) + 2
+    let keys: Vec<Hint> = [hint("enter", "keep", terminal.KEY_ENTER), hint("esc", "end", terminal.KEY_ESCAPE)]
+    app.put_hints(mut grid, Rect { x, w: std.u64.saturating_sub(r.end(), x), ..r }, keys)
+}
+
 fn App.paint_footer(mut app: App, mut grid: terminal.Grid, r: Rect) {
     let x: u64 = app.paint_spinner(mut grid, r)
     if app.modal is .Input { ask, .. } {
+        if ask == .Find {
+            app.paint_find(mut grid, Rect { x, w: r.end() - x, ..r })
+            return
+        }
         let keys: Vec<Hint> = match ask {
             .Seek => [
                 hint("enter", "keep", terminal.KEY_ENTER),
@@ -222,7 +243,7 @@ fn App.paint_confirm(mut app: App, mut grid: terminal.Grid, question: str) {
 
 fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
     match app.modal.clone() {
-        .None | .Input { ask: .Seek, .. } => (),
+        .None | .Input { ask: .Seek | .Find, .. } => (),
         .Palette { text, at, typing } => app.paint_palette(mut grid, text, at, typing),
         .Styles { .. } => app.paint_styles(mut grid),
         .Confirm { question, .. } => app.paint_confirm(mut grid, clean(question)),

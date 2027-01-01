@@ -110,6 +110,7 @@ fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process,
         app.scroll = 0
         app.change = 0
         app.line = 0
+        app.find_at = 0
         app.fill_lines = app.lines_to_fill()
         shown = now
     }

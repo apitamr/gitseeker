@@ -91,6 +91,9 @@ fn App.paint_file_line(app: App, mut grid: terminal.Grid, l: DiffLine, r: Rect, 
     let _ = put(mut grid, x, y, end, tag, bold(fg(color)))
     let stop: u64 = app.put_counts(mut grid, end, y, l.no, l.removed)
     app.put_path(mut grid, x + 4, y, stop, l.text, bold(fg(if own { theme.text } else { theme.muted })))
+    let parts: Vec<str> = l.text.split("/")
+    let name: str = parts[parts.len() - 1].clone()
+    app.mark_found(mut grid, x + 4, y, stop, l, name)
 }
 
 fn App.paint_code_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64) {
@@ -120,8 +123,14 @@ fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64
     let own: bool = i < app.own_lines
     let (x, end) = (r.x + 2, r.end() - 2)
     match l.kind {
-        .Title => { let _ = put(mut grid, x, y, end, l.text, bold(fg(if own { theme.text } else { theme.muted }))) },
-        .Text => { let _ = put(mut grid, x, y, end, l.text, fg(theme.muted)) },
+        .Title => {
+            let _ = put(mut grid, x, y, end, l.text, bold(fg(if own { theme.text } else { theme.muted })))
+            app.mark_found(mut grid, x, y, end, l, l.text)
+        },
+        .Text => {
+            let _ = put(mut grid, x, y, end, l.text, fg(theme.muted))
+            app.mark_found(mut grid, x, y, end, l, l.text)
+        },
         .Hunk => { let _ = put(mut grid, x + 3, y, end, "⋯ ${l.text}", fg(theme.faint)) },
         .Graph => app.paint_graph(mut grid, l.text, x, y, end),
         .Stat => app.paint_stat(mut grid, l.text, x, y, end),
@@ -133,6 +142,27 @@ fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64
 fn App.put_number(app: App, mut grid: terminal.Grid, l: DiffLine, no: u64, end: u64, y: u64, tone: u32) {
     if no > 0 { let _ = put_right(mut grid, end, y, "$no", fg(tone)) }
     else if l.more && !l.text.is_empty() { let _ = put_right(mut grid, end, y, "↳", fg(app.theme.faint)) }
+}
+
+fn App.mark_found(app: App, mut grid: terminal.Grid, x: u64, y: u64, end: u64, l: DiffLine, text: str) {
+    if app.find.is_empty() || app.find_at >= app.diff.len() { return }
+    let now: DiffLine = app.diff[app.find_at].clone()
+    let here: bool = now.kind == l.kind && now.no == l.no && now.text == l.text
+    let style: terminal.Style = if here {
+        bold(fg_bg(app.theme.base, app.theme.yellow))
+    } else {
+        fg_bg(app.theme.yellow, app.theme.raised)
+    }
+    let (low, want): (str, str) = (std.text.ascii_lower_str(text), std.text.ascii_lower_str(app.find))
+    let from: u64 = 0
+    while from < low.len() {
+        let rest: str = low[from..low.len()].clone()
+        let at: u64 = from + (rest.find(want) ?? rest.len())
+        from = at + want.len()
+        if at < low.len() {
+            let _ = put(mut grid, x + std.text.str_width(text[0..at]), y, end, text[at..from], style)
+        }
+    }
 }
 
 fn App.paint_code(app: App, mut grid: terminal.Grid, l: DiffLine, x: u64, y: u64, end: u64, hot: u32) {
@@ -149,6 +179,7 @@ fn App.paint_code(app: App, mut grid: terminal.Grid, l: DiffLine, x: u64, y: u64
             if lo >= hi { continue }
             if at >= end {
                 let _ = put(mut grid, end - 1, y, end, "…", fg(app.theme.muted))
+                app.mark_found(mut grid, x + l.indent, y, end - 1, l, l.text)
                 return
             }
             at = put(
@@ -161,6 +192,7 @@ fn App.paint_code(app: App, mut grid: terminal.Grid, l: DiffLine, x: u64, y: u64
             )
         }
     }
+    app.mark_found(mut grid, x + l.indent, y, end, l, l.text)
     if l.no_eol { let _ = put(mut grid, at + 1, y, end, "no newline at the end", fg(app.theme.muted)) }
 }
 
