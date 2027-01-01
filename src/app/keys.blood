@@ -17,7 +17,7 @@ const SEND: u32 = 0x10FFFF
 fn key_event(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
 
 fn App.on_wheel(mut app: App, by: i64, x: u64) -> Act {
-    if app.modal is .Palette { .. } || app.modal is .Styles { .. } {
+    if app.modal is .Palette { .. } || app.modal is .Styles { .. } || app.modal is .Skins { .. } {
         return app.on_event(key_event(if by < 0 { terminal.KEY_UP } else { terminal.KEY_DOWN }))
     }
     if app.modal is .None { if app.in_diff || x >= app.diff_x { app.scroll_by(by * 3) } else { app.move_by(by) } }
@@ -46,6 +46,15 @@ fn App.on_click(mut app: App, click: Click) -> Act {
         .Row { i } => {
             if app.modal is .Palette { text, .. } {
                 app.modal = .Palette { text: text.clone(), at: i, typing: false }
+                return app.on_event(key_event(terminal.KEY_ENTER))
+            }
+            if app.modal is .Styles { .. } {
+                app.style = STYLES[i]
+                return app.on_event(key_event(terminal.KEY_ENTER))
+            }
+            if app.modal is .Skins { text, .. } {
+                let to: u64 = app.find_skins(text)[i]
+                app.wear(to)
                 return app.on_event(key_event(terminal.KEY_ENTER))
             }
             app.select_row(i)
@@ -143,6 +152,11 @@ fn App.handle(mut app: App, ev: terminal.Event) -> Act {
         .Input { ask, text } => app.on_input(ask, text, code, ctrl),
         .Note { n } => app.on_note(n, if code == SEND { terminal.KEY_ENTER } else { code }, ctrl || code == SEND),
         .Styles { was } => app.on_styles(was, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
+        .Skins { was, text, typing } => if typing {
+            app.on_skin_search(was, text, code, ctrl)
+        } else {
+            app.on_skins(was, text, if code == terminal.KEY_ENTER { code } else { vim_key(code) })
+        },
     }
 }
 
@@ -153,30 +167,110 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .Find => app.say("No \"$text\" in this diff"),
         .Stash => .Run { cmds: shelve_commands(text, app.about) },
         .Branch | .Tag if text.is_empty() => app.say("Cancelled: nothing typed"),
+        .Theme => {
+            let wrong: str = if text.is_empty() {
+                "Cancelled: nothing typed"
+            } else if skin_named(app.skins, text) is .Some(_) {
+                "There is already a theme \"$text\""
+            } else if text.starts_with(".") || ["/", "\\", "\""].to_vec().any({ c => text.contains(c) }) {
+                "The name of a theme is also the name of its file, so it cannot be \"$text\""
+            } else { "" }
+            if wrong.is_empty() { return .EditTheme { name: text.clone() } }
+            app.wear_again()
+            app.say(wrong)
+        },
         .Branch => .Run { cmds: [["switch", "-c", text.clone()]] },
         .Tag => .Run { cmds: [["tag", "-m", text.clone(), "--", text.clone(), app.about[0].clone()]] },
     }
 }
 
-fn App.on_styles(mut app: App, was: Style, code: u32) -> Act {
-    let at: u64 = STYLES.find_index({ s => s == app.style }) ?? 0
-    let by: u64 = match code {
-        'j' | 'v' => 1,
-        'k' => STYLES.len() - 1,
-        k if k == terminal.KEY_ENTER || k == ' ' => return .Keep,
-        k if k == terminal.KEY_ESCAPE || k == 'q' => {
-            app.style = was
-            return .None
+/// A longer list to choose from has no numbers, as not all of them would have a key.
+const NUMBERED: u64 = 9
+
+/// Where a key goes from `at` in a list of `n` to choose from, and whether that is the choice. None goes back.
+fn choose(at: u64, n: u64, code: u32) -> Option<(u64, bool)> {
+    if code == terminal.KEY_ESCAPE || code == 'q' { return .None }
+    if code == terminal.KEY_ENTER || code == ' ' { return .Some((at, true)) }
+    if n <= NUMBERED && code >= '1' && code < '1' + n.to_u32() { return .Some(((code - '1').to_u64(), true)) }
+    .Some((
+        match code {
+            _ if n == 0 => 0,
+            'j' | 'v' | 'V' => (at + 1) % n,
+            'k' => (at + n - 1) % n,
+            'g' => 0,
+            'G' => n - 1,
+            _ => at,
         },
-        _ => 0,
+        false,
+    ))
+}
+
+fn App.on_styles(mut app: App, was: Style, code: u32) -> Act {
+    let .Some(to) = choose(STYLES.find_index({ s => s == app.style }) ?? 0, STYLES.len(), code) else {
+        app.style = was
+        return .None
     }
-    if code >= '1' && code < '1' + STYLES.len().to_u32() {
-        app.style = STYLES[(code - '1').to_u64()]
-        return .Keep
-    }
-    app.style = STYLES[(at + by) % STYLES.len()]
+    app.style = STYLES[to.0]
+    if to.1 { return .Keep }
     app.modal = .Styles { was }
     .None
+}
+
+/// The places of the themes that have every word of `text` in their name or description.
+/// "dark" and "light" find all of that kind.
+fn App.find_skins(app: App, text: str) -> Vec<u64> {
+    let words: Vec<str> = std.text.lower(text).split(" ")
+    let found: Vec<u64> = []
+    for i in 0..app.skins.len() {
+        let s: Skin = app.skins[i].clone()
+        let kind: str = if is_bright(s.theme.card) { "light" } else { "dark" }
+        let all: str = std.text.lower("${s.name} ${s.about} $kind")
+        if !words.any({ w => !all.contains(w) }) { found.push(i) }
+    }
+    found
+}
+
+fn App.on_skins(mut app: App, was: u64, text: str, code: u32) -> Act {
+    let found: Vec<u64> = app.find_skins(text)
+    let here: Skin = app.skins[app.skin].clone()
+    if code == 'e' && !found.is_empty() {
+        if here.own { return .EditTheme { name: here.name } }
+        app.about = [app.skins[was].name.clone()]
+        app.modal = .Input { ask: .Theme, text: "My ${here.name}" }
+        return .None
+    }
+    // A searched list can be short, but never shows numbers.
+    let digit: bool = code >= '1' && code <= '9'
+    let at: u64 = found.find_index({ i => i == app.skin }) ?? 0
+    let .Some(to) = choose(at, found.len(), if digit { 0 } else { code }) else {
+        app.wear(was)
+        return .None
+    }
+    if !found.is_empty() {
+        app.wear(found[to.0])
+        if to.1 { return .Keep }
+    }
+    app.modal = .Skins { was, text: text.clone(), typing: code == '/' }
+    .None
+}
+
+fn App.on_skin_search(mut app: App, was: u64, text: str, code: u32, ctrl: bool) -> Act {
+    let by: i64 = palette_step(code, ctrl)
+    if code == terminal.KEY_ENTER || by != 0 {
+        let act: Act = app.on_skins(was, text, if by > 0 { 'j' } else if by < 0 { 'k' } else { code })
+        if app.modal is .Skins { .. } { app.modal = .Skins { was, text: text.clone(), typing: true } }
+        return act
+    }
+    let next: str = if code == terminal.KEY_ESCAPE { text.clone() } else { edit_text(text, code, ctrl) }
+    if next != text { app.search_skins(next) }
+    app.modal = .Skins { was, text: next, typing: code != terminal.KEY_ESCAPE }
+    .None
+}
+
+/// Shows the first theme that is found.
+fn App.search_skins(mut app: App, text: str) {
+    let found: Vec<u64> = app.find_skins(text)
+    if !found.is_empty() { app.wear(found[0]) }
 }
 
 fn App.on_input(mut app: App, ask: Ask, text: str, code: u32, ctrl: bool) -> Act {
@@ -184,6 +278,7 @@ fn App.on_input(mut app: App, ask: Ask, text: str, code: u32, ctrl: bool) -> Act
     if code == terminal.KEY_ESCAPE {
         if ask == .Seek { app.seek("") }
         if ask == .Find { app.find = "" }
+        if ask == .Theme { app.wear_again() }
         return .None
     }
     let next: str = text.clone()
@@ -193,6 +288,12 @@ fn App.on_input(mut app: App, ask: Ask, text: str, code: u32, ctrl: bool) -> Act
     if next != text { app.type_ahead(ask, next) }
     app.modal = .Input { ask, text: next }
     .None
+}
+
+/// Goes back to the theme from before a name was asked for a new one.
+fn App.wear_again(mut app: App) {
+    let at: u64 = skin_named(app.skins, app.about[0]) ?? 0
+    app.wear(at)
 }
 
 fn App.type_ahead(mut app: App, ask: Ask, text: str) {
@@ -274,6 +375,7 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
         },
         '?' | ':' => { app.modal = .Palette { text: "", at: 0, typing: false } },
         'v' => { app.modal = .Styles { was: app.style } },
+        'V' => { app.modal = .Skins { was: app.skin, text: "", typing: false } },
         '/' if app.in_diff && !app.three_way => {
             app.find = ""
             app.find_at = app.top_line()

@@ -1,45 +1,164 @@
 namespace gitseeker
 
-fn setting_path(name: str) -> str needs { std.sys.Env } {
-    let state: str = std.sys.Env.var("XDG_STATE_HOME") ?? ""
-    if !state.starts_with("/") {
+fn own_path(variable: str, usual: str, name: str) -> str needs { std.sys.Env } {
+    let dir: str = std.sys.Env.var(variable) ?? ""
+    if !dir.starts_with("/") {
         let home: str = std.sys.Env.var("HOME") ?? ""
         if home.is_empty() { return "" }
-        state = std.path.join(home, ".local/state")
+        dir = std.path.join(home, usual)
     }
-    std.path.join(state, "gitseeker/$name")
+    std.path.join(dir, "gitseeker/$name")
 }
 
-fn read_setting(file: str) -> Option<str> needs { std.sys.Fs } {
-    if file.is_empty() { return .None }
+fn config_path() -> str needs { std.sys.Env } { own_path("XDG_CONFIG_HOME", ".config", "config.toml") }
+
+/// The text of a file, or nothing when there is none. Fails when it is there and cannot be read.
+fn read_if_there(file: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    if file.is_empty() { return .Ok(.None) }
     try {
-        .Some(std.sys.Fs.read_text_os(std.path.OsPath.from_str(file))?.trim())
-    } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => .None,
+        if !std.sys.Fs.exists(file)? { return .Ok(.None) }
+        .Ok(.Some(std.sys.Fs.read_text(file)?))
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => .Err("Could not read $file") }
+}
+
+/// The choices that are kept, under their names in the file.
+fn App.settings(app: App) -> Vec<(str, str)> {
+    [
+        ("theme", app.skins[app.skin].name.clone()),
+        ("diff_style", app.style.name()),
+        ("file_list", if app.tree_view { "folders" } else { "flat" }),
+    ]
+}
+
+/// Takes over one choice, in capitals or not. False when there is no such value.
+fn App.set(mut app: App, name: str, value: str) -> bool {
+    let wanted: str = std.text.lower(value)
+    match name {
+        "theme" => {
+            let .Some(i) = skin_named(app.skins, value) else { return false }
+            app.wear(i)
+        },
+        "diff_style" => {
+            let .Some(i) = STYLES.find_index({ s => std.text.lower(s.name()) == wanted }) else { return false }
+            app.style = STYLES[i]
+        },
+        _ => {
+            if wanted != "folders" && wanted != "flat" { return false }
+            app.tree_view = wanted == "folders"
+        },
+    }
+    true
+}
+
+/// Reads the settings, and makes the file when there is none, so that it can be found and edited.
+fn load_settings(mut app: App) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    app.wear(0)
+    load_themes(mut app)
+    let said: str = app.message.clone()
+    match read_if_there(config_path()) {
+        .Ok(.Some(text)) => app.take_settings(text),
+        .Ok(.None) => {
+            // Version 0.1.0 kept each choice in a file of its own.
+            for old in [("theme", "theme"), ("diff_style", "style"), ("file_list", "list")] {
+                let text: Result<Option<str>, str> = read_if_there(own_path("XDG_STATE_HOME", ".local/state", old.1))
+                if text is .Ok(.Some(t)) { let _ = app.set(old.0, t.trim()) }
+            }
+            save_settings(mut app)
+            // Nobody chose anything yet, so a folder that cannot be written is no news.
+            app.message = said
+        },
+        .Err(e) => { app.message = e },
+    }
+    app.kept = app.settings()
+}
+
+fn App.take_settings(mut app: App, text: str) {
+    for s in app.settings() {
+        let .Some(value) = toml_value(text, s.0) else { continue }
+        if !app.set(s.0, value) { app.message = "config.toml: ${s.0} cannot be \"$value\"" }
     }
 }
 
-fn load_settings(mut app: App) needs { std.sys.Fs, std.sys.Env } {
-    let name: str = read_setting(setting_path("style")) ?? ""
-    for s in STYLES { if s.name() == name { app.style = s } }
-    app.tree_view = read_setting(setting_path("list")) == .Some("folders")
-}
-
-fn save_settings(mut app: App) needs { std.sys.Process, std.sys.Env, std.os.Libc } {
-    if write_setting(setting_path("style"), app.style.name()) is .Err(e) { app.message = e }
-    if write_setting(setting_path("list"), if app.tree_view { "folders" } else { "flat" }) is .Err(e) {
-        app.message = e
+/// Writes only what was changed here, so that an edit of the file in the meantime stays.
+fn save_settings(mut app: App) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let file: str = config_path()
+    if file.is_empty() { return }
+    let now: Vec<(str, str)> = app.settings()
+    let text: str = ""
+    let is_new: bool = false
+    match read_if_there(file) {
+        .Ok(.Some(t)) => { text = t },
+        .Ok(.None) => { is_new = true },
+        .Err(e) => {
+            app.message = "Your choice is not remembered. $e"
+            return
+        },
+    }
+    for i in 0..now.len() {
+        if is_new || now[i].1 != app.kept[i].1 { text = with_toml_value(text, now[i].0, now[i].1) }
+    }
+    if write_file(file, text) {
+        app.kept = now
+    } else {
+        app.message = "Your choice is not remembered: could not write $file"
     }
 }
 
-fn write_setting(file: str, text: str) -> Result<(), str> needs { std.sys.Process, std.os.Libc } {
-    if file.is_empty() { return .Ok(()) }
-    let failed: str = "Your choice is not remembered: could not write $file"
-    let cmd: std.sys.Command = std.sys.command("mkdir")
-    cmd.args = ["-p", std.path.parent(file) ?? "/"]
+fn write_file(file: str, text: str) -> bool needs { std.sys.Fs, std.os.Libc } {
     try {
-        let _ = std.sys.Process.run(cmd)?
-        std.os.save_atomic(file, "$text\n")?
-        .Ok(())
-    } catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } | std.os.Errno { .. } => .Err(failed) }
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+        // The file may be a link into a folder of dotfiles, and has to stay one.
+        std.os.save_atomic(std.sys.Fs.resolve(file)?, text)?
+        true
+    } catch { std.sys.IoError { .. } | std.os.Errno { .. } => false }
+}
+
+/// The text before and after the first `mark`, if it is there.
+fn halves(text: str, mark: str) -> Option<(str, str)> {
+    let at: u64 = text.find(mark) ?? text.len
+    if at == text.len { .None } else { .Some((text[..at].clone(), text[at + mark.len..].clone())) }
+}
+
+/// Splits what follows the `=` into the value and the rest of the line, such as a comment.
+/// shortcut: no escapes and no values over more lines, which no setting needs so far.
+fn split_toml_value(text: str) -> (str, str) {
+    let t: str = text.trim()
+    for quote in ["\"", "'"] {
+        if !t.starts_with(quote) { continue }
+        let .Some(parts) = halves(t[1..].clone(), quote) else { break }
+        return parts
+    }
+    let .Some(parts) = halves(t, "#") else { return (t.clone(), "") }
+    (parts.0.trim().clone(), " #${parts.1}")
+}
+
+/// The line that sets `name`, if there is one above the first table.
+fn toml_line(lines: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..lines.len() {
+        if lines[i].trim().starts_with("[") { return .None }
+        if halves(lines[i], "=") is .Some(parts) && parts.0.trim() == name { return .Some(i) }
+    }
+    .None
+}
+
+fn toml_value(text: str, name: str) -> Option<str> {
+    let lines: Vec<str> = text.split("\n")
+    let i: u64 = toml_line(lines, name)?
+    let parts: (str, str) = halves(lines[i], "=")?
+    .Some(split_toml_value(parts.1).0)
+}
+
+/// The same file with another value for `name`. All other text stays as it is.
+fn with_toml_value(text: str, name: str, value: str) -> str {
+    let lines: Vec<str> = text.split("\n")
+    if toml_line(lines, name) is .Some(i) && halves(lines[i], "=") is .Some(parts) {
+        lines[i] = "${parts.0}= \"$value\"${split_toml_value(parts.1).1}"
+        return std.text.join(lines, "\n")
+    }
+    let line: str = "$name = \"$value\""
+    if lines.find_index({ l => l.trim().starts_with("[") }) is .Some(table) {
+        lines[table] = "$line\n${lines[table]}"
+        return std.text.join(lines, "\n")
+    }
+    if text.is_empty() || text.ends_with("\n") { "$text$line\n" } else { "$text\n$line\n" }
 }

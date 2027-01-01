@@ -69,6 +69,7 @@ fn perform(
         },
         .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
         .Edit { path } => return edit(mut app, std.path.join(app.root, path)),
+        .EditTheme { name } => return edit_theme(mut app, name),
         .Copy { text } => return copy(mut app, text),
         .Browse { server, commit, branch } => return browse(mut app, server, commit, branch),
         .Refresh => (),

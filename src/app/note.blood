@@ -191,6 +191,11 @@ pub fn App.paste(mut app: App, pasted: str) {
             app.type_ahead(ask, next)
             app.modal = .Input { ask, text: next }
         },
+        .Skins { was, text, typing: true } => {
+            let next: str = "$text${said.trim().replace("\n", " ")}"
+            app.search_skins(next)
+            app.modal = .Skins { was, text: next, typing: true }
+        },
         other => { app.modal = other },
     }
 }

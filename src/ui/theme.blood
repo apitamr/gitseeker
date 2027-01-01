@@ -4,8 +4,8 @@ pub struct Theme {
     base: u32, card: u32, raised: u32, select: u32,
     text: u32, muted: u32, faint: u32,
     accent: u32, green: u32, red: u32, yellow: u32, blue: u32, cyan: u32,
-    add: u32, add_hot: u32, del: u32, del_hot: u32,
-    edit: u32, edit_hot: u32, gone: u32,
+    add: u32 = 0, add_hot: u32 = 0, del: u32 = 0, del_hot: u32 = 0,
+    edit: u32 = 0, edit_hot: u32 = 0, gone: u32 = 0,
 }
 
 pub fn dark() -> Theme {
@@ -28,9 +28,11 @@ pub fn light() -> Theme {
     }
 }
 
-pub fn theme_for(depth: std.sys.ColorDepth, is_light: bool) -> Theme {
+pub fn theme_for(s: Skin, depth: std.sys.ColorDepth, terminal_is_light: bool) -> Theme {
+    let full: Theme = if s.name == "Violet" && terminal_is_light { light() } else { s.theme.clone() }
+    let is_light: bool = is_bright(full.card)
     match depth {
-        .Truecolor => if is_light { light() } else { dark() },
+        .Truecolor => full,
         .C256 => if is_light {
             Theme {
                 base: 0xE4E4E4,
@@ -44,7 +46,7 @@ pub fn theme_for(depth: std.sys.ColorDepth, is_light: bool) -> Theme {
                 edit: 0xD7FFFF,
                 edit_hot: 0xAFD7FF,
                 gone: 0xD0D0D0,
-                ..light(),
+                ..full,
             }
         } else {
             Theme {
@@ -59,7 +61,7 @@ pub fn theme_for(depth: std.sys.ColorDepth, is_light: bool) -> Theme {
                 edit: 0x00005F,
                 edit_hot: 0x005FAF,
                 gone: 0x3A3A3A,
-                ..dark(),
+                ..full,
             }
         },
         .C16 | .Mono => Theme {

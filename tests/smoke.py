@@ -7,7 +7,7 @@ home = tempfile.mkdtemp()
 repo = os.path.join(home, "repo")
 # Nothing of the user's own: no settings, no editor, no hooks.
 env = dict(
-    PATH=os.environ["PATH"], HOME=home, XDG_STATE_HOME=home, TERM="xterm-256color", COLORTERM="truecolor", LC_ALL="C.UTF-8",
+    PATH=os.environ["PATH"], HOME=home, XDG_CONFIG_HOME=home, TERM="xterm-256color", COLORTERM="truecolor", LC_ALL="C.UTF-8",
     GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
     GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
 )

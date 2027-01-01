@@ -66,7 +66,7 @@ gitseeker PATH
 | On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r`, `=` and `O` as above, `d` delete for everyone |
 | Tags | in `3` branches: `space` check out, `u` push, `d` delete here, `o` and `=` as above |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it |
-| Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
+| Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 
 The mouse works too: click rows, tabs, buttons, keys and circles, and scroll either side. To select text, hold `shift` (`option` in some macOS terminals).
 
@@ -84,6 +84,42 @@ The mouse works too: click rows, tabs, buttons, keys and circles, and scroll eit
 | One column | old lines above the new ones | any |
 
 With less room you get one column. Conflicts need 110 columns. The bends are smooth curves in Rex, Ghostty, kitty and WezTerm, and made of characters in other terminals and in tmux.
+
+### Themes
+
+`V` shows each theme on your own screen as you move, and `enter` keeps it. `/` searches the names and descriptions, and `dark` or `light` finds all of that kind:
+
+| | Themes |
+|---|---|
+| Like your terminal | Violet, light or dark |
+| Made for Blood | Blood, Blood Moon, Bone (light) |
+| Dark | Ayu, Catppuccin, Dracula, Everforest, GitHub Dark, Gruvbox, Kanagawa, Monokai, Night Owl, Nord, One Dark, Rosé Pine, Solarized Dark, Synthwave '84, Tokyo Night |
+| Light | Catppuccin Latte, GitHub Light, Gruvbox Light, Rosé Pine Dawn, Solarized Light |
+
+#### Your own theme
+
+Press `V`, go to the theme that comes closest, and press `e`. Type a name, and your editor opens a copy of it with every colour explained. Once you are back in gitseeker, you see your theme. On one of your own, `e` opens it again.
+
+Each one is a file in `~/.config/gitseeker/themes`, and the name of the file is the name of the theme. You can also write it by hand, with only the colours you want to be different. This is a whole theme, `Evening.toml`:
+
+```toml
+from = "Nord"
+accent = "#ff9e64"
+```
+
+The colours are `base`, `card`, `raised`, `select`, `text`, `muted`, `faint`, `accent`, `green`, `red`, `yellow`, `blue` and `cyan`. The backgrounds of changed lines are mixed from `green`, `red` and `blue`.
+
+### Settings
+
+What you choose in gitseeker is kept in `~/.config/gitseeker/config.toml`, or under `$XDG_CONFIG_HOME` if you set it. The first start makes the file, and you can edit it yourself:
+
+```toml
+theme = "Tokyo Night"          # any name from above, or your own
+diff_style = "Side by side"    # "One column", "Side by side", "Margin" or "Seam"
+file_list = "folders"          # "flat" or "folders"
+```
+
+gitseeker changes only the values, so your comments stay, and the file can be a link into your dotfiles. An edit counts from the next start.
 
 ## Neovim and Vim
 
@@ -130,7 +166,7 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 - **If a pull, push or fetch fails**, press its key again to run it in the terminal, where git can ask for a password.
 - **Your editor** is the one git uses: `$GIT_EDITOR`, then `core.editor`, `$VISUAL` and `$EDITOR`.
 - **The browser** opens the pages of GitHub, GitLab and Bitbucket, and other servers as if they were GitHub. Over SSH, `O` copies the address instead.
-- **Settings** are only the diff style and the kind of list, in `~/.local/state/gitseeker`.
+- **Settings** are in `~/.config/gitseeker/config.toml`, see [Settings](#settings).
 
 ## Build from source
 

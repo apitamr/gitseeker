@@ -41,11 +41,15 @@ fn Pictures.cell(p: Pictures, size: terminal.Winsize) -> Cell {
     if !p.wanted { Cell {} } else if p.in_nvim { p.nvim_cell } else { cell_size(size) }
 }
 
-fn new_app(root: str, theme: Theme, screen: terminal.Screen) -> App needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+fn new_app(
+    root: str,
+    depth: std.sys.ColorDepth,
+    screen: terminal.Screen,
+) -> App needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
     let git_dir: str = git_or_empty(root, ["rev-parse", "--absolute-git-dir"]).replace("\n", "")
     let app: App = App {
         root: root.clone(),
-        theme: theme.clone(),
+        depth,
         git_dir,
         page: screen.rows.to_u64(),
         cols: screen.cols.to_u64(),
@@ -71,9 +75,10 @@ fn App.restyle(mut app: App) needs { std.sys.Process, std.sys.Fs } {
 
 struct Watch { item: str, style: Style, refresh_at: u64, stale: bool = false }
 
-fn Watch.update(mut w: Watch, mut app: App, now: u64) needs { std.sys.Process, std.sys.Fs } {
+fn Watch.update(mut w: Watch, mut app: App, now: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if w.stale || now >= w.refresh_at {
         reload(mut app)
+        load_themes(mut app)
         w.refresh_at = now + REFRESH_NS
         w.stale = true
     }
@@ -96,7 +101,7 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
     }
     let caps: terminal.Caps = terminal.caps_from_env()
     let screen: terminal.Screen = open_screen(host, caps)
-    let app: App = new_app(root, theme_for(caps.color, false), screen)
+    let app: App = new_app(root, caps.color, screen)
     let pictures: Pictures = Pictures.from_env()
     let work: Background = Background { fetch_at: host.now() }
     reload(mut app)
@@ -118,7 +123,11 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
             let ev: terminal.Event = screen.read_event(buf[0..got.to_u64()])
             match ev {
                 .None => break,
-                .Background { light: is_light, .. } => { app.theme = theme_for(caps.color, is_light) },
+                .Background { light: is_light, .. } => {
+                    app.light_terminal = is_light
+                    let skin: u64 = app.skin
+                    app.wear(skin)
+                },
                 .Resize { .. } => { pictures.drawn = "" },
                 .Focus { gained } => {
                     pictures.drawn = ""

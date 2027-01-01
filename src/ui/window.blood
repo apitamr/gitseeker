@@ -285,6 +285,7 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
         .None | .Input { ask: .Seek | .Find, .. } => (),
         .Palette { text, at, typing } => app.paint_palette(mut grid, text, at, typing),
         .Styles { .. } => app.paint_styles(mut grid),
+        .Skins { text, typing, .. } => app.paint_skins(mut grid, text, typing),
         .Confirm { question, .. } => app.paint_confirm(mut grid, clean(question)),
         .Note { n } => app.paint_note(mut grid, n),
         .Input { ask: .Branch, text } => app.paint_input(
@@ -292,6 +293,12 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
             "New branch from ${clean(app.head.branch)}",
             text,
             "feature/name",
+        ),
+        .Input { ask: .Theme, text } => app.paint_input(
+            mut grid,
+            "Name of your copy of ${app.skins[app.skin].name}",
+            text,
+            "My theme",
         ),
         .Input { ask: .Tag, text } => app.paint_input(mut grid, "Tag ${app.about[1]}", text, "v1.0.0"),
         .Input { text, .. } => app.paint_input(

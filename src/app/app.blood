@@ -13,6 +13,8 @@ pub enum Act {
     Stage { pick: Pick },
     Foreground { args: Vec<str> },
     Edit { path: str },
+    /// Opens a theme of the user, which starts as a copy of the one in use.
+    EditTheme { name: str },
     Copy { text: str },
     /// Opens the page of a commit, or the one to start a pull request of a branch.
     Browse { server: str, commit: str, branch: str },
@@ -28,7 +30,7 @@ fn Online.name(o: Online) -> str {
 }
 
 @derive(Copy, Eq)
-pub enum Ask { Branch, Stash, Tag, Seek, Find }
+pub enum Ask { Branch, Stash, Tag, Theme, Seek, Find }
 
 pub enum Modal {
     None,
@@ -37,6 +39,8 @@ pub enum Modal {
     Note { n: Note },
     Confirm { question: str, act: Act },
     Styles { was: Style },
+    /// `was` is the theme to go back to, and `text` what the list is searched for.
+    Skins { was: u64, text: str, typing: bool },
 }
 
 @derive(Copy, Eq)
@@ -128,6 +132,15 @@ pub struct App {
     diff_width: u64 = 0,
     wrapped_width: u64 = 0,
     theme: Theme = dark(),
+    // The settings as they were read or last written.
+    kept: Vec<(str, str)> = [],
+    skins: Vec<Skin> = skins(),
+    // The files of the themes of the user, by name.
+    own_themes: Vec<(str, str)> = [],
+    // Which one of `skins`.
+    skin: u64 = 0,
+    depth: std.sys.ColorDepth = std.sys.ColorDepth.Truecolor,
+    light_terminal: bool = false,
     hits: Vec<ClickArea> = [],
     diff_x: u64 = 0,
     has_slants: bool = false,
@@ -160,7 +173,7 @@ pub struct App {
     cols: u64 = 0,
     page: u64 = 20,
     modal: Modal = Modal.None,
-    // What the open input is about: the paths to shelve, if not all, or the hash of the commit to tag.
+    // What the open input is about: the paths to shelve, if not all, the hash of the commit to tag, or the theme to go back to.
     about: Vec<str> = [],
     message: str = "",
     undos: Vec<Undo> = [],
@@ -189,4 +202,9 @@ fn App.ask(mut app: App, ask: Ask) -> Act {
 fn App.say(mut app: App, text: str) -> Act {
     app.message = text.clone()
     .None
+}
+
+fn App.wear(mut app: App, skin: u64) {
+    app.skin = skin
+    app.theme = theme_for(app.skins[skin], app.depth, app.light_terminal)
 }

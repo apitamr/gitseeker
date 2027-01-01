@@ -52,3 +52,83 @@ test "the footer starts with the next step, wherever the cursor is" {
         }
     }
 }
+
+test "themes: V shows each one at once, esc goes back, enter keeps it, and the list scrolls along" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let all: Vec<Skin> = skins()
+    for height in [14u64, 40] {
+        let _ = app.on_event(key('V'))
+        let grid: terminal.Grid = terminal.new_grid(100, height)
+        for i in 0..all.len() {
+            app.paint(mut grid)
+            let text: str = grid_text(grid)
+            assert app.skin == i && app.theme.accent == all[i].theme.accent && text.contains("keep")
+            assert text.contains(all[i].name) && text.contains(all[i].about) &&
+                text.contains("${i + 1} of ${all.len()}")
+            let _ = app.on_event(key('j'))
+        }
+        let _ = app.on_event(key('G'))
+        assert app.skin == all.len() - 1
+        let _ = app.on_event(key(terminal.KEY_ESCAPE))
+        assert app.skin == 0 && app.theme.accent == dark().accent
+    }
+    let _ = app.on_event(key('V'))
+    assert app.on_event(key('3')) is .None && app.skin == 0
+    let _ = app.on_event(key('j'))
+    assert app.on_event(key(terminal.KEY_ENTER)) is .Keep && all[app.skin].name == "Blood" && app.modal is .None
+}
+
+test "themes: a click takes one, and no two have the same name" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let _ = app.on_event(key('V'))
+    let grid: terminal.Grid = terminal.new_grid(100, 30)
+    app.paint(mut grid)
+    let hit: ClickArea = app.hits[2]
+    assert app.on_event(terminal.Event.Mouse {
+        kind: terminal.MOUSE_PRESS,
+        button: 0,
+        col: hit.x0.to_u32(),
+        row: hit.y.to_u32(),
+        mods: 0,
+    }) is .Keep
+    assert app.skin == 1 && app.modal is .None
+    let all: Vec<Skin> = skins()
+    for i in 0..all.len() { for j in i + 1..all.len() { assert all[i].name != all[j].name } }
+}
+
+test "themes: / searches names and descriptions, and shows the first one found" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let grid: terminal.Grid = terminal.new_grid(100, 30)
+    press(mut app, ['V', '/'])
+    app.paste("rose")
+    press(mut app, [' ', 'p', 'i'])
+    app.paint(mut grid)
+    assert app.skins[app.skin].name == "Rosé Pine" && !grid_text(grid).contains("Dracula")
+    press(mut app, [terminal.KEY_DOWN])
+    assert app.skins[app.skin].name == "Rosé Pine Dawn"
+    press(mut app, ['j', 'q'])
+    app.paint(mut grid)
+    assert app.skins[app.skin].name == "Rosé Pine Dawn" && grid_text(grid).contains("No theme matches")
+    assert app.on_event(key(terminal.KEY_ENTER)) is .None && app.modal is .Skins { typing: true, .. }
+    press(mut app, [terminal.KEY_ESCAPE, 'j', 'k', 'e', '5'])
+    assert app.modal is .Skins { typing: false, .. }
+    press(mut app, [terminal.KEY_ESCAPE])
+    assert app.skin == 0 && app.modal is .None
+}
+
+test "themes: a search keeps with enter, click or j, and dark and light find all of that kind" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let grid: terminal.Grid = terminal.new_grid(100, 30)
+    for i in app.find_skins("light") { assert i == 0 || is_bright(app.skins[i].theme.card) }
+    assert app.find_skins("light").len() + app.find_skins("dark").len() == app.skins.len() + 1
+    assert app.find_skins("").len() == app.skins.len() && app.find_skins("PINE  rosé").len() == 2
+    press(mut app, ['V', '/', 'n', 'o', 'r', 'd'])
+    assert app.on_event(key(terminal.KEY_ENTER)) is .Keep && app.skins[app.skin].name == "Nord" && app.modal is .None
+    press(mut app, ['V', '/', 'b', 'l', 'o', 'o', 'd', terminal.KEY_ESCAPE, '1'])
+    assert app.skins[app.skin].name == "Blood" && app.modal is .Skins { .. }
+    press(mut app, ['j'])
+    assert app.skins[app.skin].name == "Blood Moon"
+    app.paint(mut grid)
+    let at: u64 = app.hits.find_index({ h => h.click is .Row { i: 0 } }) ?? 0
+    assert app.on_click(app.hits[at].click.clone()) is .Keep && app.skins[app.skin].name == "Blood"
+}

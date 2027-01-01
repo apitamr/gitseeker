@@ -1,0 +1,168 @@
+namespace gitseeker
+
+/// Each colour of a theme: its name in a file, where it is seen, and the colour itself.
+fn Theme.colours(t: Theme) -> Vec<(str, str, u32)> {
+    [
+        ("base", "behind everything, and the bars", t.base),
+        ("card", "lists, diffs and dialogs", t.card),
+        ("raised", "keys and headings", t.raised),
+        ("select", "the selected row", t.select),
+        ("text", "names and code", t.text),
+        ("muted", "less important text", t.muted),
+        ("faint", "folders, line numbers and thin lines", t.faint),
+        ("accent", "tabs, titles, and keywords in code", t.accent),
+        ("green", "added and staged", t.green),
+        ("red", "deleted", t.red),
+        ("yellow", "partly staged, and warnings", t.yellow),
+        ("blue", "edited lines, and names in code", t.blue),
+        ("cyan", "strings in code", t.cyan),
+    ]
+}
+
+fn Theme.set_colour(mut t: Theme, name: str, to: u32) -> bool {
+    match name {
+        "base" => { t.base = to },
+        "card" => { t.card = to },
+        "raised" => { t.raised = to },
+        "select" => { t.select = to },
+        "text" => { t.text = to },
+        "muted" => { t.muted = to },
+        "faint" => { t.faint = to },
+        "accent" => { t.accent = to },
+        "green" => { t.green = to },
+        "red" => { t.red = to },
+        "yellow" => { t.yellow = to },
+        "blue" => { t.blue = to },
+        "cyan" => { t.cyan = to },
+        _ => return false,
+    }
+    true
+}
+
+const HEX: str = "0123456789abcdef"
+
+fn hex_colour(rgb: u32) -> str {
+    let out: str = "#"
+    for shift in [20u32, 16u32, 12u32, 8u32, 4u32, 0u32] {
+        let digit: u64 = ((rgb >> shift) & 15).to_u64()
+        out = "$out${HEX[digit..digit + 1]}"
+    }
+    out
+}
+
+fn parse_colour(text: str) -> Option<u32> {
+    let digits: str = std.text.lower(text)
+    if !digits.starts_with("#") || digits.len() != 7 { return .None }
+    let out: u32 = 0
+    for c in digits[1..].chars() {
+        let one: str = ""
+        std.text.push_char(mut one, c)
+        let digit: u64 = HEX.find(one) ?? 16
+        if digit == 16 { return .None }
+        out = out * 16 + digit.to_u32()
+    }
+    .Some(out)
+}
+
+/// Reads a theme of the user, and says what is wrong with it, if anything. The rest of it still counts.
+fn own_skin(name: str, text: str) -> (Skin, str) {
+    let from: str = toml_value(text, "from") ?? "Violet"
+    let wrong: str = ""
+    let start: Theme = match skin_named(skins(), from) {
+        .Some(i) => skins()[i].theme.clone(),
+        .None => {
+            wrong = "from cannot be \"$from\""
+            dark()
+        },
+    }
+    let t: Theme = start.clone()
+    for line in text.split("\n") {
+        if line.trim().starts_with("[") { break }
+        if line.trim().starts_with("#") { continue }
+        let .Some(parts) = halves(line, "=") else { continue }
+        let key: str = parts.0.trim()
+        if key == "from" { continue }
+        let value: str = split_toml_value(parts.1).0
+        match parse_colour(value) {
+            .None => { wrong = "$key cannot be \"$value\", a colour looks like \"#a78bfa\"" },
+            .Some(c) => if !t.set_colour(key, c) { wrong = "there is no colour \"$key\"" },
+        }
+    }
+    let same_bands: bool = t.card == start.card && t.raised == start.raised && t.green == start.green &&
+        t.red == start.red && t.blue == start.blue
+    (
+        Skin { name: name.clone(), about: "your own", own: true, theme: if same_bands { t } else { with_bands(t) } },
+        wrong,
+    )
+}
+
+fn own_theme_text(name: str, from: Skin) -> str {
+    let out: str = "# $name, a theme for gitseeker. The name of this file is the name of the theme.\n"
+    out = "${out}# Colours that you leave out come from this one:\nfrom = \"${from.name}\"\n\n"
+    for c in from.theme.colours() {
+        out = "$out${c.0}${" ".repeat(6 - c.0.len())} = \"${hex_colour(c.2)}\"  # ${c.1}\n"
+    }
+    out
+}
+
+/// Puts the themes of the user after the built-in ones. The one in use stays, even if its file is gone.
+fn App.take_themes(mut app: App, files: Vec<(str, str)>) {
+    let worn: Skin = app.skins[app.skin].clone()
+    let all: Vec<Skin> = skins()
+    for f in files {
+        if skin_named(all, f.0) is .Some(_) {
+            app.message = "themes/${f.0}.toml: there is already a theme with this name"
+            continue
+        }
+        let (skin, wrong): (Skin, str) = own_skin(f.0, f.1)
+        if !wrong.is_empty() { app.message = "themes/${f.0}.toml: $wrong" }
+        all.push(skin)
+    }
+    if skin_named(all, worn.name) is .None { all.push(worn.clone()) }
+    let at: u64 = skin_named(all, worn.name) ?? 0
+    app.skins = all
+    app.wear(at)
+}
+
+fn themes_path(name: str) -> str needs { std.sys.Env } { own_path("XDG_CONFIG_HOME", ".config", "themes/$name") }
+
+/// Reads the themes of the user again, if they changed.
+fn load_themes(mut app: App) needs { std.sys.Fs, std.sys.Env } {
+    let dir: str = themes_path("")
+    // The open list keeps the place of the theme to go back to.
+    if dir.is_empty() || app.modal is .Skins { .. } { return }
+    let files: Vec<(str, str)> = []
+    let found: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for f in found {
+        if !f.name.ends_with(".toml") || f.name.starts_with(".") { continue }
+        match read_if_there(themes_path(f.name)) {
+            .Ok(.Some(text)) => files.push((f.name[..f.name.len() - 5].clone(), text)),
+            .Ok(.None) => (),
+            .Err(e) => { app.message = e },
+        }
+    }
+    if files == app.own_themes { return }
+    app.take_themes(files)
+    app.own_themes = files
+}
+
+/// Opens a theme of the user in the editor. A new one starts as a copy of the theme in use.
+fn edit_theme(mut app: App, name: str) -> Next needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let file: str = themes_path("$name.toml")
+    match read_if_there(file) {
+        .Ok(.Some(_)) => (),
+        .Ok(.None) => if !write_file(file, own_theme_text(name, app.skins[app.skin])) {
+            app.message = "Could not write $file"
+            return .Stay
+        },
+        .Err(e) => {
+            app.message = e.clone()
+            return .Stay
+        },
+    }
+    load_themes(mut app)
+    let at: u64 = skin_named(app.skins, name) ?? app.skin
+    app.wear(at)
+    save_settings(mut app)
+    edit(mut app, file)
+}

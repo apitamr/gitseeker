@@ -1,0 +1,29 @@
+namespace gitseeker
+
+test "settings: a change keeps comments, other lines and the order of the file" {
+    let text: str = "# mine\ntheme   = 'Nord' # cold\nfuture = 3\n\n[keys]\ntheme = \"no\"\n"
+    assert toml_value(text, "theme") == .Some("Nord") && toml_value(text, "diff_style") is .None
+    assert with_toml_value(text, "theme", "Synthwave '84") == text.replace("'Nord'", "\"Synthwave '84\"")
+    let added: str = with_toml_value(text, "file_list", "flat")
+    assert added == text.replace("[keys]", "file_list = \"flat\"\n[keys]")
+    assert with_toml_value("a = 1", "theme", "Bone") == "a = 1\ntheme = \"Bone\"\n"
+    assert with_toml_value("", "theme", "Bone") == "theme = \"Bone\"\n"
+    assert toml_value("theme = Nord # no quotes", "theme") == .Some("Nord")
+    assert toml_value("# theme = \"Nord\"", "theme") is .None
+}
+
+test "settings: every choice can be read back, capitals do not matter, and a wrong one is named" {
+    let app: App = app_with([])
+    for i in 0..skins().len() {
+        app.skin = i
+        let text: str = ""
+        for s in app.settings() { text = with_toml_value(text, s.0, s.1) }
+        let other: App = app_with([])
+        other.take_settings(text)
+        assert other.skin == i && other.message.is_empty()
+    }
+    app.take_settings("theme = \"tokyo night\"\ndiff_style = \"SIDE BY SIDE\"\nfile_list = \"folders\"\n")
+    assert skins()[app.skin].name == "Tokyo Night" && app.style == .Sides && app.tree_view
+    app.take_settings("theme = \"Nrod\"\n")
+    assert skins()[app.skin].name == "Tokyo Night" && app.message.contains("theme cannot be \"Nrod\"")
+}
