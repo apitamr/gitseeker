@@ -97,3 +97,22 @@ test "folders: discarding asks, drops what is new first, and refuses conflicts" 
     let _ = b.on_event(key('d'))
     assert b.modal is .None && b.message.contains("conflicts")
 }
+
+test "shelve: S takes only this file with both its names, and s takes all" {
+    let app: App = app_with([File { x: 'R', y: ' ', path: "new", orig: "old" }, file(' ', 'M', "other")])
+    let _ = app.on_event(key('S'))
+    assert app.files_to_shelve() == 1
+    let _ = app.on_event(key('m'))
+    let .Run { cmds } = app.on_event(key(terminal.KEY_ENTER)) else {
+        assert false
+        return
+    }
+    assert cmds == [["reset", "-q", "--", "new", "old"], ["stash", "push", "-u", "-m", "m", "--", "new", "old"]]
+    let _ = app.on_event(key('s'))
+    assert app.files_to_shelve() == 2
+    let .Run { cmds: all } = app.on_event(key(terminal.KEY_ENTER)) else {
+        assert false
+        return
+    }
+    assert all == [["stash", "push", "-u"]]
+}

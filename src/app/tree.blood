@@ -62,6 +62,7 @@ fn App.fold(mut app: App, n: u64) {
 
 fn App.on_folder_key(mut app: App, code: u32) -> Act {
     if code == 'd' { return app.discard_folder() }
+    if code == 'S' { return app.shelve_files(app.files_in_folder(app.cursor)) }
     if code != ' ' { return .None }
     let files: Vec<u64> = app.files_in_folder(app.cursor)
     let on: bool = app.has_unstaged_in(app.cursor)
@@ -119,3 +120,26 @@ fn App.stage_files(app: App, files: Vec<u64>, on: bool) -> Act {
 }
 
 fn App.has_unstaged_in(app: App, n: u64) -> bool { app.files_in_folder(n).any({ i => app.files[i].unstaged() }) }
+
+fn App.shelve_files(mut app: App, files: Vec<u64>) -> Act {
+    if files.len() > PATHS { return app.say("These are more than $PATHS files. s shelves all changes") }
+    if files.any({ i => app.files[i].conflicted() }) { return app.say("Resolve the conflict first") }
+    app.about = []
+    for i in files {
+        app.about.push(app.files[i].path.clone())
+        if !app.files[i].orig.is_empty() { app.about.push(app.files[i].orig.clone()) }
+    }
+    app.ask(.Stash)
+}
+
+pub fn App.files_to_shelve(app: App) -> u64 {
+    if app.about.is_empty() { app.files.len() } else { app.files.count({ f => app.about.contains(f.path) }) }
+}
+
+pub fn shelve_commands(note: str, paths: Vec<str>) -> Vec<Vec<str>> {
+    let push: Vec<str> = ["stash", "push", "-u"]
+    if !note.is_empty() { append(mut push, ["-m", note.clone()]) }
+    if paths.is_empty() { return [push] }
+    // Git does not find the paths of a staged deletion or move, unless they are in the index again.
+    [with_paths(["reset", "-q"], paths), with_paths(push, paths)]
+}

@@ -151,8 +151,7 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .Seek => .None,
         .Find if text.is_empty() || !app.find_lines().is_empty() => .None,
         .Find => app.say("No \"$text\" in this diff"),
-        .Stash if text.is_empty() => .Run { cmds: [["stash", "push", "-u"]] },
-        .Stash => .Run { cmds: [["stash", "push", "-u", "-m", text.clone()]] },
+        .Stash => .Run { cmds: shelve_commands(text, app.about) },
         .Branch if text.is_empty() => app.say("Cancelled: nothing typed"),
         .Branch => .Run { cmds: [["switch", "-c", text.clone()]] },
     }
@@ -371,7 +370,10 @@ fn App.on_repo_key(mut app: App, code: u32) -> Option<Act> {
         ),
         'a' => app.toggle_all(),
         's' if app.files.is_empty() => app.say("Nothing to shelve"),
-        's' => app.ask(.Stash),
+        's' => {
+            app.about = []
+            app.ask(.Stash)
+        },
         'n' => app.ask(.Branch),
         'p' => app.pull(),
         'P' => app.push(),
@@ -463,6 +465,7 @@ fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
     let path: str = app.files[i].path.clone()
     match code {
         'b' => app.open_blame(),
+        'S' => app.shelve_files([i]),
         ' ' => {
             if app.merge is .Some(n) {
                 if app.merges[n].open() == 0 { return app.settle() }

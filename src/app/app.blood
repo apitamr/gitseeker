@@ -157,6 +157,8 @@ pub struct App {
     cols: u64 = 0,
     page: u64 = 20,
     modal: Modal = Modal.None,
+    // What the open input is about: the paths to shelve. Empty for all of them.
+    about: Vec<str> = [],
     message: str = "",
     undos: Vec<Undo> = [],
     draft: Note = Note {},

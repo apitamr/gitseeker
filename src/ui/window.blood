@@ -117,7 +117,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
     match row.kind {
         .File => [
             hint("space", if app.files[row.i].unstaged() { "stage" } else { "unstage" }, ' '),
-            hint("e", "edit", 'e'), hint("d", "discard", 'd'), hint("s", "shelve", 's'), hint("H", "history", 'H'),
+            hint("e", "edit", 'e'), hint("d", "discard", 'd'), hint("S", "shelve", 'S'), hint("H", "history", 'H'),
             hint("b", "blame", 'b'),
             hint("`", if app.tree_view { "one list" } else { "folders" }, '`'),
         ],
@@ -126,7 +126,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             [
                 hint("space", if open { "stage folder" } else { "unstage folder" }, ' '),
                 hint("enter", if app.is_folded(row.path) { "unfold" } else { "fold" }, terminal.KEY_ENTER),
-                hint("l", "read", 'l'), hint("d", "discard", 'd'), hint("`", "one list", '`'),
+                hint("l", "read", 'l'), hint("d", "discard", 'd'), hint("S", "shelve", 'S'), hint("`", "one list", '`'),
             ]
         },
         .Stash => [hint("u", "unshelve", 'u'), hint("space", "apply", ' '), hint("d", "drop", 'd')],
@@ -300,7 +300,7 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
         ),
         .Input { text, .. } => app.paint_input(
             mut grid,
-            "Shelve ${plural(app.files.len(), "file")}",
+            "Shelve ${plural(app.files_to_shelve(), "file")}",
             text,
             "A note to find it by (optional)",
         ),
