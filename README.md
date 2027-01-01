@@ -41,7 +41,22 @@
 curl -fsSL https://raw.githubusercontent.com/apitamr/gitseeker/main/install.sh | sh
 ```
 
-This puts the latest release in `~/.local/bin`, which has to be on your `PATH`, after checking its checksum. Run it again to update. You can also download an archive from the [latest release](https://github.com/apitamr/gitseeker/releases/latest), [build it yourself](#build-from-source), or add [the Neovim plugin](#neovim-and-vim).
+With Homebrew:
+
+```sh
+brew install apitamr/tap/gitseeker
+```
+
+With Nix, to try it or to keep it:
+
+```sh
+nix run github:apitamr/gitseeker
+nix profile install github:apitamr/gitseeker
+```
+
+On NixOS, add `inputs.gitseeker.url = "github:apitamr/gitseeker"` to your flake, and `inputs.gitseeker.packages.${system}.default` to your packages.
+
+The `curl` command puts the latest release in `~/.local/bin`, which has to be on your `PATH`, after checking its checksum. Run it again to update. You can also download an archive from the [latest release](https://github.com/apitamr/gitseeker/releases/latest), [build it yourself](#build-from-source), or add [the Neovim plugin](#neovim-and-vim).
 
 ## Use
 

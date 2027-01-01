@@ -44,6 +44,6 @@ Two rules keep people's work safe:
 1. Set the new version in `package.blood` and in `src/main.blood`, and commit that to `main`.
 2. `git tag v0.2.0 && git push origin v0.2.0`
 
-The release workflow then builds and tests all three platforms, and publishes the archives with their checksums. It stops if the tag and the version differ.
+The release workflow then builds and tests all three platforms, and publishes the archives with their checksums. It stops if the tag and the version differ. Afterwards it sets the version in `flake.nix`, so pull before you go on. The [Homebrew tap](https://github.com/apitamr/homebrew-tap) takes the release over within a day, or at once with `gh workflow run update.yml -R apitamr/homebrew-tap`.
 
 To move to a newer Blood, change `toolchain` in `package.blood`, the checksums and the commit in `.github/actions/setup-blood`, and run `blood pkg update`.
