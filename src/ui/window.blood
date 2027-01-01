@@ -137,12 +137,14 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         .Branch => [
             hint("space", "check out", ' '),
             hint("M", "merge", 'M'),
+            hint("r", "rebase onto", 'r'),
             hint("d", "delete", 'd'),
             hint("n", "new", 'n'),
         ],
         .Remote => [
             hint("space", "check out", ' '),
             hint("M", "merge", 'M'),
+            hint("r", "rebase onto", 'r'),
             hint("d", "delete on the server", 'd'),
         ],
         .Heading => [],

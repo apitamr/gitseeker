@@ -19,3 +19,18 @@ test "a branch on the server: space makes it yours, and d deletes it there only 
     }
     assert args == ["push", "origin", "--delete", "refs/heads/fix/a"]
 }
+
+test "rebase: asks first, and wants a clean start" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    app.head.branch = "mine"
+    app.branches = [Branch { current: false, name: "main", track: "" }]
+    app.open_view(.Branches)
+    assert app.on_event(key('r')) is .None && app.message.contains("clean start")
+    app.files = [file('?', '?', "new")]
+    assert app.on_event(key('r')) is .None && app.modal is .Confirm { .. }
+    let .Foreground { args } = app.on_event(key('y')) else {
+        assert false
+        return
+    }
+    assert args == ["rebase", "main"]
+}

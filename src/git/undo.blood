@@ -235,6 +235,11 @@ fn undo_of(root: str, cmds: Vec<Vec<str>>, was: Snapshot) -> Option<Undo> needs 
             here.push(Check { args: ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"], want: head })
             .Some(undo_commit(was.head, here))
         },
+        "rebase" if committed && was.busy.is_empty() && branch == was.branch => .Some(Undo {
+            question: "Undo the rebase? The branch goes back to where it was before.",
+            cmds: [["reset", "-q", "--keep", was.head.clone()]],
+            checks: here,
+        }),
         "rebase" | "am" if moved => .Some(Undo { question: "A ${args[0]} cannot be undone here." }),
         "commit" if committed &&
             rebasing => .Some(Undo { question: "A commit during a ${was.busy} cannot be undone here." }),

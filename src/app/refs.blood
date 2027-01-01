@@ -1,9 +1,21 @@
 namespace gitseeker
 
+fn App.rebase_onto(mut app: App, name: str) -> Act {
+    if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }
+    if app.files.any({ f => !f.untracked() }) {
+        return app.say("A rebase needs a clean start. Commit your changes, or shelve them with s, first")
+    }
+    app.confirm(
+        "Rebase ${app.head.branch} onto $name? Your commits are made again on top of it.",
+        .Foreground { args: ["rebase", name.clone()] },
+    )
+}
+
 fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
     match code {
         ' ' => .Run { cmds: [["switch", name.clone()]] },
         'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
+        'r' => app.rebase_onto(name),
         'M' => app.confirm(
             "Merge $name into the current branch?",
             .Foreground { args: ["merge", "--no-edit", name.clone()] },
@@ -23,7 +35,7 @@ fn App.on_remote_key(mut app: App, code: u32, r: Remote) -> Act {
     match code {
         ' ' => .Run { cmds: [["switch", "-c", r.branch.clone(), "--track", r.name.clone()]] },
         'd' => app.delete_on_server(r),
-        'M' => app.on_branch_key(code, r.name),
+        'M' | 'r' => app.on_branch_key(code, r.name),
         _ => .None,
     }
 }
