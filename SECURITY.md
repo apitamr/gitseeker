@@ -1,21 +1,11 @@
-# Security Policy
+# Security
 
-## Supported Versions
+## Report a problem
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Please do not open a public issue. [Report it privately](https://github.com/apitamr/gitseeker/security/advisories/new) on GitHub instead, and only the maintainer sees it.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+Say what someone could do with it, how to make it happen, and what `gitseeker --version` prints.
 
-## Reporting a Vulnerability
+## Supported versions
 
-Use this section to tell people how to report a vulnerability.
-
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Only the [latest release](https://github.com/apitamr/gitseeker/releases/latest) gets fixes. To update, run the install command from the [README](README.md#install) again.
