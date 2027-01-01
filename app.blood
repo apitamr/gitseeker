@@ -97,6 +97,9 @@ pub struct App {
     main: Vec<DiffLine> = [],
     /// Where the selected item ends in `main`; the files after it follow.
     main_own: u64 = 0,
+    /// The width of the diff, and the one that the lines of `main` are split for, or 0 if they are whole.
+    room: u64 = 0,
+    fitted: u64 = 0,
     theme: Theme = dark(),
     /// Set while drawing: what can be clicked, and the first column of the diff.
     hits: Vec<Hit> = [],
@@ -112,9 +115,6 @@ pub struct App {
     /// How many lines it takes to fill a side, or 0 in one column. It stays as it is while a diff is
     /// shown, since it decides which lines are in it.
     fill: u64 = 0,
-    /// The longest line of code in the diff, in bytes, and the longest removed one.
-    longest: u64 = 0,
-    longest_old: u64 = 0,
     /// The style that is wanted, and the one that the window has room for. Except in one column `pairs`
     /// has its rows, and `scroll` counts those instead of the lines of `main`.
     style: Style = Style.Sides,
@@ -252,15 +252,20 @@ pub fn App.lay_out(mut a: App, style: Style) {
         // What is in the margin is from further up.
         if a.laid == .Margin { p.right ?? p.left ?? 0 } else { p.left ?? p.right ?? 0 }
     } else { a.scroll }
+    let moved: bool = style != a.laid || (a.fitted > 0 && a.fitted != a.room)
+    if a.room > 0 && (moved || a.fitted == 0) {
+        // The line at the top stays there, whatever number of rows it has.
+        let own: u64 = heads(a.main, 0, std.num.min<u64>(a.main_own, a.main.len()))
+        let first: u64 = heads(a.main, 0, std.num.min<u64>(top + 1, a.main.len()))
+        let whole: Vec<DiffLine> = joined(a.main)
+        a.main = fit(whole, a.rooms(whole, style), style == .Seam || style == .Margin)
+        a.main_own = head_at(a.main, own)
+        top = head_at(a.main, std.u64.saturating_sub(first, 1))
+        a.fitted = a.room
+    }
     a.changes = changes(a.main)
     a.pairs = match style { .One => [], .Margin => with_margin(a.main, mut a.changes), _ => side_by_side(a.main) }
-    a.longest = 0
-    a.longest_old = 0
-    for l in a.main {
-        match l.kind { .Same | .Add | .Del => { a.longest = std.num.max<u64>(a.longest, l.text.len()) }, _ => () }
-        if l.kind == .Del { a.longest_old = std.num.max<u64>(a.longest_old, l.text.len()) }
-    }
-    if style != a.laid { a.scroll = if style == .One { top } else { a.pairs.find_index({ p => p.left == .Some(top) || p.right == .Some(top) }) ?? 0 } }
+    if moved { a.scroll = if style == .One { top } else { a.pairs.find_index({ p => p.left == .Some(top) || p.right == .Some(top) }) ?? 0 } }
     a.laid = style
     // Side by side, each change is shorter by the lines that share a row.
     let saved: u64 = 0

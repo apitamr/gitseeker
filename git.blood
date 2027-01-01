@@ -382,10 +382,30 @@ fn commit_diff(root: str, hash: str, fill: u64) -> Vec<DiffLine> needs { std.sys
     if more.ends_with(DIFF_CUT) { lines } else { trim_context(titled(more), fill) }
 }
 
+/// Adds the graph of `log` to `v`. A line that is not a commit is what git said instead.
+pub fn graph_lines(log: str, mut v: Vec<DiffLine>) {
+    let nodes: Vec<Node> = []
+    let said: Vec<str> = []
+    for l in log.lines() {
+        let f: Vec<str> = l.split("\u{1f}")
+        if f.len() < 5 { v.push(DiffLine { kind: .Text, text: l.clone() }); continue }
+        nodes.push(Node { hash: f[0].clone(), parents: if f[1].is_empty() { [] } else { f[1].split(" ") } })
+        said.push("${f[0]}\u{1f}${f[2]}\u{1f}${f[3]}\u{1f}${f[4]}")
+    }
+    let rows: Vec<Lanes> = graph(nodes)
+    for i in 0..rows.len() {
+        let text: str = ""
+        for c in rows[i].cells { text.push(c) }
+        text.push("\u{1f}")
+        for h in rows[i].hues { text.push("$h") }
+        v.push(DiffLine { kind: .Graph, text: "$text\u{1f}${said[i]}" })
+    }
+}
+
 fn branch_log(root: str, name: str) -> Vec<DiffLine> needs { std.sys.Process } {
     let v: Vec<DiffLine> = [DiffLine { kind: .Title, text: name.clone() }, DiffLine { kind: .Text, text: "" }]
-    let log: str = git_diff(root, ["log", "--no-color", "--no-show-signature", "--graph", "--format=%x1f%h%x1f%D%x1f%s%x1f%ar", "-n", "200", "refs/heads/$name", "--"])
-    for l in log.lines() { v.push(DiffLine { kind: .Graph, text: l.clone() }) }
+    let log: str = git_diff(root, ["log", "--no-color", "--no-show-signature", "--topo-order", "--format=%h%x1f%p%x1f%D%x1f%s%x1f%ar", "-n", "200", "refs/heads/$name", "--"])
+    graph_lines(log, mut v)
     v
 }
 

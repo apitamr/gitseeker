@@ -1,0 +1,92 @@
+/// The graph of a branch's history: one row for each commit, where git itself needs more for every bend.
+namespace gitseeker
+
+/// A commit and its parents, as hashes.
+pub struct Node { hash: str, parents: Vec<str> }
+/// A lane goes down to the commit it waits for, and is free when that is empty.
+struct Lane { hash: str, hue: u64 }
+/// What a row draws, two cells for a lane, and the colour of each cell.
+pub struct Lanes { cells: Vec<str>, hues: Vec<u64> }
+/// Where the line from a commit to lane `to` ends, in the middle of other lines or not.
+struct Turn { to: u64, end: str, through: str }
+
+/// A graph as wide as this leaves enough room for the titles. What is right of it is cut.
+pub const GRAPH_LIMIT: u64 = 24
+
+/// The colour of lane number `born`. The first lane has one for itself, and the others one that no lane
+/// has at the moment, while there are any.
+fn new_hue(lanes: Vec<Lane>, born: u64) -> u64 {
+    if born == 0 { return 0 }
+    for k in 0..HUES - 1 {
+        let hue: u64 = 1 + (born - 1 + k) % (HUES - 1)
+        if lanes.find_index({ l => l.hue == hue && !l.hash.is_empty() }) is .None { return hue }
+    }
+    1 + (born - 1) % (HUES - 1)
+}
+
+/// The rows for `nodes`, where children come before their parents. All are equally wide.
+pub fn graph(nodes: Vec<Node>) -> Vec<Lanes> {
+    let lanes: Vec<Lane> = []
+    let born: u64 = 0
+    let rows: Vec<Lanes> = []
+    for n in nodes {
+        let links: Vec<Turn> = []
+        let passing: Vec<u64> = []
+        let here: u64 = lanes.find_index({ l => l.hash == n.hash }) ?? lanes.len()
+        if here == lanes.len() {
+            // Nothing above leads here: the tip of a branch.
+            here = lanes.find_index({ l => l.hash.is_empty() }) ?? lanes.len()
+            if here == lanes.len() { lanes.push(Lane { hash: "", hue: 0 }) }
+            lanes[here].hue = new_hue(lanes, born)
+            born += 1
+        }
+        for i in 0..lanes.len() {
+            if i == here || lanes[i].hash.is_empty() { continue }
+            if lanes[i].hash == n.hash { links.push(Turn { to: i, end: "╯", through: "┴" }) } else { passing.push(i) }
+        }
+        lanes[here].hash = if n.parents.is_empty() { "" } else { n.parents[0].clone() }
+        for k in 1..n.parents.len() {
+            let p: str = n.parents[k].clone()
+            if lanes.find_index({ l => l.hash == p }) is .Some(i) {
+                // A lane that ends here waits for this commit, so it is never the one.
+                if i != here { links.push(Turn { to: i, end: if i > here { "┤" } else { "├" }, through: "┼" }) }
+                continue
+            }
+            let to: u64 = here + 1
+            while to < lanes.len() && !lanes[to].hash.is_empty() { to += 1 }
+            if to == lanes.len() { lanes.push(Lane { hash: "", hue: 0 }) }
+            lanes[to] = Lane { hash: p, hue: new_hue(lanes, born) }
+            born += 1
+            links.push(Turn { to, end: "╮", through: "┬" })
+        }
+        let row: Lanes = Lanes { cells: [], hues: [] }
+        for _ in 0..2 * lanes.len() { row.cells.push(" "); row.hues.push(0) }
+        for i in passing { row.cells[2 * i] = "│"; row.hues[2 * i] = lanes[i].hue }
+        // The far ones first, so that the near ones are drawn on their lines.
+        links.sort_by_key({ l => 1_000_000 - if l.to > here { l.to - here } else { here - l.to } })
+        for l in links {
+            let hue: u64 = lanes[l.to].hue
+            let (from, to): (u64, u64) = if l.to > here { (2 * here + 1, 2 * l.to) } else { (2 * l.to + 1, 2 * here) }
+            // Other lanes stay in front.
+            for x in from..to { if row.cells[x] != "│" { row.cells[x] = "─"; row.hues[x] = hue } }
+            let x: u64 = 2 * l.to
+            let beyond: u64 = if l.to > here { x + 1 } else { std.u64.saturating_sub(x, 1) }
+            row.cells[x] = if beyond != x && beyond < row.cells.len() && row.cells[beyond] == "─" { l.through.clone() } else { l.end.clone() }
+            row.hues[x] = hue
+        }
+        row.cells[2 * here] = "●"
+        row.hues[2 * here] = lanes[here].hue
+        // The lanes that came to this commit are free below it.
+        for l in mut lanes { if l.hash == n.hash { l.hash = "" } }
+        while lanes.len() > 0 && lanes[lanes.len() - 1].hash.is_empty() { lanes.truncate(lanes.len() - 1) }
+        rows.push(row)
+    }
+    let wide: u64 = 0
+    for r in rows { wide = std.num.max<u64>(wide, r.cells.len()) }
+    wide = std.num.min<u64>(wide, GRAPH_LIMIT)
+    for r in mut rows {
+        if r.cells.len() > wide { r.cells.truncate(wide); r.hues.truncate(wide); r.cells[wide - 1] = "…" }
+        while r.cells.len() < wide { r.cells.push(" "); r.hues.push(0) }
+    }
+    rows
+}

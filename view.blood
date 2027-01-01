@@ -273,26 +273,27 @@ fn App.paint_stat(a: App, mut g: terminal.Grid, text: str, x: u64, y: u64, end: 
     }
 }
 
-/// A row of a branch's history. Each lane of the graph keeps its colour.
+/// How many colours the lanes of a graph have, in `paint_graph`.
+pub const HUES: u64 = 5
+
+/// A row of a branch's history: the graph, the colour of each of its cells, and the commit.
 fn App.paint_graph(a: App, mut g: terminal.Grid, text: str, x: u64, y: u64, end: u64) {
     let t: Theme = a.theme.clone()
     let hues: [u32; 5] = [t.accent, t.blue, t.green, t.yellow, t.cyan]
     let parts: Vec<str> = text.split("\u{1f}")
+    if parts.len() < 6 { return }
     let at: u64 = x
-    for c in parts[0].clone().chars() {
-        let s: str = if c == '*' { "●" } else if c == '|' { "│" } else if c == '/' { "╱" } else if c == '\\' { "╲" } else if c == '_' { "─" } else { std.text.from_scalar(c) }
-        at = put(mut g, at, y, end, s, ink(hues[(at - x) / 2 % 5]))
-    }
-    if parts.len() < 5 { return }
-    let stop: u64 = put_right(mut g, end, y, short_age(parts[4]), ink(t.faint)) - 1
-    at = put(mut g, at, y, stop, parts[1], ink(t.faint)) + 1
-    for r in parts[2].split(", ") {
+    for c in parts[0].clone().chars() { at = put(mut g, at, y, end, std.text.from_scalar(c), ink(hues[(parts[1].byte(at - x) - '0').to_u64()])) }
+    at += 1
+    let stop: u64 = put_right(mut g, end, y, short_age(parts[5]), ink(t.faint)) - 1
+    at = put(mut g, at, y, stop, parts[2], ink(t.faint)) + 1
+    for r in parts[3].split(", ") {
         if r.is_empty() { continue }
         let here: bool = r.starts_with("HEAD -> ")
         let name: str = if here { r[8..r.len()].clone() } else { r.clone() }
         at = put(mut g, at, y, stop, " ${clean(name)} ", if here { bold(on(t.base, t.accent)) } else { on(t.accent, t.raised) }) + 1
     }
-    a.put_title(mut g, at, y, stop, parts[3], ink(t.text))
+    a.put_title(mut g, at, y, stop, parts[4], ink(t.text))
 }
 
 /// The circle that shows whether change `n` is staged, and stages it when clicked.
@@ -343,8 +344,8 @@ fn App.paint_line(mut a: App, mut g: terminal.Grid, i: u64, r: Rect, y: u64) {
         _ => (" ", t.faint, t.card, t.card),
     }
     if l.kind != .Same { fill(mut g, Rect { x: r.x, y, w: r.w - 1, h: 1 }, band) }
-    if l.no > 0 { let _ = put_right(mut g, x + 5, y, "${l.no}", ink(tone)) }
-    let _ = put(mut g, x + 6, y, end, sign, bold(ink(tone)))
+    a.put_number(mut g, l, l.no, x + 5, y, tone)
+    if !l.more { let _ = put(mut g, x + 6, y, end, sign, bold(ink(tone))) }
     a.paint_code(mut g, l, x + 8, y, end, hot)
     if a.change_at(i) is .Some(n) {
         a.put_current(mut g, n, r.x, y)
@@ -352,9 +353,58 @@ fn App.paint_line(mut a: App, mut g: terminal.Grid, i: u64, r: Rect, y: u64) {
     }
 }
 
+/// The number of a line, which ends before `end`, or a sign that it goes on here.
+fn App.put_number(a: App, mut g: terminal.Grid, l: DiffLine, no: u64, end: u64, y: u64, tone: u32) {
+    if no > 0 { let _ = put_right(mut g, end, y, "$no", ink(tone)) }
+    else if l.more && !l.text.is_empty() { let _ = put_right(mut g, end, y, "↳", ink(a.theme.faint)) }
+}
+
+/// What is left of `w` cells without those at the edges.
+fn cells(w: u64, edges: u64) -> u64 { std.num.max<u64>(std.u64.saturating_sub(w, edges), 10) }
+
+/// How many cells there are for the text of each line of `v`, or 0 for what is never split. These are the
+/// cells that `paint_line`, `paint_margin`, `paint_seam` and `paint_block` give it.
+fn App.rooms(a: App, v: Vec<DiffLine>, style: Style) -> Vec<u64> {
+    let full: u64 = cells(a.room, 12)
+    let code: u64 = code_width(a.room)
+    let side: u64 = side_width(a.room)
+    // For a line on both sides, a removed one and an added one.
+    let (same, old, new): (u64, u64, u64) = match style {
+        .One => (full, full, full),
+        .Seam => (full, cells(a.room / 2, 11), cells(a.room - a.room / 2, 13)),
+        .Margin => (cells(code, 11), cells(a.room - code, 10), cells(code, 11)),
+        .Sides => (std.num.min<u64>(cells(side, 2), cells(a.room, side + 21)), cells(side, 2), cells(a.room, side + 21)),
+    }
+    let out: Vec<u64> = []
+    for l in v {
+        out.push(match l.kind {
+            .Same => same,
+            .Add => new,
+            .Del => old,
+            // What is said about a conflict is set again for every frame.
+            .Title | .Text if a.merge is .None => cells(a.room, 4),
+            _ => 0,
+        })
+    }
+    for c in changes(v) {
+        let edited: bool = c.from < c.mid && c.mid < c.to
+        let rest: u64 = c.to
+        while rest < v.len() && v[rest].kind == .Same { rest += 1 }
+        // The changes that are not beside anything.
+        let alone: bool = match style {
+            .One => false,
+            .Seam => !edited,
+            .Margin => c.to == c.mid && c.mid - c.from > rest - c.to,
+            .Sides => !edited && rest == c.to && (c.from == 0 || !is_code_line(v[c.from - 1])),
+        }
+        if alone { for k in c.from..c.to { out[k] = if style == .Margin { same } else { full } } }
+    }
+    out
+}
+
 /// The text of a line of code, with its changed words on `hot`.
 fn App.paint_code(a: App, mut g: terminal.Grid, l: DiffLine, x: u64, y: u64, end: u64, hot: u32) {
-    let at: u64 = x
+    let at: u64 = x + l.indent
     let spans: Vec<syntax.Span> = if l.spans.is_empty() { [syntax.Span { start: 0, end: l.text.len(), tone: .Plain }] } else { l.spans.clone() }
     for s in spans {
         // A word can start inside a coloured span, so each span is cut where the change starts and ends.
@@ -370,8 +420,13 @@ fn App.paint_code(a: App, mut g: terminal.Grid, l: DiffLine, x: u64, y: u64, end
     if l.no_eol { let _ = put(mut g, at + 1, y, end, "no newline at the end", ink(a.theme.muted)) }
 }
 
-/// The narrowest a side gets on a screen with more room.
-const MIN_SIDE: u64 = 60
+/// The widest the old side gets.
+const SIDE_LIMIT: u64 = 104
+fn side_width(w: u64) -> u64 { std.num.min<u64>(std.u64.saturating_sub(w, 20) / 2, SIDE_LIMIT) }
+
+/// How much of the width the code gets beside the margin. Like every split it depends on the window only:
+/// if it followed the code, it would jump from one commit to the next.
+fn code_width(w: u64) -> u64 { std.num.max<u64>(w / 2, std.num.min<u64>(w * 2 / 3, 130)) }
 /// How wide the space is in which a change bends from one side to the other.
 const BEND: u64 = 5
 
@@ -606,9 +661,7 @@ fn App.paint_margin(mut a: App, mut g: terminal.Grid, row: u64, r: Rect) {
     let p: Pair = a.pairs[row]
     let y: u64 = r.y + row - a.scroll
     let stop: u64 = r.end() - 1
-    // The code gets the room it needs, and the margin the rest, or what the old code needs.
-    let least: u64 = std.num.max<u64>(50, std.num.min<u64>(a.longest_old + 10, r.w / 3))
-    let margin: u64 = r.x + std.num.min<u64>(r.w - 1 - least, std.num.max<u64>(a.longest + 13, MIN_SIDE))
+    let margin: u64 = r.x + code_width(r.w)
     // Every row of the code ends at the margin, so that its edge is one straight line.
     let code: Rect = Rect { x: r.x, y, w: margin + 1 - r.x, h: 1 }
     let skipped: bool = a.main[p.left ?? 0].kind == .Hunk
@@ -617,7 +670,7 @@ fn App.paint_margin(mut a: App, mut g: terminal.Grid, row: u64, r: Rect) {
     if skipped { a.paint_line(mut g, p.left ?? 0, code, y); return }
     let note: Option<u64> = if p.left == p.right { .None } else { p.left }
     // Lines that were only removed and have no room in the margin.
-    let alone: bool = p.right is .None && a.changes.find_index({ c => c.mid == c.to && c.row <= row && row < c.row + c.rows }) is .Some(_)
+    let alone: bool = p.right is .None && a.changes.find_index({ c => c.mid == c.to && c.row <= row && row < c.row + c.rows && a.pairs[c.row].right is .None }) is .Some(_)
     if (if alone { p.left } else { p.right }) is .Some(k) {
         a.paint_line(mut g, k, code, y)
         // The first line of an edit is in the margin, but its mark is beside the code.
@@ -625,11 +678,10 @@ fn App.paint_margin(mut a: App, mut g: terminal.Grid, row: u64, r: Rect) {
     }
     if alone { return }
     let .Some(k) = note else { return }
-    let end: u64 = std.num.min<u64>(stop, margin + std.num.max<u64>(a.longest_old + 10, 50))
-    fill(mut g, Rect { x: margin, y, w: end - margin, h: 1 }, t.del)
+    fill(mut g, Rect { x: margin, y, w: stop - margin, h: 1 }, t.del)
     let line: DiffLine = a.main[k].clone()
-    if line.no > 0 { let _ = put_right(mut g, margin + 6, y, "${line.no}", ink(t.red)) }
-    a.paint_code(mut g, line, margin + 8, y, end - 1, t.del_hot)
+    a.put_number(mut g, line, line.no, margin + 6, y, t.red)
+    a.paint_code(mut g, line, margin + 8, y, stop - 1, t.del_hot)
     let .Some(n) = a.change_at(k) else { return }
     a.put_current(mut g, n, margin, y)
     // Where lines were only removed there is no new one to mark.
@@ -646,8 +698,7 @@ fn App.paint_seam(mut a: App, mut g: terminal.Grid, row: u64, r: Rect) {
     let y: u64 = r.y + row - a.scroll
     let edited: bool = a.changes.find_index({ c => c.from < c.mid && c.mid < c.to && c.row <= row && row < c.row + c.rows }) is .Some(_)
     if !edited { a.paint_line(mut g, p.left ?? p.right ?? 0, r, y); return }
-    // It splits where the old code ends, so that the new code gets the rest.
-    let w: u64 = std.num.clamp<u64>(a.longest_old + 12, 40, r.w / 2)
+    let w: u64 = r.w / 2
     let right: Rect = Rect { x: r.x + w + 1, y, w: r.w - w - 1, h: 1 }
     fill(mut g, Rect { x: r.x, y, w, h: 1 }, a.theme.base)
     fill(mut g, Rect { w: right.w - 1, ..right }, a.theme.base)
@@ -701,8 +752,8 @@ fn App.paint_block(mut a: App, mut g: terminal.Grid, rows: Range, r: Rect) {
     let scroll: u64 = a.scroll
     let end: u64 = std.num.min<u64>(scroll + r.h, rows.to)
     let stop: u64 = r.end() - 1
-    // No wider than its lines, so that on a wide screen the sides are not far apart.
-    let side: u64 = std.num.min<u64>((r.w - 20) / 2, std.num.max<u64>(a.longest + 4, MIN_SIDE))
+    // On a wide screen the sides are not far apart.
+    let side: u64 = side_width(r.w)
     let link: u64 = r.x + side + 5
     let new: u64 = link + BEND
     let bands: Vec<Band> = []
@@ -727,7 +778,7 @@ fn App.paint_block(mut a: App, mut g: terminal.Grid, rows: Range, r: Rect) {
             a.paint_code(mut g, line, r.x + 2, y, r.x + side, hot)
             // A combined diff of a merge has no numbers.
             let no: u64 = if line.kind == .Same { line.other } else { line.no }
-            if no > 0 { let _ = put_right(mut g, link - 1, y, "$no", ink(tone)) }
+            a.put_number(mut g, line, no, link - 1, y, tone)
             if a.change_at(k) is .Some(n) { a.put_current(mut g, n, r.x, y) }
         }
         if a.pairs[q].right is .Some(k) && h >= scroll && h < end {
@@ -736,7 +787,7 @@ fn App.paint_block(mut a: App, mut g: terminal.Grid, rows: Range, r: Rect) {
             fill(mut g, Rect { x: new, y, w: stop - new, h: 1 }, band)
             let line: DiffLine = a.main[k].clone()
             a.paint_code(mut g, line, new + 9, y, stop - 1, hot)
-            if line.no > 0 { let _ = put_right(mut g, new + 7, y, "${line.no}", ink(tone)) }
+            a.put_number(mut g, line, line.no, new + 7, y, tone)
             if a.change_at(k) is .Some(n) { a.put_current(mut g, n, new, y) }
         }
     }
@@ -1110,6 +1161,7 @@ pub fn App.paint(mut a: App, mut g: terminal.Grid) {
     let whole: bool = a.in_main && (!split || (a.style != .One && body.w >= a.style.needs()) || (a.merge is .Some(_) && body.w >= MERGE_COLS))
     let room: u64 = if whole || !split { body.w } else { body.w - w - 1 }
     a.cols = g.cols
+    a.room = room
     let was: bool = a.merged
     a.merged = a.merge is .Some(_) && room >= MERGE_COLS
     if a.merged != was { a.scroll = 0; a.reveal = true }

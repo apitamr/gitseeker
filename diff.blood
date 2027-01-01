@@ -11,11 +11,13 @@ pub enum LineKind { Title, Text, Stat, File, Hunk, Same, Add, Del, Graph }
 /// `spans` colours the code in `text`; empty when the language is unknown. `from..to` are the bytes
 /// that differ from the line this one replaces or is replaced by. A `File` line has its number of
 /// added lines in `no` and of removed ones in `removed`. `owner` is the changed file the line is
-/// from, as an index into the app's files, when it can be staged from here.
+/// from, as an index into the app's files, when it can be staged from here. With `more` it is not a line
+/// but goes on with the one before it, `indent` cells further in.
 pub struct DiffLine {
     kind: LineKind, no: u64 = 0, other: u64 = 0, text: str, spans: Vec<syntax.Span> = [],
     from: u64 = 0, to: u64 = 0, removed: u64 = 0, no_eol: bool = false,
     owner: Option<u64> = Option<u64>.None, staged: bool = false,
+    more: bool = false, indent: u64 = 0,
 }
 
 /// A change: the lines `from..mid` were removed and `mid..to` came in their place. `row` and `rows`
@@ -74,7 +76,9 @@ pub struct Pick { path: str, orig: str = "", staged: bool, at: u64, lines: Vec<s
 pub fn pick_of(v: Vec<DiffLine>, c: Change, f: File) -> Pick {
     let staged: bool = v[c.from].staged
     let lines: Vec<str> = []
-    for k in c.from..c.to { lines.push("${if k < c.mid { "-" } else { "+" }}${v[k].text}") }
+    for k in c.from..c.to {
+        if v[k].more { lines[lines.len() - 1].push(v[k].text) } else { lines.push("${if k < c.mid { "-" } else { "+" }}${v[k].text}") }
+    }
     Pick { path: f.path.clone(), orig: f.orig.clone(), staged, at: starts_at(v, c, staged), lines }
 }
 
@@ -238,7 +242,8 @@ pub fn with_margin(v: Vec<DiffLine>, mut all: Vec<Change>) -> Vec<Pair> {
         let (old, new) = (c.mid - c.from, c.to - c.mid)
         let room: u64 = 0
         while c.to + room < v.len() && v[c.to + room].kind == .Same { room += 1 }
-        if new == 0 && old > room { room = 0 }
+        // Without the rows that go on, so that it does not change with the width of the window.
+        if new == 0 && heads(v, c.from, c.mid) > heads(v, c.to, c.to + room) { room = 0 }
         let rows: u64 = std.num.max<u64>(old, new)
         all[n].row = out.len()
         all[n].rows = rows

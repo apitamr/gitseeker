@@ -53,6 +53,7 @@ fn load_main(mut a: App) needs { std.sys.Process, std.sys.Fs } {
             }
         }
         a.main_own = a.main.len()
+        a.fitted = 0
         // Room left under a short diff shows the next files, so a review is reading downwards.
         for k in a.at + 1..std.num.min<u64>(a.rows.len(), a.at + 1 + FOLLOWING) {
             if a.merge is .Some(_) || a.rows[a.at].kind != .File || a.rows[k].kind != .File || a.main.len() + 3 > a.page { break }
