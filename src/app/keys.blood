@@ -208,6 +208,7 @@ fn App.step_back(mut app: App) {
     else if app.in_line_mode() { app.by_line = false }
     else if app.in_diff { app.in_diff = false }
     else if !app.filter.is_empty() { app.seek("") }
+    else if app.in_log() { app.close_log() }
     else if app.view != .Work { app.open_view(.Work) }
 }
 
@@ -390,7 +391,7 @@ fn App.on_item_key(mut app: App, code: u32) -> Act {
         .File => app.on_file_key(code, i),
         .Folder => app.on_folder_key(code),
         .Stash => app.on_stash_key(code, app.stashes[i].name.clone()),
-        .Commit => app.on_commit_key(code, app.commits[i].clone()),
+        .Commit => app.on_commit_key(code, app.commit_at(i)),
         .Branch => app.on_branch_key(code, app.branches[i].name.clone()),
         .Remote => app.on_remote_key(code, app.remotes[i].clone()),
         .Heading => .None,
@@ -472,7 +473,9 @@ fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
 }
 
 fn App.on_commit_key(mut app: App, code: u32, c: Commit) -> Act {
+    if app.in_log() && code != ' ' { return app.on_log_key(code, c) }
     match code {
+        'b' => app.bring_commit(c),
         ' ' => app.confirm(
             "Check out ${c.short}? You will not be on a branch.",
             .Run { cmds: [["switch", "--detach", c.hash.clone()]] },

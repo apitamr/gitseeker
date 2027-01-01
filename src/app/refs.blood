@@ -16,6 +16,7 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
         ' ' => .Run { cmds: [["switch", name.clone()]] },
         'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
         'r' => app.rebase_onto(name),
+        'o' => app.open_log("refs/heads/$name", name),
         'M' => app.confirm(
             "Merge $name into the current branch?",
             .Foreground { args: ["merge", "--no-edit", name.clone()] },
@@ -35,6 +36,7 @@ fn App.on_remote_key(mut app: App, code: u32, r: Remote) -> Act {
     match code {
         ' ' => .Run { cmds: [["switch", "-c", r.branch.clone(), "--track", r.name.clone()]] },
         'd' => app.delete_on_server(r),
+        'o' => app.open_log("refs/remotes/${r.name}", r.name),
         'M' | 'r' => app.on_branch_key(code, r.name),
         _ => .None,
     }

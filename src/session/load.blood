@@ -1,5 +1,11 @@
 namespace gitseeker
 
+fn App.load_commits(mut app: App) needs { std.sys.Process } {
+    let own: u64 = if app.in_log() { COMMIT_LIMIT } else { app.commit_limit }
+    app.commits = load_commits(app.root, own, "HEAD")
+    if app.in_log() { app.log.commits = load_commits(app.root, app.commit_limit, app.log.rev) }
+}
+
 fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     let key: str = if app.select_next.is_empty() { app.selected_key() } else { std.mem.take(mut app.select_next) }
     match load_status(app.root) {
@@ -12,7 +18,7 @@ fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
         .Err(e) => { app.message = e },
     }
     app.stashes = load_stashes(app.root)
-    app.commits = load_commits(app.root, app.commit_limit)
+    app.load_commits()
     app.branches = load_branches(app.root)
     app.remotes = load_remotes(app.root, app.branches)
     app.merges.retain({ m => app.files.any({ f => f.path == m.path && f.conflicted() }) })
@@ -70,7 +76,7 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
         .File => file_diff(app.root, app.files[i], i, app.fill_lines),
         .Folder => folder_diff(app),
         .Stash => stash_diff(app.root, app.stashes[i]),
-        .Commit => commit_diff(app.root, app.commits[i].hash, app.fill_lines),
+        .Commit => commit_diff(app.root, app.commit_at(i).hash, app.fill_lines),
         .Branch => branch_log(app.root, "refs/heads/${app.branches[i].name}", app.branches[i].name),
         .Remote => branch_log(app.root, "refs/remotes/${app.remotes[i].name}", app.remotes[i].name),
         .Heading => [],
@@ -122,7 +128,7 @@ fn load_older(mut app: App) needs { std.sys.Process } {
     while app.wants_older() {
         let key: str = app.selected_key()
         app.commit_limit *= 4
-        app.commits = load_commits(app.root, app.commit_limit)
+        app.load_commits()
         app.rebuild(key)
         if app.filter.is_empty() || app.commit_limit >= SEEK_LIMIT { return }
     }

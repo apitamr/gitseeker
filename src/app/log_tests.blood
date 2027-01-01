@@ -1,0 +1,26 @@
+namespace gitseeker
+
+test "log: o opens the commits of a branch, b brings one over, esc goes back to the branch" {
+    let app: App = app_with([])
+    app.head.branch = "main"
+    app.commits = [commit("own", "mine", true)]
+    app.branches = [Branch { current: true, name: "main", track: "" }, Branch { current: false, name: "x", track: "" }]
+    app.open_view(.Branches)
+    let _ = app.on_event(key('j'))
+    assert app.on_event(key('o')) is .Refresh && app.in_log() && app.log.rev == "refs/heads/x"
+    assert app.selected_key().is_empty() && app.rows.is_empty()
+    app.log.commits = [commit("theirs", "new", false), commit("own", "mine", true)]
+    app.rebuild("")
+    assert app.selected_key() == "ctheirs"
+    assert app.on_event(key('d')) is .None && app.modal is .None && app.message.contains("your own branch")
+    assert app.on_event(key('b')) is .None && app.modal is .Confirm { .. }
+    let .Foreground { args } = app.on_event(key('y')) else {
+        assert false
+        return
+    }
+    assert args == ["cherry-pick", "theirs"]
+    let _ = app.on_event(key('j'))
+    assert app.on_event(key('b')) is .None && app.modal is .None && app.message.contains("already")
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    assert app.view == .Branches && app.selected_key() == "bx" && !app.in_log()
+}

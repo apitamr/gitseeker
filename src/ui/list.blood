@@ -205,7 +205,7 @@ fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect)
     match row.kind {
         .File => app.paint_file(mut grid, app.files[row.i], row, y, r, style),
         .Folder => app.paint_folder(mut grid, i, y, r, style),
-        .Commit => app.paint_commit(mut grid, app.commits[row.i], y, r, style),
+        .Commit => app.paint_commit(mut grid, app.commit_at(row.i), y, r, style),
         .Stash => {
             let _ = put(mut grid, r.x + 2, y, end, "≡", fg(theme.yellow))
             let stop: u64 = put_right(mut grid, end, y, clean(app.stashes[row.i].branch), fg(theme.faint))
@@ -236,6 +236,11 @@ fn App.paint_list(mut app: App, mut grid: terminal.Grid, card: Rect) {
         let x: u64 = put(mut grid, r.x + 3, r.y, r.end() - 3, "/ ", bold(fg(theme.accent)))
         x = put(mut grid, x, r.y, r.end() - 3, app.filter, fg(theme.text))
         if seeking { terminal.set_cursor(mut grid, x, r.y, true) }
+        r = Rect { y: r.y + 2, h: r.h - 2, ..r }
+    }
+    if app.in_log() {
+        let x: u64 = put(mut grid, r.x + 2, r.y, r.end() - 2, "Commits of ", fg(theme.muted))
+        let _ = put(mut grid, x, r.y, r.end() - 2, clean(app.log.name), bold(fg(theme.accent)))
         r = Rect { y: r.y + 2, h: r.h - 2, ..r }
     }
     let n: u64 = app.rows.len()

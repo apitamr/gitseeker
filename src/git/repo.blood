@@ -175,13 +175,22 @@ fn load_branches(root: str) -> Vec<Branch> needs { std.sys.Process } {
     ))
 }
 
-fn load_commits(root: str, limit: u64) -> Vec<Commit> needs { std.sys.Process } {
+fn load_commits(root: str, limit: u64, rev: str) -> Vec<Commit> needs { std.sys.Process } {
     let all: Vec<Commit> = parse_commits(git_or_empty(
         root,
-        ["log", "--no-color", "--no-show-signature", "-n", "$limit", "--format=%H%x00%h%x00%an%x00%ar%x00%s"],
+        [
+            "log",
+            "--no-color",
+            "--no-show-signature",
+            "-n",
+            "$limit",
+            "--format=%H%x00%h%x00%an%x00%ar%x00%s",
+            rev.clone(),
+            "--",
+        ],
     ))
     let unpushed: Set<str> = Set.new<str>()
-    for h in git_or_empty(root, ["rev-list", "-n", "$limit", "HEAD", "--not", "--remotes"]).lines() {
+    for h in git_or_empty(root, ["rev-list", "-n", "$limit", rev.clone(), "--not", "--remotes"]).lines() {
         let _ = unpushed.insert(h.clone())
     }
     for c in mut all { c.pushed = !unpushed.contains(c.hash) }

@@ -78,6 +78,9 @@ pub enum Click {
 @derive(Copy)
 pub struct ClickArea { x0: u64, x1: u64, y: u64, click: Click }
 
+/// What History shows instead of the current branch. `rev` is empty if it shows that.
+pub struct Log { rev: str = "", name: str = "", commits: Vec<Commit> = [] }
+
 pub struct App {
     root: str,
     head: Head = Head {},
@@ -85,6 +88,7 @@ pub struct App {
     stashes: Vec<Stash> = [],
     commits: Vec<Commit> = [],
     commit_limit: u64 = COMMIT_LIMIT,
+    log: Log = Log {},
     branches: Vec<Branch> = [],
     remotes: Vec<Remote> = [],
     view: View = View.Work,

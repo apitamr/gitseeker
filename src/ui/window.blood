@@ -121,7 +121,13 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             ]
         },
         .Stash => [hint("u", "unshelve", 'u'), hint("space", "apply", ' '), hint("d", "drop", 'd')],
-        .Commit if app.commits[row.i].pushed => [
+        .Commit if app.in_log() => [
+            hint("l", "read", 'l'),
+            hint("b", "bring to your branch", 'b'),
+            hint("space", "check out", ' '),
+            hint("esc", "back", terminal.KEY_ESCAPE),
+        ],
+        .Commit if app.commit_at(row.i).pushed => [
             hint("l", "read", 'l'),
             hint("t", "revert", 't'),
             hint("space", "check out", ' '),
@@ -136,6 +142,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         ],
         .Branch => [
             hint("space", "check out", ' '),
+            hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
             hint("d", "delete", 'd'),
@@ -143,6 +150,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         ],
         .Remote => [
             hint("space", "check out", ' '),
+            hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
             hint("d", "delete on the server", 'd'),

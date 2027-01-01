@@ -1,0 +1,40 @@
+namespace gitseeker
+
+pub fn App.in_log(app: App) -> bool { app.view == .History && !app.log.rev.is_empty() }
+
+pub fn App.commit_count(app: App) -> u64 { if app.in_log() { app.log.commits.len() } else { app.commits.len() } }
+
+pub fn App.commit_at(app: App, i: u64) -> Commit {
+    if app.in_log() { app.log.commits[i].clone() } else { app.commits[i].clone() }
+}
+
+fn App.open_log(mut app: App, rev: str, name: str) -> Act {
+    app.open_view(.History)
+    app.log = Log { rev: rev.clone(), name: name.clone() }
+    app.rebuild("")
+    .Refresh
+}
+
+fn App.close_log(mut app: App) {
+    let name: str = app.log.name.clone()
+    app.open_view(.Branches)
+    app.rebuild("b$name")
+    if app.selected_key() != "b$name" { app.rebuild("r$name") }
+}
+
+fn App.bring_commit(mut app: App, c: Commit) -> Act {
+    if app.commits.any({ own => own.hash == c.hash }) { return app.say("This commit is on your branch already") }
+    if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }
+    app.confirm(
+        "Bring \"${clean(c.subject)}\" to ${app.head.branch}? It becomes a new commit there.",
+        .Foreground { args: ["cherry-pick", c.hash.clone()] },
+    )
+}
+
+fn App.on_log_key(mut app: App, code: u32, c: Commit) -> Act {
+    match code {
+        'b' => app.bring_commit(c),
+        't' | 'r' | 'S' | 'i' | 'd' | '+' | '-' => app.say("This works on your own branch only. b brings this commit there"),
+        _ => .None,
+    }
+}

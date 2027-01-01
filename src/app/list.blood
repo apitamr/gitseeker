@@ -6,7 +6,10 @@ fn App.searchable_text(app: App, kind: Kind, i: u64) -> str {
     match kind {
         .File => "${app.files[i].path} ${app.files[i].orig}",
         .Stash => app.stashes[i].subject.clone(),
-        .Commit => "${app.commits[i].subject} ${app.commits[i].author} ${app.commits[i].hash}",
+        .Commit => {
+            let c: Commit = app.commit_at(i)
+            "${c.subject} ${c.author} ${c.hash}"
+        },
         .Branch => app.branches[i].name.clone(),
         .Remote => app.remotes[i].name.clone(),
         .Heading | .Folder => "",
@@ -19,7 +22,7 @@ pub fn App.selected_key(app: App) -> str {
     match app.rows[app.cursor].kind {
         .File => "f${app.files[i].path}",
         .Stash => "s${app.stashes[i].name}",
-        .Commit => "c${app.commits[i].hash}",
+        .Commit => "c${app.commit_at(i).hash}",
         .Branch => "b${app.branches[i].name}",
         .Remote => "r${app.remotes[i].name}",
         .Folder => "d${app.rows[app.cursor].path}",
@@ -54,9 +57,9 @@ pub fn App.rebuild(mut app: App, key: str) {
         },
         .History => {
             let group: str = ""
-            for i in 0..n {
+            for i in 0..app.commit_count() {
                 if !app.matches(.Commit, i) { continue }
-                let g: str = age_group(app.commits[i].age)
+                let g: str = age_group(app.commit_at(i).age)
                 if g != group {
                     app.rows.push(Row { kind: .Heading, label: g.clone() })
                     group = g
@@ -164,6 +167,7 @@ fn App.seek(mut app: App, text: str) {
 fn App.open_view(mut app: App, view: View) {
     app.view = view
     app.commit_limit = COMMIT_LIMIT
+    app.log = Log {}
     app.in_diff = false
     app.filter = ""
     app.cursor = 0
@@ -171,5 +175,5 @@ fn App.open_view(mut app: App, view: View) {
 }
 
 pub fn App.wants_older(app: App) -> bool {
-    app.view == .History && app.commits.len() >= app.commit_limit && app.cursor + app.page >= app.rows.len()
+    app.view == .History && app.commit_count() >= app.commit_limit && app.cursor + app.page >= app.rows.len()
 }
