@@ -29,6 +29,8 @@ pub struct Commit {
     pushed: bool = false,
     paths: Vec<str> = [],
     parents: str = "",
+    /// The branches and tags on it, as git lists them: `HEAD -> main, tag: v1, origin/main`.
+    refs: str = "",
     /// From `history_lanes`.
     lanes: str = "",
 }
@@ -130,16 +132,17 @@ pub fn parse_branches(out: str) -> Vec<Branch> {
     )
 }
 
-const COMMIT_FORMAT: str = "--format=%H%x00%h%x00%an%x00%ar%x00%s%x00%P"
+const COMMIT_FORMAT: str = "--format=%H%x00%h%x00%an%x00%ar%x00%s%x00%P%x00%D"
 
 pub fn parse_commits(out: str) -> Vec<Commit> {
-    records(out, 6).map({ f => Commit {
+    records(out, 7).map({ f => Commit {
         hash: f[0].clone(),
         short: f[1].clone(),
         author: f[2].clone(),
         age: f[3].clone(),
         subject: f[4].clone(),
         parents: f[5].clone(),
+        refs: f[6].clone(),
     } })
 }
 
@@ -193,6 +196,24 @@ fn stats_args() -> Vec<str> {
 }
 
 fn stash_args() -> Vec<str> { ["stash", "list", "--no-color", "--format=%gd%x00%gs"] }
+
+/// The names to show on a commit, and whether each is a tag. Tags come first, as there are fewer. A branch on a
+/// server is left out where the one of the same name here is too.
+pub fn Commit.labels(c: Commit) -> Vec<(bool, str)> {
+    let branches: Vec<(bool, str)> = []
+    let tags: Vec<(bool, str)> = []
+    if c.refs.is_empty() { return tags }
+    let all: Vec<str> = c.refs.replace("HEAD -> ", "").split(", ")
+    for r in all {
+        if r.starts_with("tag: ") {
+            tags.push((true, r[5..r.len()].clone()))
+        } else if r != "HEAD" && !r.ends_with("/HEAD") && !all.any({ o => r.ends_with("/$o") }) {
+            branches.push((false, r.clone()))
+        }
+    }
+    append(mut tags, branches)
+    tags
+}
 
 fn branch_args() -> Vec<str> {
     [

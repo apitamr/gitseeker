@@ -11,7 +11,7 @@ test "status: branch, spaces in names, renames, conflicts" {
 }
 
 test "commits: an empty subject stays, a broken line is dropped" {
-    let v: Vec<Commit> = parse_commits("H\u{0}h\u{0}Al\u{0}now\u{0}\u{0}\nbad\n")
+    let v: Vec<Commit> = parse_commits("H\u{0}h\u{0}Al\u{0}now\u{0}\u{0}\u{0}\nbad\n")
     assert v.len() == 1
     assert v[0].hash == "H" && v[0].subject == ""
 }
@@ -38,7 +38,7 @@ test "stats: plain, renamed and binary files" {
 }
 
 test "commits: those no server has come first" {
-    let log: str = "aa\u{0}a\u{0}t\u{0}now\u{0}merged\u{0}\nbb\u{0}b\u{0}t\u{0}now\u{0}mine\u{0}aa\n"
+    let log: str = "aa\u{0}a\u{0}t\u{0}now\u{0}merged\u{0}\u{0}\nbb\u{0}b\u{0}t\u{0}now\u{0}mine\u{0}aa\u{0}\n"
     let v: Vec<Commit> = commits_of(log, "bb\n")
     assert v[0].hash == "bb" && !v[0].pushed
     assert v[1].hash == "aa" && v[1].pushed
@@ -63,4 +63,13 @@ test "undo of staging: only after a change, and not in a conflict" {
     assert undo_staging("a", "a") is .None
     assert if undo_staging("a", "b") is .Some(u) { u.cmds[0][2] == "a" && u.checks[0].want == "b" } else { false }
     assert if undo_staging("", "b") is .Some(u) { u.cmds.is_empty() } else { false }
+}
+
+test "labels: tags first, and one on a server only without its twin here" {
+    let c: Commit = commit("a", "x", true)
+    assert c.labels().is_empty()
+    c.refs = "HEAD -> main, tag: v1, origin/main, origin/HEAD, origin/dev, fix/a"
+    assert c.labels() == [(true, "v1"), (false, "main"), (false, "origin/dev"), (false, "fix/a")]
+    c.refs = "HEAD"
+    assert c.labels().is_empty()
 }

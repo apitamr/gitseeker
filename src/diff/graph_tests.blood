@@ -66,11 +66,14 @@ test "history: no graph without a merge, and no line to a parent that came befor
 
 test "history: the lines go on past a heading, and titles are below each other" {
     let app: App = app_with([])
+    app.head.branch = "mine"
     let lanes: Vec<str> = history_lanes(nodes_of(["m b c", "b a", "c a", "a"]))
     for i in 0..4u64 {
         let c: Commit = commit("$i", "title$i", i > 0)
         c.lanes = lanes[i].clone()
         if i < 2 { c.age = "2 hours ago" }
+        if i == 0 { c.refs = "HEAD -> mine" }
+        if i == 2 { c.refs = "origin/dev, a/branch/with/a/very/long/name" }
         app.commits.push(c)
     }
     app.open_view(.History)
@@ -80,6 +83,9 @@ test "history: the lines go on past a heading, and titles are below each other" 
     assert text.contains("◆─╮ title0") && text.contains("◇ │ title1") && text.contains("│ ◇ title2")
     assert text.contains("◇─╯ title3")
     assert text.contains("│ │ 9 days ago")
+    // The header names your own branch. A name that does not fit with the title is cut.
+    assert text.contains("origin/dev Al") && !text.lines().any({ l => l.contains("title0") && l.contains("mine") })
+    assert text.contains("a/b") && text.contains("…") && !text.contains("very/long")
     let _ = press(mut app, ['/', 't'])
     app.paint(mut grid)
     assert !grid_text(grid).contains("─╮")

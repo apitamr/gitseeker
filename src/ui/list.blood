@@ -190,13 +190,15 @@ fn App.paint_commit(app: App, mut grid: terminal.Grid, c: Commit, y: u64, r: Rec
     let (mark, color) = if c.pushed { ("◇", app.theme.faint) } else { ("◆", app.theme.yellow) }
     let room: u64 = app.graph_room(r)
     let at: u64 = r.x + 2
+    let lane: u32 = app.theme.cyan
     if room > 0 {
         let parts: Vec<str> = c.lanes.split("\u{1f}")
         let row: GraphRow = unpacked(parts[0], parts[1])
         // One cell stays free before the title.
         row.cut(room - 1)
         let dot: u64 = row.cells.find_index({ s => s == "●" }) ?? 0
-        if c.pushed { color = app.lane_color(row.hues[dot]) }
+        lane = app.lane_color(row.hues[dot])
+        if c.pushed { color = lane }
         let _ = app.put_lanes(mut grid, at, y, end, row)
         at += dot
     }
@@ -207,13 +209,18 @@ fn App.paint_commit(app: App, mut grid: terminal.Grid, c: Commit, y: u64, r: Rec
         else {
             put_right(mut grid, end, y, short_age(c.age), fg(app.theme.faint))
         }
-    for t in app.tags {
-        if t.hash != c.hash { continue }
-        let name: str = clean(t.name)
-        stop = put_right(mut grid, stop - 1, y, name[0..name.floor_char_boundary(20)], fg(app.theme.accent))
-        break
+    let left: u64 = r.x + 2 + std.num.max<u64>(room, 2)
+    for l in c.labels() {
+        // The header has the branch that you are on, and next to the files there is no graph to explain.
+        if !l.0 && (app.view != .History || (!app.in_log() && l.1 == app.head.branch)) { continue }
+        let name: str = clean(l.1)
+        // Most of a short title has to stay.
+        let most: u64 = std.num.min<u64>(std.u64.saturating_sub(stop, left + 19), 20)
+        if most < 6 { break }
+        if std.text.str_width(name) > most { name = "${name[0..name.floor_char_boundary(most - 1)]}…" }
+        stop = put_right(mut grid, stop - 1, y, name, fg(if l.0 { app.theme.accent } else { lane }))
     }
-    app.put_title(mut grid, r.x + 2 + std.num.max<u64>(room, 2), y, stop - 1, c.subject, style)
+    app.put_title(mut grid, left, y, stop - 1, c.subject, style)
 }
 
 fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect) {

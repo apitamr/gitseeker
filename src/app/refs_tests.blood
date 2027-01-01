@@ -73,9 +73,10 @@ test "tags: T on a commit asks for the name, and a tag has the hash of its commi
     assert cmds == [["tag", "-m", "v1", "--", "v1", "h1"]]
     app.tags = parse_tags("v1\u{0}tagobject\u{0}h1\u{0}2 days ago\nlight\u{0}h2\u{0}\u{0}3 days ago\n")
     assert app.tags[0].hash == "h1" && app.tags[1].hash == "h2"
+    app.commits[0].refs = "tag: v1"
     let grid: terminal.Grid = terminal.new_grid(120, 14)
     app.paint(mut grid)
-    assert grid_text(grid).contains("v1") && !grid_text(grid).contains("light")
+    assert grid_text(grid).contains("v1")
     app.open_view(.Branches)
     let _ = app.on_event(key('u'))
     let .Remote { args } = app.on_event(key('y')) else {

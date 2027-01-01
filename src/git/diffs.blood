@@ -134,7 +134,10 @@ fn show_args() -> Vec<str> {
 
 /// Only `paths` of the commit, if there are any.
 fn commit_diff(root: str, c: Commit, look: Look, said: Said) -> Vec<DiffLine> needs { std.sys.Process } {
-    titled_diff(root, "", show_args(), with_paths([c.hash.clone()], c.paths), look, said)
+    let v: Vec<DiffLine> = titled_diff(root, "", show_args(), with_paths([c.hash.clone()], c.paths), look, said)
+    // Git would read every branch and tag again for these.
+    if !c.refs.is_empty() && v.len() > 1 && v[1].kind == .Text { v[1].text.push(" (${clean(c.refs)})") }
+    v
 }
 
 fn between(from: str, to: str) -> Vec<str> { ["$from...$to", "--"] }
