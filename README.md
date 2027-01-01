@@ -56,10 +56,10 @@ gitseeker PATH
 | Find in a diff | `/` in the diff, `n` `N` next and previous match, `esc` ends it |
 | In a conflict | `]` `[` next and previous, `o` ours, `t` theirs, `x` neither (press again to undo), `space` save and stage, `e` edit by hand |
 | Commit message | `tab` title or description, `enter` in the title or `ctrl-s` commits, `esc` keeps what you wrote for the next `c` |
-| Commits | `space` check out, `t` revert, `T` tag; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop |
+| Commits | `space` check out, `t` revert, `T` tag, `O` open in the browser; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop |
 | Shelved | `space` apply, `u` unshelve (apply and remove), `d` drop |
-| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `d` delete, `M` merge into current, `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way |
-| On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r` and `=` as above, `d` delete for everyone |
+| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `d` delete, `M` merge into current, `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way, `O` start a pull or merge request in the browser |
+| On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r`, `=` and `O` as above, `d` delete for everyone |
 | Tags | in `3` branches: `space` check out, `u` push, `d` delete here, `o` and `=` as above |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it |
 | Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
@@ -121,10 +121,11 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 
 - **Editing commits** works back to the last merge, and git hooks do not run on the commits it makes again. There is no rebase that can stop halfway: if an edit does not fit, gitseeker says why and nothing changes.
 - **After a rebase or an amend** of pushed commits, `P` offers to replace the branch on the server. It refuses if someone else has pushed.
-- **Undo** covers what you did since you opened gitseeker. It asks first, and does nothing if something else changed since. Discarded changes are gone once you quit, and what you discard during a conflict cannot be brought back. A push, a rebase and a settled conflict cannot be undone.
+- **Undo** covers what you did since you opened gitseeker. It asks first, and does nothing if something else changed since. Discarded changes are gone once you quit, and what you discard during a conflict cannot be brought back. A push, a settled conflict and a rebase that stopped halfway cannot be undone.
 - **The fetch by itself** runs when it opens and about a minute after the last one. It never deletes a remote branch here; `f` does, for those that are gone on the server.
 - **If a pull, push or fetch fails**, press its key again to run it in the terminal, where git can ask for a password.
 - **Your editor** is the one git uses: `$GIT_EDITOR`, then `core.editor`, `$VISUAL` and `$EDITOR`.
+- **The browser** opens the pages of GitHub, GitLab and Bitbucket, and other servers as if they were GitHub. Over SSH, `O` copies the address instead.
 - **Settings** are only the diff style and the kind of list, in `~/.local/state/gitseeker`.
 
 ## Contributing

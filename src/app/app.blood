@@ -14,6 +14,8 @@ pub enum Act {
     Foreground { args: Vec<str> },
     Edit { path: str },
     Copy { text: str },
+    /// Opens the page of a commit, or the one to start a pull request of a branch.
+    Browse { server: str, commit: str, branch: str },
     Keep,
     Settle { file: Settled },
 }

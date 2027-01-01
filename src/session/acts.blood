@@ -70,6 +70,7 @@ fn perform(
         .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
         .Edit { path } => return edit(mut app, std.path.join(app.root, path)),
         .Copy { text } => return copy(mut app, text),
+        .Browse { server, commit, branch } => return browse(mut app, server, commit, branch),
         .Refresh => (),
         .Undo => undo_last(mut app),
         .Rewrite { how } => rewrite_commit(mut app, how),
@@ -164,4 +165,32 @@ fn copy(mut app: App, text: str) -> Next needs { std.sys.Process, std.sys.Env } 
         if shell(app.root, script, [text.clone()]) is .Ok(_) { return .Stay }
     }
     .Copy { text: text.clone() }
+}
+
+fn browse(
+    mut app: App,
+    server: str,
+    commit: str,
+    branch: str,
+) -> Next needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(home) = web_page(git_trimmed(app.root, ["remote", "get-url", server.clone()])) else {
+        app.message = "$server has no web page that gitseeker knows"
+        return .Stay
+    }
+    let site: Site = site_of(app.root, home)
+    let main: str = git_trimmed(app.root, ["symbolic-ref", "-q", "--short", "refs/remotes/$server/HEAD"])
+    let page: str = if !commit.is_empty() {
+        commit_page(home, site, commit)
+    } else if main == "$server/$branch" {
+        home
+    } else {
+        request_page(home, site, branch)
+    }
+    let script: str = "if [ \"$$(uname)\" = Darwin ]; then open \"$$1\"; elif [ -n \"$$DISPLAY$$WAYLAND_DISPLAY\" ] && command -v xdg-open >/dev/null; then xdg-open \"$$1\" >/dev/null 2>&1 & else exit 1; fi"
+    // Over SSH the browser is on another computer.
+    if std.sys.Env.var("SSH_CONNECTION") is .Some(_) || shell(app.root, script, [page.clone()]) is .Err(_) {
+        return copy(mut app, page)
+    }
+    app.message = "Opened $page"
+    .Stay
 }

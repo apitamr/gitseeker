@@ -1,0 +1,69 @@
+namespace gitseeker
+
+@derive(Copy, Eq)
+pub enum Site { Github, Gitlab, Bitbucket }
+
+/// Escapes all but the `/`.
+pub fn url_part(text: str) -> str {
+    let out: str = ""
+    std.url.encode_component(mut out, text)
+    out.replace("%2F", "/")
+}
+
+/// The page of a repository, from the address of its remote. The name and password in that are left out.
+/// shortcut: a host that only `~/.ssh/config` knows gives None; ask `ssh -G` for its real name if that is missed.
+pub fn web_page(remote: str) -> Option<str> {
+    let at: u64 = remote.find("://") ?? 0
+    let scheme: str = remote[0..at].clone()
+    let colon: u64 = remote.find(":") ?? 0
+    let rest: str = if at > 0 {
+        remote[at + 3..remote.len()].clone()
+    } else {
+        "${remote[0..colon]}/${remote[std.num.min<u64>(colon + 1, remote.len())..remote.len()]}"
+    }
+    let end: u64 = rest.find("/") ?? 0
+    let host: str = rest[0..end].clone()
+    let parts: Vec<str> = host.split("@")
+    host = parts[parts.len() - 1].clone()
+    let web: bool = scheme == "http" || scheme == "https"
+    if !web { host = host.split(":")[0].clone() }
+    // Where GitHub and GitLab take SSH on the port of https.
+    host = match host { "ssh.github.com" => "github.com", "altssh.gitlab.com" => "gitlab.com", _ => host }
+    let path: str = rest[std.num.min<u64>(end + 1, rest.len())..rest.len()].clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path.ends_with(".git") { path = path[0..path.len() - 4].clone() }
+    while path.starts_with("/") { path = path[1..path.len()].clone() }
+    let known: bool = web || scheme == "ssh" || scheme == "git" || (at == 0 && colon > 0)
+    if !known || !host.contains(".") || host.starts_with(".") || path.is_empty() ||
+        url_part(host.replace(":", "")) != host.replace(":", "") {
+        return .None
+    }
+    .Some("${if scheme == "http" { "http" } else { "https" }}://$host/${url_part(path)}")
+}
+
+pub fn commit_page(page: str, site: Site, hash: str) -> str {
+    match site {
+        .Github => "$page/commit/$hash",
+        .Gitlab => "$page/-/commit/$hash",
+        .Bitbucket => "$page/commits/$hash",
+    }
+}
+
+/// Where a pull request, or a merge request, of `branch` is started.
+pub fn request_page(page: str, site: Site, branch: str) -> str {
+    match site {
+        .Github => "$page/compare/${url_part(branch)}?expand=1",
+        .Gitlab => "$page/-/merge_requests/new?merge_request%5Bsource_branch%5D=${url_part(branch)}",
+        .Bitbucket => "$page/pull-requests/new?source=${url_part(branch)}",
+    }
+}
+
+fn site_of(root: str, page: str) -> Site needs { std.sys.Fs } {
+    if page.contains("://bitbucket.org/") { return .Bitbucket }
+    let has_ci: bool = try {
+        std.sys.Fs.exists(std.path.join(root, ".gitlab-ci.yml"))?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !page.contains("://github.com/") && (page.contains("gitlab") || has_ci) { .Gitlab } else { .Github }
+}

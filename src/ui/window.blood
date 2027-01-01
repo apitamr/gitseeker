@@ -144,6 +144,8 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("l", "read", 'l'),
             hint("t", "revert", 't'),
             hint("space", "check out", ' '),
+            hint("T", "tag", 'T'),
+            hint("O", "open in browser", 'O'),
         ],
         .Commit => [
             hint("l", "read", 'l'), hint("r", "message", 'r'), hint("S", "squash", 'S'), hint(
@@ -159,6 +161,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
+            hint("O", "pull request", 'O'),
             hint("d", "delete", 'd'),
             hint("n", "new", 'n'),
         ],
@@ -168,6 +171,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
+            hint("O", "pull request", 'O'),
             hint("d", "delete on the server", 'd'),
         ],
         .Tag => [

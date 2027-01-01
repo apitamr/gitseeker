@@ -16,6 +16,7 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
         ' ' => .Run { cmds: [["switch", name.clone()]] },
         'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
         'r' => app.rebase_onto(name),
+        'O' => app.open_request(name),
         '=' => app.next_comparison(),
         'o' => app.open_log(Log { rev: "refs/heads/$name", name: name.clone() }),
         'M' => app.confirm(
@@ -37,6 +38,7 @@ fn App.on_remote_key(mut app: App, code: u32, r: Remote) -> Act {
     match code {
         ' ' => .Run { cmds: [["switch", "-c", r.branch.clone(), "--track", r.name.clone()]] },
         'd' => app.delete_on_server(r),
+        'O' => .Browse { server: r.server(), commit: "", branch: r.branch.clone() },
         'o' => app.open_log(Log { rev: "refs/remotes/${r.name}", name: r.name.clone() }),
         'M' | 'r' | '=' => app.on_branch_key(code, r.name),
         _ => .None,
@@ -117,4 +119,14 @@ fn App.on_tag_key(mut app: App, code: u32, name: str) -> Act {
         '=' => app.next_comparison(),
         _ => .None,
     }
+}
+
+fn App.open_request(mut app: App, name: str) -> Act {
+    let .Some(i) = app.branches.find_index({ b => b.name == name }) else { return .None }
+    let there: str = app.branches[i].upstream.clone()
+    let end: u64 = there.find("/") ?? 0
+    if end == 0 || app.branches[i].track == "gone" {
+        return app.say("$name is only here. Check it out and press P to publish it first")
+    }
+    .Browse { server: there[0..end].clone(), commit: "", branch: there[end + 1..there.len()].clone() }
 }

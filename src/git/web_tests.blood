@@ -1,0 +1,35 @@
+namespace gitseeker
+
+test "web: the page of a repository, never with a name or password in it" {
+    for (remote, want) in [
+        ("git@github.com:me/x.git", "https://github.com/me/x"),
+        ("https://github.com/me/x.git/", "https://github.com/me/x"),
+        ("https://me:secret@gitlab.com/a/b/c.git", "https://gitlab.com/a/b/c"),
+        ("https://token@git.example.com:8443/a/b", "https://git.example.com:8443/a/b"),
+        ("ssh://git@git.example.com:2222/a/b.git", "https://git.example.com/a/b"),
+        ("ssh://git@ssh.github.com:443/me/x.git", "https://github.com/me/x"),
+        ("http://git.example.com/a b/c", "http://git.example.com/a%20b/c"),
+        ("git.example.com:a/b", "https://git.example.com/a/b"),
+    ] {
+        assert (web_page(remote) ?? "") == want
+    }
+    for remote in [
+        "",
+        "/srv/git/x.git",
+        "../x.git",
+        "./a:b/c",
+        "file:///srv/x.git",
+        "work:me/x.git",
+        "https://github.com",
+        "git@-o.x y:z/a",
+    ] {
+        assert web_page(remote) is .None
+    }
+}
+
+test "web: pages of commits and requests on each site" {
+    let page: str = "https://h.io/a/b"
+    assert commit_page(page, .Gitlab, "abc") == "https://h.io/a/b/-/commit/abc"
+    assert request_page(page, .Github, "feat/é #1&x") == "https://h.io/a/b/compare/feat/%C3%A9%20%231%26x?expand=1"
+    assert request_page(page, .Bitbucket, "x") == "https://h.io/a/b/pull-requests/new?source=x"
+}

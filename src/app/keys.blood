@@ -496,10 +496,12 @@ fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
 }
 
 fn App.on_commit_key(mut app: App, code: u32, c: Commit) -> Act {
-    if app.in_foreign_log() && code != ' ' && code != 'T' { return app.on_log_key(code, c) }
+    if app.in_foreign_log() && code != ' ' && code != 'T' && code != 'O' { return app.on_log_key(code, c) }
     match code {
         'b' => app.bring_commit(c),
         'T' => app.ask_for_tag(c),
+        'O' if !c.pushed => app.say("This commit is only here. Push it first"),
+        'O' => .Browse { server: app.server(), commit: c.hash.clone(), branch: "" },
         ' ' => app.confirm(
             "Check out ${c.short}? You will not be on a branch.",
             .Run { cmds: [["switch", "--detach", c.hash.clone()]] },
