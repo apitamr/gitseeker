@@ -228,6 +228,30 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 - **Neovim:** `:GitSeeker` opens a floating window. `e` closes it and opens the file in the window you came from. The curves need Neovim 0.12. Without the plugin, in a plain `:terminal`, `e` opens the file in a new tab.
 - **Vim:** `:GitSeeker` runs full screen in the terminal, and `e` starts your editor inside it.
 
+## Benchmark
+
+gitseeker next to [lazygit](https://github.com/jesseduffield/lazygit) and [gitui](https://github.com/gitui-org/gitui), the newest version of each. Every release measures them again on GitHub's machines.
+
+<!-- bench -->
+| | gitseeker 0.3.0 | lazygit 0.69.0 | gitui 0.28.1 |
+|---|--:|--:|--:|
+| Start, until the first diff | **55 ms** | 102 ms | 73 ms |
+| Next file, until its diff | **4 ms** | 20 ms | 18 ms |
+| Stage a file, until git has it | 23 ms | **17 ms** | 18 ms |
+| Next commit, until its diff | **4 ms** | 45 ms | – |
+| Processor time of a whole round | **312 ms** | 2368 ms | 1372 ms |
+| Memory of the program | **3 MB** | 78 MB | 26 MB |
+
+Less is better. Medians of 6 rounds on 2027-01-01, in git's own repository at v2.50.0: aarch64 with 2 cores, Debian GNU/Linux 13 (trixie), git 2.47.3. The start includes 46 ms of measuring. The memory leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits.
+<!-- /bench -->
+
+[hyperfine](https://github.com/sharkdp/hyperfine) measures the start, and [scripts/bench.py](scripts/bench.py) the keys: from the press until the right thing is on the screen. Between two keys is a pause of 0.15 seconds, in which gitseeker already gets the next diff. To measure on your own computer:
+
+```sh
+python3 -m venv /tmp/bench && /tmp/bench/bin/pip install pyte==0.8.2
+/tmp/bench/bin/python scripts/bench.py
+```
+
 ## Good to know
 
 - **Editing commits** works back to the last merge, and git hooks do not run on the commits it makes again. If an edit does not fit, gitseeker says why and nothing changes. Only `e`, `M` and a rebase run git's own rebase, which can stop at a conflict; `e` also works across merges.
