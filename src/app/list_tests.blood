@@ -138,3 +138,14 @@ test "history: asks for older commits near the end, and only while there can be 
     app.open_view(.Work)
     assert !app.wants_older() && app.commit_limit == COMMIT_LIMIT
 }
+
+test "copy: the whole path, hash or name of the row" {
+    let app: App = app_with([file(' ', 'M', "src/a b.rs")])
+    assert app.on_event(key('y')) is .Copy { text: "src/a b.rs" }
+    app.commits = [commit("h123", "work", true)]
+    app.open_view(.History)
+    assert app.on_event(key('y')) is .Copy { text: "h123" }
+    app.branches = [Branch { current: true, name: "feat/x", track: "" }]
+    app.open_view(.Branches)
+    assert app.on_event(key('y')) is .Copy { text: "feat/x" }
+}

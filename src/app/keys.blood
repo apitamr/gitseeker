@@ -425,6 +425,7 @@ fn App.on_key(mut app: App, typed: u32, ctrl: bool) -> Act {
     if app.on_view_key(code) is .Some(act) { return act }
     if app.on_repo_key(code) is .Some(act) { return act }
     if app.cursor >= app.rows.len() { return .None }
+    if code == 'y' { return app.copy_row() }
     if app.in_diff { app.on_diff_key(code) } else { app.on_item_key(code) }
 }
 

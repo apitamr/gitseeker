@@ -61,7 +61,7 @@ gitseeker PATH
 | Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `d` delete, `M` merge into current, `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way |
 | On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r` and `=` as above, `d` delete for everyone |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it |
-| Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
+| Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 
 The mouse works too: click rows, tabs, buttons, keys and circles, and scroll either side. To select text, hold `shift` (`option` in some macOS terminals).
 

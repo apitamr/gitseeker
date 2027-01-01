@@ -4,6 +4,7 @@ enum Next {
     Stay,
     Reload,
     Quit,
+    Copy { text: str },
     Terminal { argv: Vec<str>, args: Vec<str>, was: Snapshot },
 }
 
@@ -68,6 +69,7 @@ fn perform(
         },
         .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
         .Edit { path } => return edit(mut app, std.path.join(app.root, path)),
+        .Copy { text } => return copy(mut app, text),
         .Refresh => (),
         .Undo => undo_last(mut app),
         .Rewrite { how } => rewrite_commit(mut app, how),
@@ -152,4 +154,14 @@ fn undo_last(mut app: App) needs { std.sys.Process } {
         return
     }
     app.message = match run_undo(app.root, u) { .Ok(_) => "Undone", .Err(e) => e }
+}
+
+/// Over SSH the clipboard of this computer is the wrong one, so the terminal is asked to copy.
+fn copy(mut app: App, text: str) -> Next needs { std.sys.Process, std.sys.Env } {
+    let script: str = "{ if command -v pbcopy; then set -- \"$$1\" pbcopy; elif [ -n \"$$WAYLAND_DISPLAY\" ] && command -v wl-copy; then set -- \"$$1\" wl-copy; elif [ -n \"$$DISPLAY\" ] && command -v xclip; then set -- \"$$1\" xclip -selection clipboard; else exit 1; fi; text=$$1; shift; printf %s \"$$text\" | \"$$@\"; } >/dev/null 2>&1"
+    app.message = "Copied ${clean(text)}"
+    if std.sys.Env.var("SSH_CONNECTION") is .None {
+        if shell(app.root, script, [text.clone()]) is .Ok(_) { return .Stay }
+    }
+    .Copy { text: text.clone() }
 }

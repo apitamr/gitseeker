@@ -13,6 +13,7 @@ pub enum Act {
     Stage { pick: Pick },
     Foreground { args: Vec<str> },
     Edit { path: str },
+    Copy { text: str },
     Keep,
     Settle { file: Settled },
 }

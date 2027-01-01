@@ -178,3 +178,17 @@ fn App.open_view(mut app: App, view: View) {
 pub fn App.wants_older(app: App) -> bool {
     app.view == .History && app.commit_count() >= app.commit_limit && app.cursor + app.page >= app.rows.len()
 }
+
+fn App.copy_row(mut app: App) -> Act {
+    let i: u64 = app.rows[app.cursor].i
+    let text: str = match app.rows[app.cursor].kind {
+        .File => app.files[i].path.clone(),
+        .Folder => app.rows[app.cursor].path.clone(),
+        .Stash => app.stashes[i].name.clone(),
+        .Commit => app.commit_at(i).hash,
+        .Branch => app.branches[i].name.clone(),
+        .Remote => app.remotes[i].name.clone(),
+        .Heading => "",
+    }
+    if text.is_empty() { .None } else { .Copy { text } }
+}

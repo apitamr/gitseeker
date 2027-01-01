@@ -137,6 +137,10 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
             match perform(mut app, mut work, move act, host.now()) {
                 .Stay => (),
                 .Quit => { quit = true },
+                .Copy { text } => {
+                    let data: str = std.enc.base64_str(std.bytes.of_str(text).view_of(), std.enc.Base64.Standard)
+                    let _ = host.write(std.bytes.of_str("$ESC]52;c;$data\u{7}").view_of())
+                },
                 .Reload => {
                     watch.stale = true
                     reload(mut app)
