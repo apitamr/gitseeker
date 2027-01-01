@@ -74,24 +74,21 @@ test "diff: real line numbers, no noise, and a removed line that looks like a he
     assert v[7].kind == .Add && v[7].no == 1 && v[7].text == "é"
 }
 
-test "one list: the cursor skips headings and tab goes to the next group" {
+test "the wheel goes through all groups and skips their headings" {
     let a: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b")])
     a.commits = [commit("1", "new", false), commit("2", "old", true)]
     a.rebuild("")
+    a.move_by(-1)
     assert a.key() == "fa"
-    let _ = a.on_event(key('k'))
-    assert a.key() == "fa"
-    let _ = a.on_event(key('j'))
-    let _ = a.on_event(key('j'))
+    a.move_by(1)
+    a.move_by(1)
     assert a.key() == "c1"
-    let _ = a.on_event(key(terminal.KEY_TAB))
+    a.move_by(1)
+    a.move_by(1)
     assert a.key() == "c2"
-    let _ = a.on_event(key('G'))
-    assert a.key() == "c2"
-    let _ = a.on_event(key('k'))
-    assert a.key() == "c1"
-    let _ = a.on_event(key('g'))
-    assert a.key() == "fa"
+    a.move_by(-1)
+    a.move_by(-1)
+    assert a.key() == "fb"
 }
 
 test "seek narrows every group, keeps the selection, and esc clears it" {
@@ -555,7 +552,10 @@ test "no split moves with the code: a short diff and a long one have the same co
                 // In cells: what was cut before it is one cell, but three bytes.
                 seen.push("${std.text.str_width(text[0..text.find("ox") ?? 0])} ${std.text.str_width(text[0..text.find("nx") ?? 0])}")
                 // The old code has the whole margin, however short it is.
-                if style == .Margin { assert bg_at(g, cols - 3, row) == terminal.hex_color(a.theme.del) }
+                if style == .Margin {
+                    let red = terminal.hex_color(a.theme.del)
+                    assert bg_at(g, cols - 3, row) == red && bg_at(g, cols / 2 + 1, row) == red && bg_at(g, cols / 2 - 1, row) != red
+                }
             }
             assert seen[0] == seen[1]
         }
@@ -1113,6 +1113,191 @@ test "side by side: no side is empty at the top, wherever one scrolls" {
             // Nor does it leap.
             assert come + from <= before[side] + 2
             before[side] = come + from
+        }
+    }
+}
+
+test "a new title keeps the rest of the message" {
+    assert retitled("old\n\nbody\n\nmore\n", "new") == "new\n\nbody\n\nmore\n"
+    // A title on two lines is one title.
+    assert retitled("old\ntitle\n\nbody\n", "new") == "new\n\nbody\n"
+    assert retitled("old\n", "new") == "new"
+    assert retitled("", "new") == "new"
+}
+
+test "a pushed commit is not edited, a local one is, after a question" {
+    let keys: Vec<u32> = ['r', 'S', 'd']
+    for pushed in [false, true] {
+        for k in keys {
+            let a: App = app_with([])
+            a.commits = [Commit { hash: "abc", short: "a", author: "t", age: "1 day ago", subject: "one", pushed }]
+            a.view = .History
+            a.rebuild("")
+            assert a.on_event(key(k)) is .None
+            assert (a.modal is .None) == pushed && a.message.contains("already pushed") == pushed
+        }
+    }
+}
+
+test "no two commands that work on the same item share a key" {
+    let all: Vec<Command> = commands()
+    for i in 0..all.len() { for j in i + 1..all.len() {
+        let apart: bool = all[i].on is .Some(_) && all[j].on is .Some(_) && all[i].on != all[j].on
+        assert apart || all[i].code != all[j].code
+    } }
+}
+
+fn ran(act: Act) -> str {
+    let out: Vec<str> = []
+    if act is .Run { cmds } { for c in cmds { out.push(std.text.join(c, " ")) } }
+    std.text.join(out, "; ")
+}
+
+fn tree_of(a: App) -> str {
+    let v: Vec<str> = []
+    for r in a.rows { if r.kind == .Folder || r.kind == .File { v.push("${r.depth}${r.label}${if r.kind == .Folder { ":${r.i}" } else { "" }}") } }
+    std.text.join(v, " ")
+}
+
+fn in_folders() -> App {
+    let a: App = app_with([file(' ', 'M', "a/b/c/one"), file('M', ' ', "a/b/c/two"), file(' ', 'M', "a/b/d.ts"), file('?', '?', "lib-x/new"), file('?', '?', "lib/repo/"), file(' ', 'M', "top")])
+    let _ = a.on_event(key('`'))
+    a
+}
+
+test "folders: a tree, where folders with only one folder in them are one row" {
+    let a: App = in_folders()
+    assert tree_of(a) == "0/:6 1a/b:3 2c:2 3one 3two 2d.ts 1lib-x:1 2new 1lib:1 2repo/ 1top"
+    // Every file is there once.
+    for i in 0..a.files.len() { assert a.rows.find_index({ r => r.kind == .File && r.i == i }) is .Some(_) }
+    let _ = a.on_event(key('`'))
+    assert tree_of(a) == "0 0 0 0 0 0"
+}
+
+test "folders: space stages all that is in one, and takes it out when all of it is staged" {
+    let a: App = in_folders()
+    a.at = 2
+    assert ran(a.on_event(key(' '))) == "add -- a/b/c/one a/b/d.ts"
+    a.at += 1
+    assert ran(a.on_event(key(' '))) == "add -- a/b/c/one"
+    for w in a.rows { if w.path == "a/b/c/" { assert w.i == 2 } }
+    // Seeking leaves files out, and those are not staged.
+    a.filter = "top"
+    a.rebuild("")
+    a.at = 1
+    assert ran(a.on_event(key(' '))) == "add -- top"
+    let b: App = app_with([file('R', ' ', "x/new"), file('M', ' ', "x/y")])
+    b.files[0].orig = "old"
+    let _ = b.on_event(key('`'))
+    b.at = 1
+    assert ran(b.on_event(key(' '))) == "reset -q -- x/new old x/y"
+    // Conflicts are not marked as resolved without a question.
+    let c: App = app_with([file('U', 'U', "x/a"), file(' ', 'M', "x/b")])
+    let _ = c.on_event(key('`'))
+    c.at = 1
+    assert c.on_event(key(' ')) is .None && c.modal is .Confirm { .. }
+}
+
+test "folders: enter folds one and the cursor stays; seeking finds what is folded" {
+    let a: App = in_folders()
+    a.at = 3
+    let _ = a.on_event(key(terminal.KEY_ENTER))
+    assert tree_of(a) == "0/:6 1a/b:3 2c:2 2d.ts 1lib-x:1 2new 1lib:1 2repo/ 1top" && a.key() == "da/b/c/"
+    assert a.on_event(key(' ')) is .Run { .. }
+    a.seek("one")
+    assert tree_of(a) == "0/:1 1a/b/c:1 2one"
+    a.seek("")
+    a.at = 3
+    let _ = a.on_event(key(terminal.KEY_ENTER))
+    assert tree_of(a).contains("3one")
+    // From change to change goes past the folders.
+    a.at = 6
+    a.in_main = true
+    let _ = a.on_event(key(']'))
+    assert a.key() == "flib-x/new"
+}
+
+test "groups: j and k stay in one, tab goes on and comes back to the same item" {
+    let keys: Vec<u32> = ['j', 'j', 'k', 'k']
+    let a: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b"), file(' ', 'M', "c")])
+    a.commits = [commit("h1", "one", false), commit("h2", "two", true)]
+    a.rebuild("")
+    for _ in 0..9u64 { let _ = a.on_event(key('j')) }
+    assert a.key() == "fc"
+    let _ = a.on_event(key('k'))
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    assert a.key() == "ch1"
+    for k in keys { let _ = a.on_event(key(k)); assert a.key() == "ch1" }
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    assert a.key() == "ch2"
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    assert a.key() == "fb"
+    // A jump goes through the whole list.
+    let _ = a.on_event(key('G'))
+    assert a.key() == "ch2"
+    let _ = a.on_event(key('g'))
+    assert a.key() == "fa"
+    // An item that is gone leaves the top of its group.
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    a.files = [file(' ', 'M', "a")]
+    a.rebuild(a.key())
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    assert a.key() == "fa"
+    // What is found is one list, and so is History.
+    a.seek("o")
+    let _ = a.on_event(key('j'))
+    assert a.key() == "ch2"
+    a.show(.History)
+    let _ = a.on_event(key('G'))
+    assert a.key() == "ch2"
+    let b: App = app_with([])
+    for k in keys { let _ = b.on_event(key(k)) }
+    let _ = b.on_event(key(terminal.KEY_TAB))
+    assert b.at == 0
+}
+
+test "groups: the heading of the one with the cursor is lit, and the next one shows its key" {
+    let a: App = app_with([file(' ', 'M', "a")])
+    a.commits = [commit("h1", "one", false), commit("h2", "two", true)]
+    a.rebuild("")
+    let g: terminal.Grid = terminal.new_grid(160, 24)
+    for _ in 0..3u64 {
+        a.paint(mut g)
+        let shown: str = grid_text(g)
+        assert shown.split(" tab ").len() == 2
+        let label: str = a.rows[a.next_heading()].label.clone()
+        let y: u64 = 0
+        while !grid_row(g, y).contains(label) { y += 1 }
+        assert grid_row(g, y).contains(" tab ")
+        let _ = a.on_event(key(terminal.KEY_TAB))
+    }
+}
+
+test "the footer starts with the next step, wherever the cursor is" {
+    for cols in [72u64, 200] {
+        for inside in [false, true] {
+            let a: App = app_with([file('M', ' ', "x/a"), file(' ', 'M', "x/b")])
+            a.commits = [commit("h1", "one", false), commit("h2", "two", true)]
+            a.tree = true
+            a.rebuild("")
+            a.in_main = inside
+            let g: terminal.Grid = terminal.new_grid(cols, 20)
+            for at in [1u64, 3, 6, 8] {
+                a.at = at
+                a.paint(mut g)
+                assert grid_row(g, 19).trim().starts_with("c  commit")
+                let _ = a.on_event(key('?'))
+                a.modal = .None
+            }
+            a.files = [file(' ', 'M', "x/b")]
+            a.rebuild("")
+            a.paint(mut g)
+            assert grid_row(g, 19).trim().starts_with("a  stage all")
+            a.files = []
+            a.rebuild("")
+            a.paint(mut g)
+            assert grid_row(g, 19).trim().starts_with("P  p")
         }
     }
 }

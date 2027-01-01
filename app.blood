@@ -9,6 +9,8 @@ pub enum Act {
     Online { args: Vec<str> },
     /// Take the last step back.
     Undo,
+    /// Change a commit that is not pushed.
+    Rewrite { how: Rewrite },
     /// Quick commands run in the background, in order, up to the first failure.
     Run { cmds: Vec<Vec<str>> },
     /// Stage or unstage one change of a file.
@@ -23,7 +25,7 @@ pub enum Act {
 }
 
 @derive(Copy, Eq)
-pub enum Ask { Commit, Branch, Stash, Seek }
+pub enum Ask { Commit, Branch, Stash, Seek, Reword }
 
 pub enum Modal {
     None,
@@ -65,16 +67,16 @@ pub enum View { Work, History, Branches }
 const LATEST: u64 = 5
 
 @derive(Copy, Eq)
-pub enum Kind { Heading, File, Stash, Commit, Branch }
+pub enum Kind { Heading, Folder, File, Stash, Commit, Branch }
 
 /// A line of the list: a heading with its `label` and `i` items (0 when that says nothing), or item
-/// `i` of its kind.
-pub struct Row { kind: Kind, i: u64 = 0, label: str = "" }
+/// `i` of its kind. In the tree of folders, files have a `label` too, and a folder is `path` with `i` files.
+pub struct Row { kind: Kind, i: u64 = 0, label: str = "", path: str = "", depth: u64 = 0 }
 
-/// What a click does: press a key, select a row, select it and press space, stage a change, or
+/// What a click does: press a key, select a row, select it and press space, fold a folder, stage a change, or
 /// take a side of a conflict.
 @derive(Copy)
-pub enum Click { Key { code: u32 }, Row { i: u64 }, Toggle { i: u64 }, Change { i: u64 }, Pick { i: u64, ours: bool } }
+pub enum Click { Key { code: u32 }, Row { i: u64 }, Toggle { i: u64 }, Fold { i: u64 }, Change { i: u64 }, Pick { i: u64, ours: bool } }
 
 /// Screen cells `x0..x1` of line `y` that can be clicked.
 @derive(Copy)
@@ -90,6 +92,11 @@ pub struct App {
     branches: Vec<Branch> = [],
     view: View = View.Work,
     rows: Vec<Row> = [],
+    /// The files are shown in their folders, except in those that are `folded`.
+    tree: bool = false,
+    /// The label of each group that tab left, and the key of the item that was selected there.
+    places: Vec<(str, str)> = [],
+    folded: Vec<str> = [],
     at: u64 = 0,
     filter: str = "",
     /// The diff has the focus instead of the list.
@@ -140,6 +147,8 @@ pub struct App {
     message: str = "",
     /// The steps that can be undone, the last one at the end.
     undos: Vec<Undo> = [],
+    /// The commit whose title is being typed.
+    editing: Commit = Commit { hash: "", short: "", author: "", age: "", subject: "" },
     /// The directory of git itself, which shows an unfinished merge.
     git_dir: str = "",
     /// What runs in the background, such as "Fetching", and the step of its spinner. If nobody asked for a fetch, it ends
@@ -158,7 +167,7 @@ fn App.text_of(a: App, kind: Kind, i: u64) -> str {
         .Stash => a.stashes[i].subject.clone(),
         .Commit => "${a.commits[i].subject} ${a.commits[i].author} ${a.commits[i].hash}",
         .Branch => a.branches[i].name.clone(),
-        .Heading => "",
+        .Heading | .Folder => "",
     }
 }
 
@@ -173,6 +182,7 @@ pub fn App.key(a: App) -> str {
         .Stash => "s${a.stashes[i].name}",
         .Commit => "c${a.commits[i].hash}",
         .Branch => "b${a.branches[i].name}",
+        .Folder => "d${a.rows[a.at].path}",
         .Heading => "",
     }
 }
@@ -186,6 +196,12 @@ fn App.section(mut a: App, kind: Kind, label: str, from: u64, to: u64) {
     for i in from..to { if a.matches(kind, i) { hits.push(Row { kind, i }) } }
     if hits.is_empty() { return }
     a.rows.push(Row { kind: .Heading, i: if label == "Latest" { 0 } else { hits.len() }, label: label.clone() })
+    if kind == .File && a.tree {
+        let files: Vec<u64> = []
+        for h in hits { files.push(h.i) }
+        a.add_folder("", "/", files, 0)
+        return
+    }
     for h in move hits { a.rows.push(h) }
 }
 
@@ -231,6 +247,31 @@ pub fn App.unpushed(a: App) -> u64 {
 fn step(at: u64, by: i64, count: u64) -> u64 {
     let to: u64 = if by < 0 { std.u64.saturating_sub(at, (-by).to_u64()) } else { at + by.to_u64() }
     std.num.min<u64>(to, std.u64.saturating_sub(count, 1))
+}
+
+/// Whether the cursor stays in its group: in Work the same key does other things in the next one.
+pub fn App.in_groups(a: App) -> bool { a.view == .Work && a.filter.is_empty() }
+
+/// The heading of the group that row `i` is in.
+pub fn App.heading_of(a: App, i: u64) -> u64 {
+    let n: u64 = i
+    while n > 0 && a.rows[n].kind != .Heading { n -= 1 }
+    n
+}
+
+/// The heading that tab goes to, which is the first one after the last group.
+pub fn App.next_heading(a: App) -> u64 {
+    for i in a.at + 1..a.rows.len() { if a.rows[i].kind == .Heading { return i } }
+    0
+}
+
+/// Moves the list cursor up to the end of its group.
+fn App.move_in_group(mut a: App, by: i64) {
+    if a.rows.is_empty() || !a.in_groups() { a.move_by(by); return }
+    let first: u64 = a.heading_of(a.at) + 1
+    let next: u64 = a.next_heading()
+    let last: u64 = (if next > a.at { next } else { a.rows.len() }) - 1
+    a.at = std.num.clamp<u64>(step(a.at, by, a.rows.len()), first, last)
 }
 
 /// Moves the list cursor, stepping over headings. Every heading has an item after it.
@@ -327,6 +368,7 @@ fn App.go_to_change(mut a: App, forward: bool) -> Act {
     if forward && a.cur + 1 < a.own_changes() { a.cur += 1; return .None }
     if !forward && a.cur > 0 { a.cur -= 1; return .None }
     let to: u64 = if forward { a.at + 1 } else { std.u64.saturating_sub(a.at, 1) }
+    while to > 0 && to < a.rows.len() && a.rows[to].kind == .Folder { to = if forward { to + 1 } else { to - 1 } }
     if to >= a.rows.len() || a.rows[to].kind != .File || a.rows[a.at].kind != .File { return a.say(if forward { "That was the last change" } else { "This is the first change" }) }
     a.at = to
     a.cur = 0
@@ -378,20 +420,23 @@ fn App.toggle_change(mut a: App, n: u64) -> Act {
     .Stage { pick: pick_of(a.main, c, a.files[i]) }
 }
 
-fn App.stage_file(a: App, i: u64, on: bool) -> Act {
-    let path: str = a.files[i].path.clone()
-    if on { return .Run { cmds: [["add", "--", path]] } }
-    let cmd: Vec<str> = ["reset", "-q", "--", path]
-    if !a.files[i].orig.is_empty() { cmd.push(a.files[i].orig.clone()) }
-    .Run { cmds: [cmd] }
-}
+fn App.stage_file(a: App, i: u64, on: bool) -> Act { a.stage_files([i], on) }
 
 fn App.next_section(mut a: App) {
-    for i in a.at + 1..a.rows.len() {
-        if a.rows[i].kind == .Heading { a.at = i + 1; return }
-    }
-    a.at = 0
-    a.move_by(0)
+    if a.rows.is_empty() { return }
+    let to: u64 = a.next_heading()
+    let from: str = a.rows[a.heading_of(a.at)].label.clone()
+    let label: str = a.rows[to].label.clone()
+    let was: str = a.key()
+    a.places.retain({ p => p.0 != from })
+    a.places.push((from, was))
+    a.at = to + 1
+    if !a.in_groups() { return }
+    // Back to where it was in that group.
+    let .Some(n) = a.places.find_index({ p => p.0 == label }) else { return }
+    let key: str = a.places[n].1.clone()
+    while a.at < a.rows.len() && a.rows[a.at].kind != .Heading { if a.key() == key { return }; a.at += 1 }
+    a.at = to + 1
 }
 
 /// The one thing most worth doing now, as a key and what it does. The key works wherever the cursor
@@ -451,6 +496,8 @@ pub struct Command { code: u32, key: str, label: str, on: Option<Kind> = Option<
 fn commands() -> Vec<Command> {
     [
         Command { code: ' ', key: "space", label: "Stage or unstage this file", on: .Some(.File) },
+        Command { code: ' ', key: "space", label: "Stage or unstage this folder", on: .Some(.Folder) },
+        Command { code: terminal.KEY_ENTER, key: "enter", label: "Fold or unfold this folder", on: .Some(.Folder) },
         Command { code: 'e', key: "e", label: "Edit this file", on: .Some(.File) },
         Command { code: 'd', key: "d", label: "Discard this file's changes", on: .Some(.File) },
         Command { code: 'u', key: "u", label: "Unshelve: apply and remove", on: .Some(.Stash) },
@@ -458,6 +505,10 @@ fn commands() -> Vec<Command> {
         Command { code: 'd', key: "d", label: "Drop this shelf", on: .Some(.Stash) },
         Command { code: ' ', key: "space", label: "Check out this commit", on: .Some(.Commit) },
         Command { code: 't', key: "t", label: "Revert this commit", on: .Some(.Commit) },
+        Command { code: 'r', key: "r", label: "Change the title of this commit", on: .Some(.Commit) },
+        Command { code: 'i', key: "i", label: "Insert what is staged into this commit", on: .Some(.Commit) },
+        Command { code: 'S', key: "S", label: "Squash this commit into the one below", on: .Some(.Commit) },
+        Command { code: 'd', key: "d", label: "Drop this commit", on: .Some(.Commit) },
         Command { code: ' ', key: "space", label: "Check out this branch", on: .Some(.Branch) },
         Command { code: 'M', key: "M", label: "Merge this branch into the current one", on: .Some(.Branch) },
         Command { code: 'd', key: "d", label: "Delete this branch", on: .Some(.Branch) },
@@ -481,6 +532,7 @@ fn commands() -> Vec<Command> {
         Command { code: ']', key: "]", label: "Next change" },
         Command { code: '[', key: "[", label: "Previous change" },
         Command { code: 'v', key: "v", label: "Choose the style of diffs" },
+        Command { code: '`', key: "`", label: "Show changes in folders, or as one list" },
         Command { code: '1', key: "1", label: "Go to Work" },
         Command { code: '2', key: "2", label: "Go to History" },
         Command { code: '3', key: "3", label: "Go to Branches" },
@@ -579,6 +631,7 @@ fn App.on_mouse(mut a: App, kind: u8, x: u64, y: u64) -> Act {
             a.toggle_change(i)
         },
         .Pick { i, ours } => { a.cur = i; a.pick(i, if ours { "o" } else { "t" }) },
+        .Fold { i } => { a.in_main = false; a.fold(i); .None },
         .Toggle { i } => { a.at = i; a.in_main = false; a.on_event(press(' ')) },
     }
 }
@@ -586,8 +639,8 @@ fn App.on_mouse(mut a: App, kind: u8, x: u64, y: u64) -> Act {
 /// Whether `act` has to wait for what runs in the background. A pull changes the files and the branch.
 fn App.waits(a: App, act: Act) -> bool {
     match a.online {
-        "Pulling" => act is .Run { .. } || act is .Stage { .. } || act is .Settle { .. } || act is .Foreground { .. } || act is .Online { .. } || act is .Undo,
-        "Pushing" => act is .Undo || act is .Online { .. },
+        "Pulling" => act is .Run { .. } || act is .Stage { .. } || act is .Settle { .. } || act is .Foreground { .. } || act is .Online { .. } || act is .Rewrite { .. } || act is .Undo,
+        "Pushing" => act is .Undo || act is .Rewrite { .. } || act is .Online { .. },
         _ => false,
     }
 }
@@ -654,6 +707,8 @@ fn App.on_input(mut a: App, ask: Ask, text: str, code: u32, ctrl: bool) -> Act {
             _ if said.is_empty() => a.say("Cancelled: nothing typed"),
             .Commit => .Foreground { args: ["commit", "-m", said] },
             .Branch => .Run { cmds: [["switch", "-c", said]] },
+            .Reword if said == a.editing.subject => a.say("The title is the same as before"),
+            .Reword => .Rewrite { how: Rewrite { edit: .Reword, hash: a.editing.hash.clone(), text: said } },
         }
     }
     if ask == .Seek && (code == terminal.KEY_DOWN || code == terminal.KEY_UP) {
@@ -697,12 +752,13 @@ fn App.on_key(mut a: App, typed: u32, ctrl: bool) -> Act {
         else if a.view != .Work { a.show(.Work) }
         return .None
     }
+    if typed == terminal.KEY_ENTER && !a.in_main && a.at < a.rows.len() && a.rows[a.at].kind == .Folder { let n: u64 = a.at; a.fold(n); return .None }
     if ctrl && typed != 'p' { return .None }
     let code: u32 = if ctrl { '?' } else { vim_key(typed) }
     let far: i64 = 1_000_000_000
     let by: i64 = match code { 'j' => 1, 'k' => -1, 'G' => far, 'g' => -far, _ => 0 }
     if by != 0 {
-        if a.in_main { a.scroll_by(by) } else { a.move_by(by) }
+        if a.in_main { a.scroll_by(by) } else if by == far || by == -far { a.move_by(by) } else { a.move_in_group(by) }
         return .None
     }
     match code {
@@ -718,6 +774,14 @@ fn App.on_key(mut a: App, typed: u32, ctrl: bool) -> Act {
             return .None
         },
         'h' => { a.in_main = false; return .None },
+        '`' => {
+            if a.view != .Work { a.show(.Work) }
+            a.in_main = false
+            a.tree = !a.tree
+            let key: str = a.key()
+            a.rebuild(key)
+            return .Keep
+        },
         ']' => return a.go_to_change(true),
         '[' => return a.go_to_change(false),
         '1' => { a.show(.Work); return .None },
@@ -777,6 +841,7 @@ fn App.on_key(mut a: App, typed: u32, ctrl: bool) -> Act {
     let i: u64 = a.rows[a.at].i
     match a.rows[a.at].kind {
         .File => a.on_file_key(code, i),
+        .Folder => a.on_folder_key(code),
         .Stash => a.on_stash_key(code, a.stashes[i].name.clone()),
         .Commit => a.on_commit_key(code, a.commits[i].hash.clone(), a.commits[i].short.clone()),
         .Branch => a.on_branch_key(code, a.branches[i].name.clone()),
@@ -816,6 +881,18 @@ fn App.on_branch_key(mut a: App, code: u32, name: str) -> Act {
 fn App.on_commit_key(mut a: App, code: u32, hash: str, short: str) -> Act {
     match code {
         ' ' => a.confirm("Check out $short? You will not be on a branch.", .Run { cmds: [["switch", "--detach", hash.clone()]] }),
+        'r' | 'S' | 'i' | 'd' => {
+            let c: Commit = a.commits[a.rows[a.at].i].clone()
+            let title: str = clean(c.subject)
+            if !a.head.busy.is_empty() { return a.say("Finish the ${a.head.busy} first, or cancel it with X") }
+            if c.pushed { return a.say("This commit is already pushed, so it stays as it is. t reverts it with a new one") }
+            if code == 'r' { a.editing = c.clone(); a.modal = .Input { ask: .Reword, text: title }; return .None }
+            if code == 'i' && a.files.find_index({ f => f.staged() }) is .None { return a.say("Nothing staged. Stage what belongs into this commit first") }
+            let (edit, question): (Edit, str) = if code == 'S' { (.Squash, "Put \"$title\" into the commit below it? Both messages are kept.") }
+                else if code == 'i' { (.Fixup, "Insert what is staged into \"$title\"?") }
+                else { (.Drop, "Drop \"$title\" and its changes? Until you quit, z brings it back.") }
+            a.confirm(question, .Rewrite { how: Rewrite { edit, hash: c.hash.clone() } })
+        },
         't' => a.confirm("Revert $short with a new commit?", .Foreground { args: ["revert", "--no-edit", hash.clone()] }),
         _ => .None,
     }

@@ -139,12 +139,44 @@ fn App.put_path(a: App, mut g: terminal.Grid, x: u64, y: u64, end: u64, path: st
     if name.len() < path.len() { let _ = put(mut g, at + 1, y, end, clean(path[0..path.len() - name.len() - 1].clone()), ink(a.theme.faint)) }
 }
 
-fn App.paint_file(a: App, mut g: terminal.Grid, f: File, y: u64, r: Rect, style: terminal.Style) {
+/// The circle of a file or of a folder.
+fn App.put_state(a: App, mut g: terminal.Grid, x: u64, y: u64, files: Vec<File>) {
     let t: Theme = a.theme.clone()
-    let (mark, tone) = if f.conflicted() { ("!", t.red) } else if f.staged() && f.unstaged() { ("◐", t.yellow) } else if f.staged() { ("●", t.green) } else { ("○", t.faint) }
-    let _ = put(mut g, r.x + 2, y, r.end(), mark, bold(ink(tone)))
+    let (conflicted, staged, unstaged): (bool, bool, bool) = (false, false, false)
+    for f in files {
+        conflicted = conflicted || f.conflicted()
+        staged = staged || f.staged()
+        unstaged = unstaged || f.unstaged()
+    }
+    let (mark, tone) = if conflicted { ("!", t.red) } else if staged && unstaged { ("◐", t.yellow) } else if staged { ("●", t.green) } else { ("○", t.faint) }
+    let _ = put(mut g, x, y, x + 1, mark, bold(ink(tone)))
+}
+
+/// A folder in the tree. Folded, it has the sums of the files in it.
+fn App.paint_folder(a: App, mut g: terminal.Grid, i: u64, y: u64, r: Rect, style: terminal.Style) {
+    let t: Theme = a.theme.clone()
+    let row: Row = a.rows[i].clone()
+    let files: Vec<File> = []
+    let (added, removed): (u64, u64) = (0, 0)
+    for k in a.inside(i) { added += a.files[k].added; removed += a.files[k].removed; files.push(a.files[k].clone()) }
+    a.put_state(mut g, r.x + 2, y, files)
+    let end: u64 = r.end() - 2
+    let folded: bool = a.is_folded(row.path)
+    if folded {
+        if removed > 0 { end = put_right(mut g, end, y, "-$removed", ink(t.red)) - 1 }
+        if added > 0 { end = put_right(mut g, end, y, "+$added", ink(t.green)) - 1 }
+    }
+    let x: u64 = put(mut g, r.x + 4 + 2 * row.depth, y, end, if folded { "▸ " } else { "▾ " }, ink(t.muted))
+    x = put(mut g, x, y, end, clean(row.label), style)
+    if folded { let _ = put(mut g, x + 1, y, end, "${row.i}", ink(t.faint)) }
+}
+
+fn App.paint_file(a: App, mut g: terminal.Grid, f: File, row: Row, y: u64, r: Rect, style: terminal.Style) {
+    let t: Theme = a.theme.clone()
+    a.put_state(mut g, r.x + 2, y, [f.clone()])
+    let x: u64 = r.x + 4 + 2 * row.depth
     let (tag, tint) = badge(t, f.path)
-    let _ = put(mut g, r.x + 4, y, r.end(), clean(tag), ink(tint))
+    let _ = put(mut g, x, y, r.end(), clean(tag), ink(tint))
     let end: u64 = r.end() - 2
     let gone: bool = f.x == 'D' || f.y == 'D'
     if r.w >= 56 && f.added + f.removed > 0 { end = a.put_meter(mut g, end, y, f.added, f.removed) - 1 }
@@ -154,15 +186,18 @@ fn App.paint_file(a: App, mut g: terminal.Grid, f: File, y: u64, r: Rect, style:
     if !what.is_empty() { end = put_right(mut g, end, y, what, ink(if f.conflicted() { t.red } else { t.muted })) - 1 }
     let name: terminal.Style = style
     if gone { name.attr = terminal.attr_with(name.attr, terminal.ATTR_STRIKE) }
-    a.put_path(mut g, r.x + 8, y, end, f.path, name)
+    if row.label.is_empty() { a.put_path(mut g, x + 4, y, end, f.path, name) } else { let _ = put(mut g, x + 4, y, end, clean(row.label), name) }
 }
 
-/// How much of the work is staged, as a bar at the right of the heading.
-fn App.paint_progress(a: App, mut g: terminal.Grid, y: u64, end: u64) {
+/// How much of the work is staged, at the right of the heading, which ends at `from`. With room also as a bar.
+fn App.paint_progress(a: App, mut g: terminal.Grid, from: u64, y: u64, end: u64) {
     let staged: u64 = 0
     for f in a.files { if f.staged() && !f.unstaged() { staged += 1 } }
     if staged == 0 { return }
-    let x: u64 = put_right(mut g, end, y, "$staged/${a.files.len()} staged", ink(a.theme.muted)) - 11
+    let said: str = "$staged/${a.files.len()} staged"
+    if end < from + said.len() + 1 { return }
+    let x: u64 = std.u64.saturating_sub(put_right(mut g, end, y, said, ink(a.theme.muted)), 11)
+    if x <= from { return }
     for i in 0..10u64 {
         let _ = put(mut g, x + i, y, end, "━", ink(if i * a.files.len() < staged * 10 { a.theme.green } else { a.theme.raised }))
     }
@@ -173,9 +208,13 @@ fn App.paint_row(mut a: App, mut g: terminal.Grid, i: u64, y: u64, r: Rect) {
     let row: Row = a.rows[i].clone()
     let end: u64 = r.end() - 2
     if row.kind == .Heading {
-        let x: u64 = put(mut g, r.x + 2, y, end, row.label, bold(ink(t.muted)))
-        if row.i > 0 { let _ = put(mut g, x + 1, y, end, "${row.i}", ink(t.faint)) }
-        if row.label == "Changes" { a.paint_progress(mut g, y, end) }
+        // The group that the cursor is in, and the key that goes to the next one.
+        let groups: bool = a.in_groups() && !a.in_main
+        let here: bool = groups && i == a.heading_of(a.at)
+        let x: u64 = put(mut g, r.x + 2, y, end, row.label, bold(ink(if here { t.accent } else { t.muted })))
+        if row.i > 0 { x = put(mut g, x + 1, y, end, "${row.i}", ink(if here { t.accent } else { t.faint })) }
+        if groups && !here && i == a.next_heading() { x = a.put_key(mut g, x + 2, y, end, "tab", "", terminal.KEY_TAB) }
+        if row.label == "Changes" { a.paint_progress(mut g, x, y, end) }
         return
     }
     let style: terminal.Style = ink(t.text)
@@ -184,10 +223,12 @@ fn App.paint_row(mut a: App, mut g: terminal.Grid, i: u64, y: u64, r: Rect) {
         let _ = put(mut g, r.x, y, end, "▌", ink(if a.in_main { t.faint } else { t.accent }))
         style = bold(style)
     }
-    if row.kind == .File { a.hits.push(Hit { x0: r.x, x1: r.x + 4, y, click: .Toggle { i } }) }
+    if row.kind == .Folder { a.hits.push(Hit { x0: r.x + 4 + 2 * row.depth, x1: r.x + 6 + 2 * row.depth, y, click: .Fold { i } }) }
+    if row.kind == .File || row.kind == .Folder { a.hits.push(Hit { x0: r.x, x1: r.x + 4, y, click: .Toggle { i } }) }
     a.hits.push(Hit { x0: r.x, x1: r.end(), y, click: .Row { i } })
     match row.kind {
-        .File => a.paint_file(mut g, a.files[row.i], y, r, style),
+        .File => a.paint_file(mut g, a.files[row.i], row, y, r, style),
+        .Folder => a.paint_folder(mut g, i, y, r, style),
         .Stash => {
             let _ = put(mut g, r.x + 2, y, end, "≡", ink(t.yellow))
             let stop: u64 = put_right(mut g, end, y, clean(a.stashes[row.i].branch), ink(t.faint))
@@ -424,9 +465,9 @@ fn App.paint_code(a: App, mut g: terminal.Grid, l: DiffLine, x: u64, y: u64, end
 const SIDE_LIMIT: u64 = 104
 fn side_width(w: u64) -> u64 { std.num.min<u64>(std.u64.saturating_sub(w, 20) / 2, SIDE_LIMIT) }
 
-/// How much of the width the code gets beside the margin. Like every split it depends on the window only:
-/// if it followed the code, it would jump from one commit to the next.
-fn code_width(w: u64) -> u64 { std.num.max<u64>(w / 2, std.num.min<u64>(w * 2 / 3, 130)) }
+/// How much of the width the code gets beside the margin: half, as in the other styles. It depends on the
+/// window only: if it followed the code, it would jump from one commit to the next.
+fn code_width(w: u64) -> u64 { w / 2 }
 /// How wide the space is in which a change bends from one side to the other.
 const BEND: u64 = 5
 
@@ -972,6 +1013,7 @@ fn App.paint_main(mut a: App, mut g: terminal.Grid, r: Rect) {
 }
 
 fn App.paint_footer(mut a: App, mut g: terminal.Grid, r: Rect) {
+    let t: Theme = a.theme.clone()
     let keys: Vec<(str, str, u32)> = []
     if a.modal is .Input { ask: .Seek, .. } { keys = [("enter", "keep", terminal.KEY_ENTER), ("↓", "next", terminal.KEY_DOWN), ("esc", "clear", terminal.KEY_ESCAPE)] }
     else if a.in_main { 
@@ -990,9 +1032,10 @@ fn App.paint_footer(mut a: App, mut g: terminal.Grid, r: Rect) {
     }
     else if a.at < a.rows.len() {
         keys = match a.rows[a.at].kind {
-            .File => [("space", if a.files[a.rows[a.at].i].unstaged() { "stage" } else { "unstage" }, ' '), ("e", "edit", 'e'), ("d", "discard", 'd'), ("s", "shelve", 's')],
+            .File => [("space", if a.files[a.rows[a.at].i].unstaged() { "stage" } else { "unstage" }, ' '), ("e", "edit", 'e'), ("d", "discard", 'd'), ("s", "shelve", 's'), ("`", if a.tree { "one list" } else { "folders" }, '`')],
+            .Folder => [("space", if a.inside(a.at).find_index({ i => a.files[i].unstaged() }) is .Some(_) { "stage folder" } else { "unstage folder" }, ' '), ("enter", if a.is_folded(a.rows[a.at].path) { "unfold" } else { "fold" }, terminal.KEY_ENTER), ("l", "read", 'l'), ("`", "one list", '`')],
             .Stash => [("u", "unshelve", 'u'), ("space", "apply", ' '), ("d", "drop", 'd')],
-            .Commit => [("l", "read", 'l'), ("t", "revert", 't'), ("space", "check out", ' ')],
+            .Commit => if a.commits[a.rows[a.at].i].pushed { [("l", "read", 'l'), ("t", "revert", 't'), ("space", "check out", ' ')] } else { [("l", "read", 'l'), ("r", "title", 'r'), ("S", "squash", 'S'), ("i", "insert staged", 'i'), ("d", "drop", 'd')] },
             .Branch => [("space", "check out", ' '), ("M", "merge", 'M'), ("d", "delete", 'd'), ("n", "new", 'n')],
             .Heading => [],
         }
@@ -1012,6 +1055,15 @@ fn App.paint_footer(mut a: App, mut g: terminal.Grid, r: Rect) {
     if !a.online.is_empty() {
         let wheel: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
         x = put(mut g, x + 1, r.y, end, "${wheel[a.spin % 10]} ${a.online}", ink(a.theme.cyan)) + 2
+    }
+    // The next step comes first, as in the button at the top, which is easy to miss from down here.
+    let (key, what) = a.next_step()
+    if !key.is_empty() && a.online != "Pulling" && a.online != "Pushing" && !(a.modal is .Input { .. }) {
+        let from: u64 = x
+        x = put(mut g, x, r.y, end, " $key ", bold(on(t.base, t.accent)))
+        x = put(mut g, x + 1, r.y, end, if key == "a" { "stage all" } else { what.split(" ")[0] }, bold(ink(t.text)))
+        a.hits.push(Hit { x0: from, x1: x, y: r.y, click: .Key { code: key.byte(0).to_u32() } })
+        x += 2
     }
     for k in keys {
         let to: u64 = a.put_key(mut g, x, r.y, end, k.0, k.1, k.2)
@@ -1200,6 +1252,7 @@ pub fn App.paint(mut a: App, mut g: terminal.Grid) {
             match ask {
                 .Commit => a.paint_input(mut g, "Commit ${plural(n, "file")}", s, "What does this change do?", 72),
                 .Branch => a.paint_input(mut g, "New branch from ${clean(a.head.branch)}", s, "feature/name", 0),
+                .Reword => a.paint_input(mut g, "Title of ${a.editing.short}", s, "What does this commit do?", 72),
                 _ => a.paint_input(mut g, "Shelve ${plural(a.files.len(), "file")}", s, "A note to find it by (optional)", 0),
             }
         },
