@@ -1,0 +1,29 @@
+namespace gitseeker
+
+fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
+    match code {
+        ' ' => .Run { cmds: [["switch", name.clone()]] },
+        'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
+        'M' => app.confirm(
+            "Merge $name into the current branch?",
+            .Foreground { args: ["merge", "--no-edit", name.clone()] },
+        ),
+        _ => .None,
+    }
+}
+
+fn Remote.server(r: Remote) -> str { r.name[0..r.name.len() - r.branch.len() - 1].clone() }
+
+fn App.delete_on_server(mut app: App, r: Remote) -> Act {
+    let act: Act = app.go_online(["push", r.server(), "--delete", "refs/heads/${r.branch}"])
+    app.confirm("Delete ${r.branch} on ${r.server()}? It is then gone for everyone who uses it.", act)
+}
+
+fn App.on_remote_key(mut app: App, code: u32, r: Remote) -> Act {
+    match code {
+        ' ' => .Run { cmds: [["switch", "-c", r.branch.clone(), "--track", r.name.clone()]] },
+        'd' => app.delete_on_server(r),
+        'M' => app.on_branch_key(code, r.name),
+        _ => .None,
+    }
+}

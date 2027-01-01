@@ -8,6 +8,7 @@ fn App.searchable_text(app: App, kind: Kind, i: u64) -> str {
         .Stash => app.stashes[i].subject.clone(),
         .Commit => "${app.commits[i].subject} ${app.commits[i].author} ${app.commits[i].hash}",
         .Branch => app.branches[i].name.clone(),
+        .Remote => app.remotes[i].name.clone(),
         .Heading | .Folder => "",
     }
 }
@@ -20,6 +21,7 @@ pub fn App.selected_key(app: App) -> str {
         .Stash => "s${app.stashes[i].name}",
         .Commit => "c${app.commits[i].hash}",
         .Branch => "b${app.branches[i].name}",
+        .Remote => "r${app.remotes[i].name}",
         .Folder => "d${app.rows[app.cursor].path}",
         .Heading => "",
     }
@@ -62,7 +64,10 @@ pub fn App.rebuild(mut app: App, key: str) {
                 app.rows.push(Row { kind: .Commit, i })
             }
         },
-        .Branches => app.add_group(.Branch, "Branches", 0, app.branches.len()),
+        .Branches => {
+            app.add_group(.Branch, "Branches", 0, app.branches.len())
+            app.add_group(.Remote, "On the server", 0, app.remotes.len())
+        },
     }
     let keep: u64 = app.cursor
     for i in 0..app.rows.len() {

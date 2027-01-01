@@ -381,6 +381,7 @@ fn App.on_item_key(mut app: App, code: u32) -> Act {
         .Stash => app.on_stash_key(code, app.stashes[i].name.clone()),
         .Commit => app.on_commit_key(code, app.commits[i].clone()),
         .Branch => app.on_branch_key(code, app.branches[i].name.clone()),
+        .Remote => app.on_remote_key(code, app.remotes[i].clone()),
         .Heading => .None,
     }
 }
@@ -396,7 +397,7 @@ fn vim_key(code: u32) -> u32 {
 }
 
 fn App.go_online(mut app: App, args: Vec<str>) -> Act {
-    if app.retry_in_terminal != args[0] { return .Remote { args: args.clone() } }
+    if app.retry_in_terminal != std.text.join(args, " ") { return .Remote { args: args.clone() } }
     app.retry_in_terminal = ""
     .Foreground { args: args.clone() }
 }
@@ -455,18 +456,6 @@ fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
         } else {
             .Edit { path }
         },
-        _ => .None,
-    }
-}
-
-fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
-    match code {
-        ' ' => .Run { cmds: [["switch", name.clone()]] },
-        'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
-        'M' => app.confirm(
-            "Merge $name into the current branch?",
-            .Foreground { args: ["merge", "--no-edit", name.clone()] },
-        ),
         _ => .None,
     }
 }

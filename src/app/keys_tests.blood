@@ -102,7 +102,7 @@ test "fetch: runs in the background, and asks for the terminal after it failed" 
     }
     assert seen.len() == 6
     app.online = .Idle
-    app.retry_in_terminal = "fetch"
+    app.retry_in_terminal = "fetch --all --prune"
     assert app.on_event(key('f')) is .Foreground { .. }
     assert app.on_event(key('f')) is .Remote { .. }
 }

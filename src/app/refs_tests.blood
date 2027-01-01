@@ -1,0 +1,21 @@
+namespace gitseeker
+
+test "a branch on the server: space makes it yours, and d deletes it there only after yes" {
+    let app: App = app_with([])
+    app.branches = [Branch { current: true, name: "main", track: "", upstream: "origin/main" }]
+    app.remotes = [Remote { name: "origin/fix/a", branch: "fix/a", age: "2 days ago" }]
+    app.open_view(.Branches)
+    let _ = app.on_event(key('j'))
+    assert app.selected_key() == "rorigin/fix/a"
+    let .Run { cmds } = app.on_event(key(' ')) else {
+        assert false
+        return
+    }
+    assert cmds[0] == ["switch", "-c", "fix/a", "--track", "origin/fix/a"]
+    assert app.on_event(key('d')) is .None && app.modal is .Confirm { .. }
+    let .Remote { args } = app.on_event(key('y')) else {
+        assert false
+        return
+    }
+    assert args == ["push", "origin", "--delete", "refs/heads/fix/a"]
+}

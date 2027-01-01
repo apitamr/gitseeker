@@ -179,8 +179,13 @@ fn report_online(mut app: App, args: Vec<str>, error: str, was: Snapshot) needs 
         return
     }
     if !error.is_empty() {
-        app.retry_in_terminal = args[0].clone()
-        let key: str = match args[0] { "pull" => "p", "push" => "P", _ => "f" }
+        app.retry_in_terminal = std.text.join(args, " ")
+        let key: str = match args[0] {
+            "pull" => "p",
+            "push" if args.contains("--delete") => "d",
+            "push" => "P",
+            _ => "f",
+        }
         app.message = "$error\nPress $key again to ${args[0]} in the terminal, where git can ask for a password"
         return
     }
@@ -190,7 +195,11 @@ fn report_online(mut app: App, args: Vec<str>, error: str, was: Snapshot) needs 
         "pull" => if got == 0 { "Pulled: nothing new" } else { "Pulled ${plural(got, "commit")}" },
         "push" => {
             app.undos.push(Undo { question: "A push cannot be undone here." })
-            "Pushed"
+            if args.contains("--delete") {
+                "Deleted ${was.note} on ${args[1]}. It was at ${was.hash[0..std.num.min<u64>(was.hash.len(), 10)]}"
+            } else {
+                "Pushed"
+            }
         },
         _ => if app.head.behind > 0 {
             "Fetched: ${plural(app.head.behind, "commit")} to pull"

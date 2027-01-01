@@ -57,6 +57,7 @@ gitseeker PATH
 | Commits | `space` check out, `t` revert; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop |
 | Shelved | `space` apply, `u` unshelve (apply and remove), `d` drop |
 | Branches | `space` check out, `n` new (from any view), `d` delete, `M` merge into current |
+| On the server | branches that none of yours follows: `space` check out as one of yours, `M` merge into current, `d` delete for everyone |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it |
 | Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 

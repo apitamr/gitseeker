@@ -95,7 +95,7 @@ pub fn graph_lines(log: str, mut v: Vec<DiffLine>) {
     }
 }
 
-fn branch_log(root: str, name: str) -> Vec<DiffLine> needs { std.sys.Process } {
+fn branch_log(root: str, ref: str, name: str) -> Vec<DiffLine> needs { std.sys.Process } {
     let v: Vec<DiffLine> = [DiffLine { kind: .Title, text: name.clone() }, DiffLine { kind: .Text, text: "" }]
     let log: str = git_diff(
         root,
@@ -107,7 +107,7 @@ fn branch_log(root: str, name: str) -> Vec<DiffLine> needs { std.sys.Process } {
             "--format=%h%x1f%p%x1f%D%x1f%s%x1f%ar",
             "-n",
             "200",
-            "refs/heads/$name",
+            ref.clone(),
             "--",
         ],
     )

@@ -38,3 +38,11 @@ test "stashes: the note first, the branch apart" {
     assert v[1].subject == "12ab fix" && v[1].branch == "main"
     assert v[2].subject == "odd" && v[2].branch == ""
 }
+
+test "remotes: without the ones a local branch follows, and without origin/HEAD" {
+    let local: Vec<Branch> = parse_branches("*\u{0}main\u{0}\u{0}origin/main\n \u{0}mine\u{0}\u{0}\n")
+    assert local.len() == 2 && local[0].current && local[0].upstream == "origin/main"
+    let out: str = "origin/HEAD\u{0}HEAD\u{0}now\u{0}refs/remotes/origin/main\norigin/main\u{0}main\u{0}now\u{0}\norigin/a/b\u{0}a/b\u{0}2 days ago\u{0}\n"
+    let v: Vec<Remote> = parse_remotes(out, local)
+    assert v.len() == 1 && v[0].name == "origin/a/b" && v[0].branch == "a/b" && v[0].server() == "origin"
+}

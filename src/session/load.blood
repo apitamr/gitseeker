@@ -14,6 +14,7 @@ fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.stashes = load_stashes(app.root)
     app.commits = load_commits(app.root)
     app.branches = load_branches(app.root)
+    app.remotes = load_remotes(app.root, app.branches)
     app.merges.retain({ m => app.files.any({ f => f.path == m.path && f.conflicted() }) })
     app.merge = .None
     app.rebuild(key)
@@ -70,7 +71,8 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
         .Folder => folder_diff(app),
         .Stash => stash_diff(app.root, app.stashes[i]),
         .Commit => commit_diff(app.root, app.commits[i].hash, app.fill_lines),
-        .Branch => branch_log(app.root, app.branches[i].name),
+        .Branch => branch_log(app.root, "refs/heads/${app.branches[i].name}", app.branches[i].name),
+        .Remote => branch_log(app.root, "refs/remotes/${app.remotes[i].name}", app.remotes[i].name),
         .Heading => [],
     }
 }

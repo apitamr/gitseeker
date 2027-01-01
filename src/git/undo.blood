@@ -105,6 +105,10 @@ fn take_snapshot(
                 s.note = git_trimmed(root, ["log", "-g", "-1", "--format=%gs", args[2].clone()])
             }
         },
+        "push" if args.contains("--delete") => {
+            s.note = args[3].replace("refs/heads/", "")
+            s.hash = git_trimmed(root, ["rev-parse", "-q", "--verify", "refs/remotes/${args[1]}/${s.note}"])
+        },
         _ if is_discarding(args) => snapshot_discarded(root, mut s, paths_of(cmds))?,
         _ => (),
     }

@@ -4,7 +4,9 @@ pub const COMMIT_LIMIT: u64 = 300
 
 pub struct Head { branch: str = "", upstream: str = "", ahead: u64 = 0, behind: u64 = 0, busy: str = "" }
 pub struct File { x: u8, y: u8, path: str, orig: str, added: u64 = 0, removed: u64 = 0 }
-pub struct Branch { current: bool, name: str, track: str }
+pub struct Branch { current: bool, name: str, track: str, upstream: str = "" }
+/// A branch on a server. `name` starts with the remote, and `branch` is what it is called there.
+pub struct Remote { name: str, branch: str, age: str }
 pub struct Commit { hash: str, short: str, author: str, age: str, subject: str, pushed: bool = false }
 pub struct Stash { name: str, subject: str, branch: str = "" }
 
@@ -86,7 +88,9 @@ fn records(out: str, n: u64) -> Vec<Vec<str>> {
 }
 
 pub fn parse_branches(out: str) -> Vec<Branch> {
-    records(out, 3).map({ f => Branch { current: f[0] == "*", name: f[1].clone(), track: f[2].clone() } })
+    records(out, 4).map(
+        { f => Branch { current: f[0] == "*", name: f[1].clone(), track: f[2].clone(), upstream: f[3].clone() } },
+    )
 }
 
 pub fn parse_commits(out: str) -> Vec<Commit> {
@@ -145,7 +149,7 @@ fn load_branches(root: str) -> Vec<Branch> needs { std.sys.Process } {
             "for-each-ref",
             "--sort=-HEAD",
             "--sort=-committerdate",
-            "--format=%(HEAD)%00%(refname:lstrip=2)%00%(upstream:track,nobracket)",
+            "--format=%(HEAD)%00%(refname:lstrip=2)%00%(upstream:track,nobracket)%00%(upstream:lstrip=2)",
             "refs/heads",
         ],
     ))
@@ -168,4 +172,20 @@ fn load_commits(root: str) -> Vec<Commit> needs { std.sys.Process } {
 
 fn load_stashes(root: str) -> Vec<Stash> needs { std.sys.Process } {
     parse_stashes(git_or_empty(root, ["stash", "list", "--no-color", "--format=%gd%x00%gs"]))
+}
+
+/// Leaves out the branches that a local one follows, and names such as `origin/HEAD` that only point to another.
+pub fn parse_remotes(out: str, local: Vec<Branch>) -> Vec<Remote> {
+    let v: Vec<Remote> = []
+    for f in records(out, 4) {
+        if f[3].is_empty() && !local.any({ b => b.upstream == f[0] }) {
+            v.push(Remote { name: f[0].clone(), branch: f[1].clone(), age: f[2].clone() })
+        }
+    }
+    v
+}
+
+fn load_remotes(root: str, local: Vec<Branch>) -> Vec<Remote> needs { std.sys.Process } {
+    let format: str = "--format=%(refname:lstrip=2)%00%(refname:lstrip=3)%00%(committerdate:relative)%00%(symref)"
+    parse_remotes(git_or_empty(root, ["for-each-ref", "--sort=-committerdate", format, "refs/remotes"]), local)
 }

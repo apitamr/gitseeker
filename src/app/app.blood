@@ -60,7 +60,7 @@ pub fn Style.needs(s: Style) -> u64 { match s { .One => 0, .Sides | .Seam => SID
 pub enum View { Work, History, Branches }
 
 @derive(Copy, Eq)
-pub enum Kind { Heading, Folder, File, Stash, Commit, Branch }
+pub enum Kind { Heading, Folder, File, Stash, Commit, Branch, Remote }
 
 pub struct Row { kind: Kind, i: u64 = 0, label: str = "", path: str = "", depth: u64 = 0 }
 
@@ -85,6 +85,7 @@ pub struct App {
     stashes: Vec<Stash> = [],
     commits: Vec<Commit> = [],
     branches: Vec<Branch> = [],
+    remotes: Vec<Remote> = [],
     view: View = View.Work,
     rows: Vec<Row> = [],
     tree_view: bool = false,
@@ -138,6 +139,7 @@ pub struct App {
     online: Online = Online.Idle,
     fetch_asked: bool = false,
     spinner: u64 = 0,
+    // What failed in the background, as one line. Asked for again, it runs in the terminal.
     retry_in_terminal: str = "",
 }
 
