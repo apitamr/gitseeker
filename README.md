@@ -22,6 +22,7 @@
 - **Side by side diffs** that read on without gaps: a change bends from its old place to its new one. Three other styles are a key away.
 - **Stage a file, a folder, a change or a single line.** The circle fills as you stage: `○`, `◐`, `●`.
 - **Settle conflicts** with ours, the result and theirs beside each other.
+- **A history you can read:** a graph of branches and merges with their names, the history of a file, and who last changed each line.
 - **Edit commits you have not pushed:** change the message, squash, drop, reorder, add what you forgot, take changes out, correct the author, or stop at one to change its files.
 - **Select several** files, commits or branches with `x`, and work on them together.
 - **Nothing is lost:** `L` lists the commits that no branch has any more, to bring them back.
@@ -30,33 +31,28 @@
 - **Servers, worktrees and submodules** are in the Branches view. Worktrees and submodules open inside gitseeker, and `esc` comes back.
 - **Yours to change:** 24 themes and your own, your own keys, and your own commands.
 - **Undo** with `z`: staging, commits, discarded changes, merges, deleted branches and more.
-- **The next step is always on the screen**, with its key. `?` lists every other command.
+- **The next step is always on the screen**, with its key. `?` lists every other command, and `$` the git commands behind what you did.
 - **Fetches by itself**, and pulls and pushes in the background.
 
 ## Install
 
-**macOS** (15 or later, Apple silicon) and **Linux**, with git 2.40 or later:
+For **macOS** (15 or later, Apple silicon) and **Linux**, with git 2.40 or later:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/apitamr/gitseeker/main/install.sh | sh
 ```
 
-With Homebrew:
+This checks the latest release and puts it in `~/.local/bin`, which has to be on your `PATH`. Run it again to update. Or use what you have:
 
-```sh
-brew install apitamr/tap/gitseeker
-```
+| With | Command |
+|---|---|
+| Homebrew | `brew install apitamr/tap/gitseeker` |
+| Nix | `nix run github:apitamr/gitseeker` to try it, `nix profile install github:apitamr/gitseeker` to keep it |
+| NixOS | `inputs.gitseeker.url = "github:apitamr/gitseeker"` in your flake, and `inputs.gitseeker.packages.${system}.default` in your packages |
+| mise | `mise use -g github:apitamr/gitseeker` |
+| Neovim or Vim | [the plugin](#neovim-and-vim), next to one of these |
 
-With Nix, to try it or to keep it:
-
-```sh
-nix run github:apitamr/gitseeker
-nix profile install github:apitamr/gitseeker
-```
-
-On NixOS, add `inputs.gitseeker.url = "github:apitamr/gitseeker"` to your flake, and `inputs.gitseeker.packages.${system}.default` to your packages.
-
-The `curl` command puts the latest release in `~/.local/bin`, which has to be on your `PATH`, after checking its checksum. Run it again to update. You can also download an archive from the [latest release](https://github.com/apitamr/gitseeker/releases/latest), [build it yourself](#build-from-source), or add [the Neovim plugin](#neovim-and-vim).
+You can also download an archive from the [latest release](https://github.com/apitamr/gitseeker/releases/latest), or [build it yourself](#build-from-source).
 
 ## Use
 
