@@ -19,6 +19,8 @@ struct Background {
     fetch_at: u64,
     pause: u64 = FETCH_NS,
     counting: Vec<std.sys.IoChild> = [],
+    // Asked at the start, for the first reload.
+    status: Vec<std.sys.IoChild> = [],
     // The branches, tags and so on as they were last read.
     refs: u64 = 0,
     refreshes: u64 = 0,
@@ -148,7 +150,8 @@ fn Background.wait(mut b: Background) {
 
 /// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
 fn Background.leave(move b: Background) needs { std.sys.Process } {
-    let Background { child: online, counting, .. } = move b
+    let Background { child: online, counting, status, .. } = move b
+    for child in move status { child.abort() }
     for child in move counting { child.abort() }
     for child in move online {
         match std.sys.IoChild.detach(move child) {

@@ -17,3 +17,18 @@ test "what ran: quoted for a shell, and without passwords" {
     assert app.ran == [("git commit -m 'it'\\''s done'", true), ("git remote add up https://example.com/a.git", false),
         ("git rebase '0123456789^'", true)]
 }
+
+/// The file that git is asked for first.
+fn asked(cmds: Vec<Vec<str>>) -> str { if cmds.is_empty() { "" } else { cmds[0][cmds[0].len() - 1].clone() } }
+
+test "asks ahead for the row that comes next, up or down, and stops at the last one" {
+    let app: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b"), file(' ', 'M', "c")])
+    app.page = 3
+    app.cursor = app.rows.find_index({ r => r.kind == .File && r.i == 1 }) ?? 0
+    let at: u64 = app.cursor
+    assert asked(app.next_commands(false)) == "c"
+    assert asked(app.next_commands(true)) == "a"
+    assert app.cursor == at
+    app.cursor = at + 1
+    assert app.next_commands(false).is_empty()
+}

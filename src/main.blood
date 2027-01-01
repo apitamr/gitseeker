@@ -1,7 +1,7 @@
 namespace gitseeker
 
 /// CI checks that `package.blood` has the same one.
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 const USAGE: str = "usage: gitseeker [PATH]\n       gitseeker --version\n\nA terminal UI for git. Press ? inside it for the keys.\n"
 
 pub fn main() -> u8 fails { std.sys.IoError } {
@@ -25,12 +25,16 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             return 2
         }
         let start: str = if args.is_empty() { "." } else { args[0].clone() }
+        // The first screen needs it, and its paths do not depend on where it runs.
+        let status: Vec<std.sys.IoChild> = []
+        if started(git_command(start, status_args())) is .Ok(child) { status.push(move child) }
         match git(start, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]) {
             .Ok(said) => {
                 let (root, git_dir) = halves(said, "\n") ?? (said, "")
-                run_ui(root, git_dir.replace("\n", ""))
+                run_ui(root, git_dir.replace("\n", ""), move status)
             },
             .Err(e) => {
+                for child in move status { child.abort() }
                 std.sys.Stdio.eprintln("gitseeker: $e")
                 1
             },

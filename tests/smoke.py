@@ -17,8 +17,8 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def write(text):
-    with open(os.path.join(repo, "a.txt"), "w") as f:
+def write(text, name="a.txt"):
+    with open(os.path.join(repo, name), "w") as f:
         f.write(text)
 
 
@@ -46,8 +46,8 @@ class Terminal:
             self.read(0.05)
         print("ok  ", what)
 
-    def shows(self, text):
-        self.until(f"the screen shows {text!r}", lambda: text.encode() in self.seen)
+    def shows(self, text, seconds=20):
+        self.until(f"the screen shows {text!r}", lambda: text.encode() in self.seen, seconds)
 
     def press(self, keys):
         self.seen = b""
@@ -61,6 +61,7 @@ write("one\n" + same)
 git("add", ".")
 git("commit", "-qm", "first")
 write("ONE\n" + same + "four\nfive\n")
+write("first draft\n", "b.txt")
 
 t = Terminal()
 t.shows("a.txt")
@@ -68,6 +69,14 @@ t.shows("five")
 if "⋯".encode() in t.seen:
     sys.exit("FAIL a gap of three lines is folded")
 print("ok   a small gap is not folded")
+end = time.time() + 0.5  # The next file is read before a key asks for it.
+while time.time() < end:
+    t.read(0.05)
+write("second draft\n", "b.txt")
+t.press("j")
+t.shows("second draft", 4)  # Without waiting for the refresh every 10 seconds.
+t.press("k")
+t.shows("five")
 t.press("l")
 t.shows("lines")
 t.press("\r]")  # Pick lines, in the second change.
@@ -81,7 +90,7 @@ t.shows("description")
 t.press("Add four\tBecause it was missing")
 t.press("\x13")
 t.until("ctrl-s commits", lambda: git("log", "-1", "--format=%B") == "Add four\n\nBecause it was missing")
-t.until("the rest is still there", lambda: git("status", "--porcelain") == "M a.txt")
+t.until("the rest is still there", lambda: git("status", "--porcelain") == "M a.txt\n?? b.txt")
 t.shows("History")
 t.press("q")
 status = []

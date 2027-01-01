@@ -110,6 +110,12 @@ struct Watch {
     coming: Vec<std.sys.IoChild> = [],
     coming_for: Vec<Vec<str>> = [],
     asked_at: u64 = 0,
+    // The same for the row that j or k would go to next.
+    next: Vec<std.sys.IoChild> = [],
+    next_for: Vec<Vec<str>> = [],
+    next_stamp: str = "",
+    cursor: u64 = 0,
+    up: bool = false,
 }
 
 fn App.on_commit(app: App) -> bool {
@@ -129,19 +135,68 @@ fn Watch.forget(mut w: Watch) needs { std.sys.Process } {
 }
 
 fn Watch.leave(move w: Watch) needs { std.sys.Process } {
-    let Watch { coming, .. } = move w
+    let Watch { coming, next, .. } = move w
     for child in move coming { child.abort() }
+    for child in move next { child.abort() }
+}
+
+fn Watch.forget_next(mut w: Watch) needs { std.sys.Process } {
+    for child in move std.mem.take(mut w.next) { child.abort() }
+}
+
+/// Lets git read the next row before a key asks for it. The answers wait in their pipes until then.
+fn Watch.ask_next(mut w: Watch, mut app: App) needs { std.sys.Process, std.sys.Fs } {
+    if app.in_diff || !w.coming.is_empty() || app.shown_key() != w.item { return }
+    if app.cursor != w.cursor { w.up = app.cursor < w.cursor }
+    w.cursor = app.cursor
+    let cmds: Vec<Vec<str>> = app.next_commands(w.up)
+    if cmds == w.next_for && !w.next.is_empty() { return }
+    w.forget_next()
+    w.next_for = cmds.clone()
+    w.next_stamp = app.stamp(cmds)
+    if w.next_stamp.is_empty() { return }
+    for c in cmds {
+        // Without this it could lock the index at the end, just when a key stages something.
+        let args: Vec<str> = ["-c", "diff.autoRefreshIndex=false"]
+        append(mut args, c.clone())
+        match started(diff_command(app.root, args)) {
+            .Ok(child) => { w.next.push(move child) },
+            .Err(_) => {
+                w.forget_next()
+                return
+            },
+        }
+    }
+}
+
+/// Goes on with what was asked for this row before, if nothing has changed since.
+fn Watch.takes_next(
+    mut w: Watch,
+    app: App,
+    cmds: Vec<Vec<str>>,
+    now: u64,
+) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if w.next.is_empty() || w.next_for != cmds { return false }
+    if app.stamp(cmds) != w.next_stamp {
+        w.forget_next()
+        return false
+    }
+    let next: Vec<std.sys.IoChild> = std.mem.take(mut w.next)
+    for child in move std.mem.replace(mut w.coming, move next) { child.abort() }
+    w.coming_for = cmds.clone()
+    w.asked_at = now
+    true
 }
 
 /// Lets git read what is selected while keys still work. If one goes on to another row, this one is given up.
-fn Watch.reads_ahead(mut w: Watch, mut app: App, now: u64) -> bool needs { std.sys.Process } {
+fn Watch.reads_ahead(mut w: Watch, mut app: App, now: u64) -> bool needs { std.sys.Process, std.sys.Fs } {
     if app.in_diff || app.shown_key() == w.item {
         w.forget()
         return false
     }
     app.fill_lines = app.lines_to_fill()
     let cmds: Vec<Vec<str>> = app.first_commands()
-    if w.coming.is_empty() || w.coming_for != cmds {
+    if !w.takes_next(app, cmds, now) && (w.coming.is_empty() || w.coming_for != cmds) {
         w.forget()
         for c in cmds {
             match started(diff_command(app.root, c)) {
@@ -226,10 +281,12 @@ fn switch_to(
 fn run_ui(
     root: str,
     git_dir: str,
+    move status: Vec<std.sys.IoChild>,
 ) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let opts: terminal.HostOptions = terminal.HostOptions {}
     let host: terminal.Host = terminal.Host.open_options(opts)
     if !host.is_tty() {
+        for child in move status { child.abort() }
         let _ = terminal.Host.close(move host)
         std.sys.Stdio.eprintln("gitseeker: needs a terminal")
         return 2
@@ -238,18 +295,27 @@ fn run_ui(
     let screen: terminal.Screen = open_screen(host, caps)
     let app: App = new_app(root, git_dir, caps.color, screen)
     let pictures: Pictures = Pictures.from_env()
-    let work: Background = Background { fetch_at: host.now() }
-    reload(mut app, mut work, .All)
-    let watch: Watch = Watch { item: app.shown_key(), style: app.style, refresh_at: host.now() + REFRESH_NS }
+    let work: Background = Background { fetch_at: host.now(), status: move status }
+    reload(mut app, mut work, .First)
     load_diff(mut app)
+    let watch: Watch = Watch { item: app.shown_key(), style: app.style, refresh_at: host.now() + REFRESH_NS }
     let buf: [u8; 4096] = [0u8; 4096]
-    let frame: u64 = 0
+    let frame: u64 = 1
+    // A clean repository has nothing to show yet.
+    if !app.files.is_empty() {
+        app.cell = pictures.cell(host.size())
+        let _ = draw(mut app, mut host, mut screen, mut pictures.drawn, frame)
+    }
+    let context: u64 = app.context
+    reload(mut app, mut work, .Rest)
+    sync_diff(mut app, mut watch.item, app.context != context)
     let quit: bool = false
     let left: Vec<Left> = []
     while !quit {
         app.cell = pictures.cell(host.size())
         frame += 1
         if !draw(mut app, mut host, mut screen, mut pictures.drawn, frame) { break }
+        watch.ask_next(mut app)
         let wake_at: u64 = std.num.min<u64>(watch.wake(host.now()), work.wake(host.now(), watch.quiet_at()))
         let got: i64 = host.read(screen.wait_deadline(wake_at), mut buf)
         if got < 0 { break }

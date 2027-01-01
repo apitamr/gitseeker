@@ -21,7 +21,13 @@ fn App.load_log(mut app: App) needs { std.sys.Process } {
 }
 
 @derive(Copy, Eq)
-enum Scope { Files, All }
+enum Scope {
+    Files,
+    All,
+    // At the start: what the first screen needs, and then the rest.
+    First,
+    Rest,
+}
 
 fn App.take_status(mut app: App, said: Result<str, str>) needs { std.sys.Process, std.sys.Fs } {
     match said {
@@ -41,9 +47,13 @@ fn App.take_status(mut app: App, said: Result<str, str>) needs { std.sys.Process
 /// With `.Files` it leaves the commits, the branches and the rest as they are.
 fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process, std.sys.Fs } {
     let key: str = if app.select_next.is_empty() { app.selected_key() } else { std.mem.take(mut app.select_next) }
-    b.count_lines(app.root)
-    let cmds: Vec<Vec<str>> = [status_args()]
-    if scope == .All {
+    let lists: bool = scope == .All || scope == .Rest
+    let cmds: Vec<Vec<str>> = []
+    if scope != .Rest {
+        b.count_lines(app.root)
+        if scope != .First || b.status.is_empty() { cmds.push(status_args()) }
+    }
+    if lists {
         let own: u64 = if app.in_log() { app.log.limit } else { app.commit_limit }
         append(
             mut cmds,
@@ -62,28 +72,33 @@ fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process
         )
     }
     if app.staged_before is .Some(_) { cmds.push(["write-tree"]) }
-    let said: Vec<Result<str, str>> = git_at_once(app.root, cmds)
+    let said: Vec<Result<str, str>> = []
+    for child in move std.mem.take(mut b.status) { said.push(answer_of(move child)) }
+    append(mut said, git_at_once(app.root, cmds))
     if app.staged_before is .Some(was) {
         if undo_staging(was, or_empty(said[said.len() - 1]).trim()) is .Some(u) { app.undos.push(u) }
         app.staged_before = .None
     }
-    app.take_status(said[0])
-    if scope == .All {
-        app.stashes = parse_stashes(or_empty(said[1]))
-        app.commits = commits_of(or_empty(said[2]), or_empty(said[3]))
+    if scope != .Rest { app.take_status(said[0]) }
+    if lists {
+        let n: u64 = if scope == .Rest { 0 } else { 1 }
+        app.stashes = parse_stashes(or_empty(said[n]))
+        app.commits = commits_of(or_empty(said[n + 1]), or_empty(said[n + 2]))
         app.load_log()
-        app.branches = parse_branches(or_empty(said[4]))
-        app.remotes = parse_remotes(or_empty(said[5]), app.branches)
-        app.tags = parse_tags(or_empty(said[6]))
-        app.worktrees = parse_worktrees(or_empty(said[7]), app.root)
-        app.submodules = load_submodules(app.root, or_empty(said[8]))
-        app.servers = parse_servers(or_empty(said[9]))
-        app.context = std.num.parse_u64(or_empty(said[10]).trim()) ?? 3
+        app.branches = parse_branches(or_empty(said[n + 3]))
+        app.remotes = parse_remotes(or_empty(said[n + 4]), app.branches)
+        app.tags = parse_tags(or_empty(said[n + 5]))
+        app.worktrees = parse_worktrees(or_empty(said[n + 6]), app.root)
+        app.submodules = load_submodules(app.root, or_empty(said[n + 7]))
+        app.servers = parse_servers(or_empty(said[n + 8]))
+        app.context = std.num.parse_u64(or_empty(said[n + 9]).trim()) ?? 3
     }
     // Staging changes no counts, and after an edit they may come a moment later.
-    b.take_counts(mut app, if scope == .All { COUNT_NS } else { 0 })
-    app.merges.retain({ m => app.files.any({ f => f.path == m.path && f.conflicted() }) })
-    app.merge = .None
+    b.take_counts(mut app, if scope == .Files { 0 } else { COUNT_NS })
+    if scope != .Rest {
+        app.merges.retain({ m => app.files.any({ f => f.path == m.path && f.conflicted() }) })
+        app.merge = .None
+    }
     app.rebuild(key)
 }
 
@@ -251,6 +266,36 @@ fn App.first_commands(app: App) -> Vec<Vec<str>> {
         .Folder => files_commands(app.files, first_of(app.files_in_folder(app.cursor)), look),
         _ => [],
     }
+}
+
+/// The same for the row after this one, or before it with `up`. Nothing for what can change unseen, like a branch.
+fn App.next_commands(mut app: App, up: bool) -> Vec<Vec<str>> {
+    let at: u64 = app.cursor
+    app.move_in_group(if up { -1 } else { 1 })
+    let known: bool = app.cursor != at && (app.rows[app.cursor].kind == .File || app.rows[app.cursor].kind == .Commit)
+    let v: Vec<Vec<str>> = if known { app.first_commands() } else { [] }
+    app.cursor = at
+    v
+}
+
+/// Changes when the answers to `cmds` may: with the index, HEAD and the files after `--`. Empty if nobody can tell.
+fn App.stamp(app: App, cmds: Vec<Vec<str>>) -> str needs { std.sys.Fs } {
+    let paths: Vec<str> = [std.path.join(app.git_dir, "index"), std.path.join(app.git_dir, "logs/HEAD")]
+    for c in cmds {
+        if c.find_index({ a => a == "--" }) is .Some(n) {
+            for p in c[n + 1..] { if p != "/dev/null" { paths.push(std.path.join(app.root, p)) } }
+        }
+    }
+    let v: str = ""
+    for p in paths {
+        try {
+            let s: std.sys.Stat = std.sys.Fs.stat(p)?
+            // A submodule, whose own files can change.
+            if s.kind == .Dir { return "" }
+            v.push("$p ${s.modified.ns} ${s.changed.ns} ${s.len} ${s.inode}\n")
+        } catch { std.sys.IoError { .. } => v.push("$p -\n") }
+    }
+    v
 }
 
 /// Changes when the right side has to show something else.
