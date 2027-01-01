@@ -90,6 +90,10 @@ pub struct Log {
     limit: u64 = COMMIT_LIMIT,
 }
 
+/// What a selected branch shows: its commits, or what one of the two branches has that the other does not.
+@derive(Copy, Eq)
+pub enum Compare { Off, Mine, Theirs }
+
 pub struct Blame { path: str = "", rev: str = "", at: u64 = 0 }
 
 pub struct App {
@@ -101,6 +105,7 @@ pub struct App {
     commit_limit: u64 = COMMIT_LIMIT,
     log: Log = Log {},
     blame: Blame = Blame {},
+    compare: Compare = Compare.Off,
     branches: Vec<Branch> = [],
     remotes: Vec<Remote> = [],
     view: View = View.Work,

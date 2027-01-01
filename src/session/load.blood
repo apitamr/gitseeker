@@ -75,23 +75,37 @@ fn App.add_following_files(mut app: App) needs { std.sys.Process } {
     }
 }
 
+fn App.branch_side(app: App, ref: str, name: str) -> Vec<DiffLine> needs { std.sys.Process } {
+    let own: str = if app.head.upstream.is_empty() && branch_of(app.root).is_empty() {
+        "HEAD"
+    } else {
+        "refs/heads/${app.head.branch}"
+    }
+    if app.compare == .Off { return branch_log(app.root, ref, name) }
+    if ref == own { return [note_line(.Title, "You are on $name. Select another branch to compare it with")] }
+    if app.compare == .Mine { branch_diff(app.root, ref, own, app.fill_lines) }
+    else { branch_diff(app.root, own, ref, app.fill_lines) }
+}
+
 fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     if app.in_blame() { return load_blame(app.root, app.blame.rev, app.blame.path) }
     let i: u64 = app.rows[app.cursor].i
     match app.rows[app.cursor].kind {
         .File => file_diff(app.root, app.files[i], i, app.fill_lines),
         .Folder => folder_diff(app),
-        .Stash => stash_diff(app.root, app.stashes[i]),
+        .Stash => stash_diff(app.root, app.stashes[i], app.fill_lines),
         .Commit => commit_diff(app.root, app.commit_at(i).hash, app.commit_at(i).paths, app.fill_lines),
-        .Branch => branch_log(app.root, "refs/heads/${app.branches[i].name}", app.branches[i].name),
-        .Remote => branch_log(app.root, "refs/remotes/${app.remotes[i].name}", app.remotes[i].name),
+        .Branch => app.branch_side("refs/heads/${app.branches[i].name}", app.branches[i].name),
+        .Remote => app.branch_side("refs/remotes/${app.remotes[i].name}", app.remotes[i].name),
         .Heading => [],
     }
 }
 
 /// Changes when the right side has to show something else.
 fn App.shown_key(app: App) -> str {
-    if app.in_blame() { "${app.selected_key()} blame ${app.blame.path}" } else { app.selected_key() }
+    let key: str = app.selected_key()
+    if app.in_blame() { return "$key blame ${app.blame.path}" }
+    match app.compare { .Off => key, .Mine => "$key mine", .Theirs => "$key theirs" }
 }
 
 fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {

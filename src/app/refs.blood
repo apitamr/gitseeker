@@ -16,6 +16,7 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
         ' ' => .Run { cmds: [["switch", name.clone()]] },
         'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
         'r' => app.rebase_onto(name),
+        '=' => app.next_comparison(),
         'o' => app.open_log(Log { rev: "refs/heads/$name", name: name.clone() }),
         'M' => app.confirm(
             "Merge $name into the current branch?",
@@ -37,7 +38,7 @@ fn App.on_remote_key(mut app: App, code: u32, r: Remote) -> Act {
         ' ' => .Run { cmds: [["switch", "-c", r.branch.clone(), "--track", r.name.clone()]] },
         'd' => app.delete_on_server(r),
         'o' => app.open_log(Log { rev: "refs/remotes/${r.name}", name: r.name.clone() }),
-        'M' | 'r' => app.on_branch_key(code, r.name),
+        'M' | 'r' | '=' => app.on_branch_key(code, r.name),
         _ => .None,
     }
 }
@@ -70,4 +71,9 @@ fn App.pull(mut app: App) -> Act {
         "Pull? That brings back the commits you changed. To replace them on the server, press n and then P.",
         act,
     )
+}
+
+fn App.next_comparison(mut app: App) -> Act {
+    app.compare = match app.compare { .Off => .Mine, .Mine => .Theirs, .Theirs => .Off }
+    .None
 }

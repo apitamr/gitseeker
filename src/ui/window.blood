@@ -151,6 +151,17 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         ],
         .Branch => [
             hint("space", "check out", ' '),
+            hint(
+                "=",
+                if app.compare == .Mine {
+                    "the other way"
+                } else if app.compare == .Theirs {
+                    "its log"
+                } else {
+                    "compare"
+                },
+                '=',
+            ),
             hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
@@ -159,6 +170,17 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         ],
         .Remote => [
             hint("space", "check out", ' '),
+            hint(
+                "=",
+                if app.compare == .Mine {
+                    "the other way"
+                } else if app.compare == .Theirs {
+                    "its log"
+                } else {
+                    "compare"
+                },
+                '=',
+            ),
             hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
             hint("r", "rebase onto", 'r'),
@@ -177,7 +199,9 @@ fn App.footer_hints(app: App) -> Vec<Hint> {
         app.item_hints()
     }
     if !app.in_diff && !app.head.busy.is_empty() { keys.push(hint("X", "cancel ${app.head.busy}", 'X')) }
-    if app.view != .Branches && app.merge is .None && !app.in_blame() { keys.push(hint("v", "style", 'v')) }
+    if (app.view != .Branches || app.compare != .Off) && app.merge is .None && !app.in_blame() {
+        keys.push(hint("v", "style", 'v'))
+    }
     if !app.in_diff || !app.three_way { keys.push(hint("/", if app.in_diff { "find" } else { "seek" }, '/')) }
     keys
 }

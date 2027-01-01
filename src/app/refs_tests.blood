@@ -49,3 +49,12 @@ test "push: replaces a rewritten branch after yes, and never one with new commit
     }
     assert args == ["push", "--force-with-lease", "--force-if-includes", "origin", "HEAD:refs/heads/a/b"]
 }
+
+test "compare: = goes one way, the other way, and back to the log" {
+    let app: App = app_with([])
+    app.branches = [Branch { current: true, name: "main", track: "" }]
+    app.open_view(.Branches)
+    for want in [Compare.Mine, Compare.Theirs, Compare.Off] {
+        assert app.on_event(key('=')) is .None && app.compare == want
+    }
+}

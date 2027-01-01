@@ -58,8 +58,8 @@ gitseeker PATH
 | Commit message | `tab` title or description, `enter` in the title or `ctrl-s` commits, `esc` keeps what you wrote for the next `c` |
 | Commits | `space` check out, `t` revert; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop |
 | Shelved | `space` apply, `u` unshelve (apply and remove), `d` drop |
-| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `d` delete, `M` merge into current, `r` rebase the current one onto it |
-| On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M` and `r` as above, `d` delete for everyone |
+| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `d` delete, `M` merge into current, `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way |
+| On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r` and `=` as above, `d` delete for everyone |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it |
 | Anywhere | `z` undo, `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 
