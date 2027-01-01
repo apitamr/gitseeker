@@ -6,7 +6,7 @@
 
 A terminal UI for git with vim keys. It shows what needs you now, reads diffs side by side, and works inside Neovim.
 
-![Changed files on the left, and the old and the new code side by side, linked by curves](docs/screenshot.png)
+![Changed files on the left, and the old and the new code side by side, linked by curves](docs/side-by-side.png)
 
 - **Side by side diffs** that read on without gaps: a change bends from its old place to its new one. Three other styles are a key away.
 - **Stage a file, a folder, a change or a single line.** The circle fills as you stage: `○`, `◐`, `●`.
