@@ -7,13 +7,17 @@ pub enum LineKind { Title, Text, Stat, File, Hunk, Same, Add, Del, Graph, Blame 
 
 pub struct Origin { hash: str, author: str, age: str }
 
+/// Half the size of `syntax.Span`, as a large diff has hundreds of thousands.
+@derive(Copy)
+pub struct Span { start: u32, end: u32, tone: syntax.Tone }
+
 /// `no` is the line number in its own file and `other` the one across. `at` is the number in the diff it is staged
 /// from, if that is another. `origin` is the commit of a line in a blame. `from..to` is the part that was edited. With `more` it continues the line above.
 pub struct DiffLine {
-    kind: LineKind, no: u64 = 0, other: u64 = 0, text: str, spans: Vec<syntax.Span> = [],
+    kind: LineKind, no: u64 = 0, other: u64 = 0, text: str, spans: Vec<Span> = [],
     from: u64 = 0, to: u64 = 0, removed: u64 = 0, no_eol: bool = false,
     owner: Option<u64> = Option<u64>.None, staged: bool = false,
-    more: bool = false, indent: u64 = 0, at: u64 = 0, origin: Option<Origin> = Option<Origin>.None,
+    more: bool = false, indent: u64 = 0, at: u64 = 0, origin: Option<Box<Origin>> = Option<Box<Origin>>.None,
 }
 
 /// Lines `from..mid` were replaced by `mid..to`. `row` and `rows` are its place on the screen.
@@ -57,10 +61,10 @@ fn language(path: str) -> str {
     }
 }
 
-fn lex(mut lexer: syntax.Lexer, line: str) -> Vec<syntax.Span> {
+fn lex(mut lexer: syntax.Lexer, line: str) -> Vec<Span> {
     let v: Vec<syntax.Span> = []
     syntax.lex_line(mut lexer, line, mut v)
-    v
+    v.map({ s => Span { start: s.start.to_u32(), end: s.end.to_u32(), tone: s.tone } })
 }
 
 fn changed_words(a: str, b: str) -> Option<(u64, u64, u64)> {
@@ -107,16 +111,16 @@ fn Parser.ends_blank(p: Parser) -> bool { !p.lines.is_empty() && p.lines[p.lines
 fn Parser.code_line(mut p: Parser, l: str) {
     let text: str = if l.is_char_boundary(1) { l[1..l.len()].clone() } else { l.clone() }
     if l.starts_with("+") {
-        let spans: Vec<syntax.Span> = lex(mut p.new_lexer, text)
+        let spans: Vec<Span> = lex(mut p.new_lexer, text)
         p.lines.push(DiffLine { kind: .Add, no: p.new_no, other: p.old_no, text, spans })
         p.lines[p.file].no += 1
     } else if l.starts_with("-") {
-        let spans: Vec<syntax.Span> = lex(mut p.old_lexer, text)
+        let spans: Vec<Span> = lex(mut p.old_lexer, text)
         p.lines.push(DiffLine { kind: .Del, no: p.old_no, other: p.new_no, text, spans })
         p.lines[p.file].removed += 1
     } else {
         let _ = lex(mut p.old_lexer, text)
-        let spans: Vec<syntax.Span> = lex(mut p.new_lexer, text)
+        let spans: Vec<Span> = lex(mut p.new_lexer, text)
         p.lines.push(DiffLine { kind: .Same, no: p.new_no, other: p.old_no, text, spans })
     }
     if !l.starts_with("+") {
@@ -131,7 +135,11 @@ fn Parser.code_line(mut p: Parser, l: str) {
 
 fn Parser.start_file(mut p: Parser, l: str) {
     p.in_diff = true
-    if !p.lines.is_empty() && p.lines[p.lines.len() - 1].kind != .Title && !p.ends_blank() { p.add(.Text, "") }
+    if !p.lines.is_empty() {
+        let last: LineKind = p.lines[p.lines.len() - 1].kind
+        // An empty line of code separates no files, and may be hidden later.
+        if last != .Title && (last != .Text || !p.ends_blank()) { p.add(.Text, "") }
+    }
     let path: str = diff_path(l)
     p.old_lexer = syntax.start(language(path))
     p.new_lexer = syntax.start(language(path))
@@ -197,12 +205,17 @@ pub fn parse_diff(text: str) -> Vec<DiffLine> {
     lines
 }
 
-fn fold_line(mut out: Vec<DiffLine>, hidden: Vec<DiffLine>) {
-    let name: str = ""
-    for l in hidden { if !l.text.is_empty() && std.text.is_ascii_alpha(l.text.byte(0)) { name = l.text.clone() } }
-    let last: u64 = std.u64.saturating_sub(out.len(), 1)
-    if out.is_empty() || out[last].kind != .Hunk { out.push(DiffLine { kind: .Hunk, text: name }) }
-    else if !name.is_empty() { out[last].text = name }
+/// The name git puts on a hunk: the last line above it that starts with a letter, as that of a function does.
+fn name_after(name: str, l: DiffLine) -> Option<str> {
+    match l.kind {
+        .File => .Some(""),
+        .Hunk => .Some(l.text.clone()),
+        .Same | .Del if !l.text.is_empty() && name != l.text => {
+            let c: u8 = l.text.byte(0)
+            if std.text.is_ascii_alpha(c) || c == '_' || c == '$' { .Some(l.text.clone()) } else { .None }
+        },
+        _ => .None,
+    }
 }
 
 fn leaves_hole(c: Change, fill: u64) -> bool {
@@ -210,45 +223,63 @@ fn leaves_hole(c: Change, fill: u64) -> bool {
     fill > 0 && 4 * (std.num.max<u64>(old, new) - std.num.min<u64>(old, new)) >= fill
 }
 
-const CONTEXT: u64 = 3
-
 /// A gap this small is shown: both sides have to line up again at a fold, which can take more rows than it saves.
 const SMALL_GAP: u64 = 3
 
-/// Keeps the extra context only where a long change would leave the other side empty.
-fn trim_context(v: Vec<DiffLine>, fill: u64) -> Vec<DiffLine> {
-    let out: Vec<DiffLine> = []
+/// The unchanged lines to hide, and whether a change follows them. Those around a change stay, and more of them where a long change would leave the
+/// other side empty.
+fn lines_to_hide(v: Vec<DiffLine>, look: Look) -> Vec<(u64, u64, bool)> {
+    let out: Vec<(u64, u64, bool)> = []
     let all: Vec<Change> = changes(v)
     let (i, next, after) = (0u64, 0u64, 0u64)
     while i < v.len() {
         if next < all.len() && all[next].from == i {
-            append(mut out, v[i..all[next].to].to_vec())
-            after = if leaves_hole(all[next], fill) { fill } else { CONTEXT }
+            after = if leaves_hole(all[next], look.fill) { look.fill } else { look.context }
             i = all[next].to
             next += 1
             continue
         }
         if v[i].kind != .Same {
-            out.push(v[i].clone())
             after = 0
             i += 1
             continue
         }
         let to: u64 = i
         while to < v.len() && v[to].kind == .Same { to += 1 }
-        let before: u64 = if next < all.len() && all[next].from == to { CONTEXT } else { 0 }
-        if to - i <= after + before + SMALL_GAP {
-            append(mut out, v[i..to].to_vec())
+        let followed: bool = next < all.len() && all[next].from == to
+        let before: u64 = if followed { look.context } else { 0 }
+        let between: bool = followed && i > 0 && v[i - 1].kind != .Hunk && v[i - 1].kind != .File
+        if to - i > after + before + if between {
+            SMALL_GAP
         } else {
-            append(mut out, v[i..i + after].to_vec())
-            if before > 0 { fold_line(mut out, v[i..to - before].to_vec()) }
-            append(mut out, v[to - before..to].to_vec())
-        }
+            0
+        } { out.push((i + after, to - before, followed)) }
         i = to
     }
     out
 }
 
-fn append<T>(mut v: Vec<T>, move more: Vec<T>) { for x in move more { v.push(x) } }
+fn trim_context(move v: Vec<DiffLine>, look: Look) -> Vec<DiffLine> {
+    let hidden: Vec<(u64, u64, bool)> = lines_to_hide(v, look)
+    let out: Vec<DiffLine> = []
+    let (k, next) = (0u64, 0u64)
+    let name: str = ""
+    for l in move v {
+        k += 1
+        if name_after(name, l) is .Some(n) { name = n }
+        if next == hidden.len() || k <= hidden[next].0 {
+            out.push(move l)
+            continue
+        }
+        if k < hidden[next].1 { continue }
+        if hidden[next].2 {
+            let last: u64 = std.u64.saturating_sub(out.len(), 1)
+            if out.is_empty() || out[last].kind != .Hunk { out.push(note_line(.Hunk, name)) }
+            else { out[last].text = name.clone() }
+        }
+        next += 1
+    }
+    out
+}
 
-fn has_hole(v: Vec<DiffLine>, fill: u64) -> bool { changes(v).any({ c => leaves_hole(c, fill) }) }
+fn append<T>(mut v: Vec<T>, move more: Vec<T>) { for x in move more { v.push(x) } }

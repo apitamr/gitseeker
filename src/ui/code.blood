@@ -169,15 +169,15 @@ fn App.mark_found(app: App, mut grid: terminal.Grid, x: u64, y: u64, end: u64, l
 
 fn App.paint_code(app: App, mut grid: terminal.Grid, l: DiffLine, x: u64, y: u64, end: u64, hot: u32) {
     let at: u64 = x + l.indent
-    let spans: Vec<syntax.Span> = if l.spans.is_empty() {
-        [syntax.Span { start: 0, end: l.text.len(), tone: .Plain }]
+    let spans: Vec<Span> = if l.spans.is_empty() {
+        [Span { start: 0, end: l.text.len().to_u32(), tone: .Plain }]
     } else {
         l.spans.clone()
     }
     for s in spans {
         for part in [(0u64, l.from, false), (l.from, l.to, true), (l.to, l.text.len(), false)] {
-            let lo: u64 = std.num.max<u64>(s.start, part.0)
-            let hi: u64 = std.num.min<u64>(s.end, part.1)
+            let lo: u64 = std.num.max<u64>(s.start.to_u64(), part.0)
+            let hi: u64 = std.num.min<u64>(s.end.to_u64(), part.1)
             if lo >= hi { continue }
             if at >= end {
                 let _ = put(mut grid, end - 1, y, end, "…", fg(app.theme.muted))
@@ -228,7 +228,8 @@ fn App.paint_blame(app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64) {
         let _ = put(mut grid, r.x, y, end, "▌", fg(theme.accent))
     }
     let code: u64 = x + if r.w >= 70 { 32 } else { 15 }
-    let .Some(o) = l.origin else { return }
+    let .Some(boxed) = l.origin else { return }
+    let o: Origin = boxed.get()
     if y == r.y || app.origin_at(i - 1) != o.hash {
         if o.hash == UNCOMMITTED { let _ = put(mut grid, x, y, code - 8, "not committed", fg(theme.yellow)) } else {
             let at: u64 = put(mut grid, x, y, end, o.hash[0..7], fg(theme.faint)) + 1

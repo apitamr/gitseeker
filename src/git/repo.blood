@@ -78,7 +78,17 @@ pub fn parse_status(out: str) -> (Head, Vec<File>) {
     (head, files)
 }
 
+fn set_stats(mut files: Vec<File>, counts: Map<str, (u64, u64)>) {
+    for f in mut files {
+        let (added, removed) = counts.get(f.path) ?? (0, 0)
+        f.added = added
+        f.removed = removed
+    }
+}
+
+/// Files that `out` does not name have no counted lines.
 pub fn add_stats(mut files: Vec<File>, out: str) {
+    let counts: Map<str, (u64, u64)> = Map.new<str, (u64, u64)>()
     let parts: Vec<str> = out.split(NUL)
     let i: u64 = 0
     while i < parts.len() {
@@ -90,13 +100,16 @@ pub fn add_stats(mut files: Vec<File>, out: str) {
             path = parts[i + 1].clone()
             i += 2
         }
-        for k in 0..files.len() {
-            if files[k].path == path {
-                files[k].added = std.num.parse_u64(f[0]) ?? 0
-                files[k].removed = std.num.parse_u64(f[1]) ?? 0
-            }
-        }
+        let _ = counts.insert(path, (std.num.parse_u64(f[0]) ?? 0, std.num.parse_u64(f[1]) ?? 0))
     }
+    set_stats(mut files, counts)
+}
+
+/// Keeps the counts of `old` until git has counted again.
+pub fn keep_stats(mut files: Vec<File>, old: Vec<File>) {
+    let counts: Map<str, (u64, u64)> = Map.new<str, (u64, u64)>()
+    for f in old { let _ = counts.insert(f.path.clone(), (f.added, f.removed)) }
+    set_stats(mut files, counts)
 }
 
 fn records(out: str, n: u64) -> Vec<Vec<str>> {
@@ -159,58 +172,56 @@ fn was_rewritten(root: str, h: Head) -> bool needs { std.sys.Process } {
         git_or_empty(root, ["log", "-g", "--format=%H", "refs/heads/${h.branch}", "--"]).lines().contains(there)
 }
 
-fn load_status(root: str) -> Result<(Head, Vec<File>), str> needs { std.sys.Process } {
-    match git(root, ["--no-optional-locks", "status", "--porcelain=v1", "-b", "-z", "--untracked-files=all"]) {
-        .Ok(out) => {
-            let (head, files) = parse_status(out)
-            files.sort_by_key({ f => f.path.clone() })
-            head.rewritten = was_rewritten(root, head)
-            add_stats(mut files, git_or_empty(root, ["diff", "--no-ext-diff", "--numstat", "-z", "HEAD"]))
-            .Ok((head, files))
-        },
-        .Err(e) => .Err(e),
-    }
+fn status_args() -> Vec<str> {
+    ["--no-optional-locks", "status", "--porcelain=v1", "-b", "-z", "--untracked-files=all"]
 }
 
-fn load_branches(root: str) -> Vec<Branch> needs { std.sys.Process } {
-    parse_branches(git_or_empty(
-        root,
-        [
-            "for-each-ref",
-            "--sort=-HEAD",
-            "--sort=-committerdate",
-            "--format=%(HEAD)%00%(refname:lstrip=2)%00%(upstream:track,nobracket)%00%(upstream:lstrip=2)",
-            "refs/heads",
-        ],
-    ))
+/// Takes no lock, as this can still run when the next command starts.
+fn stats_args() -> Vec<str> {
+    ["-c", "diff.autoRefreshIndex=false", "diff", "--no-ext-diff", "--numstat", "-z", "HEAD"]
 }
 
-fn load_commits(root: str, limit: u64, rev: str) -> Vec<Commit> needs { std.sys.Process } {
-    let all: Vec<Commit> = parse_commits(git_or_empty(
-        root,
-        [
-            "log",
-            "--no-color",
-            "--no-show-signature",
-            "-n",
-            "$limit",
-            "--format=%H%x00%h%x00%an%x00%ar%x00%s",
-            rev.clone(),
-            "--",
-        ],
-    ))
-    let unpushed: Set<str> = Set.new<str>()
-    for h in git_or_empty(root, ["rev-list", "-n", "$limit", rev.clone(), "--not", "--remotes"]).lines() {
-        let _ = unpushed.insert(h.clone())
-    }
-    for c in mut all { c.pushed = !unpushed.contains(c.hash) }
+fn stash_args() -> Vec<str> { ["stash", "list", "--no-color", "--format=%gd%x00%gs"] }
+
+fn branch_args() -> Vec<str> {
+    [
+        "for-each-ref",
+        "--sort=-HEAD",
+        "--sort=-committerdate",
+        "--format=%(HEAD)%00%(refname:lstrip=2)%00%(upstream:track,nobracket)%00%(upstream:lstrip=2)",
+        "refs/heads",
+    ]
+}
+
+fn log_args(limit: u64, rev: str) -> Vec<str> {
+    [
+        "log",
+        "--no-color",
+        "--no-show-signature",
+        "-n",
+        "$limit",
+        "--format=%H%x00%h%x00%an%x00%ar%x00%s",
+        rev.clone(),
+        "--",
+    ]
+}
+
+fn unpushed_args(limit: u64, rev: str) -> Vec<str> { ["rev-list", "-n", "$limit", rev.clone(), "--not", "--remotes"] }
+
+/// From what git answers to `log_args` and `unpushed_args`.
+pub fn commits_of(log: str, unpushed: str) -> Vec<Commit> {
+    let own: Set<str> = Set.new<str>()
+    for h in unpushed.lines() { let _ = own.insert(h.clone()) }
+    let all: Vec<Commit> = parse_commits(log)
+    for c in mut all { c.pushed = !own.contains(c.hash) }
     let v: Vec<Commit> = all.filter({ c => !c.pushed })
     append(mut v, all.filter({ c => c.pushed }))
     v
 }
 
-fn load_stashes(root: str) -> Vec<Stash> needs { std.sys.Process } {
-    parse_stashes(git_or_empty(root, ["stash", "list", "--no-color", "--format=%gd%x00%gs"]))
+fn load_commits(root: str, limit: u64, rev: str) -> Vec<Commit> needs { std.sys.Process } {
+    let said: Vec<Result<str, str>> = git_at_once(root, [log_args(limit, rev), unpushed_args(limit, rev)])
+    commits_of(or_empty(said[0]), or_empty(said[1]))
 }
 
 /// Leaves out the branches that a local one follows, and names such as `origin/HEAD` that only point to another.
@@ -224,9 +235,13 @@ pub fn parse_remotes(out: str, local: Vec<Branch>) -> Vec<Remote> {
     v
 }
 
-fn load_remotes(root: str, local: Vec<Branch>) -> Vec<Remote> needs { std.sys.Process } {
-    let format: str = "--format=%(refname:lstrip=2)%00%(refname:lstrip=3)%00%(committerdate:relative)%00%(symref)"
-    parse_remotes(git_or_empty(root, ["for-each-ref", "--sort=-committerdate", format, "refs/remotes"]), local)
+fn remote_args() -> Vec<str> {
+    [
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname:lstrip=2)%00%(refname:lstrip=3)%00%(committerdate:relative)%00%(symref)",
+        "refs/remotes",
+    ]
 }
 
 /// The names a file had in each commit that changed it: two in the one that moved it.
@@ -251,9 +266,10 @@ fn load_file_commits(root: str, limit: u64, rev: str, path: str) -> Vec<Commit> 
     append(mut names, move log)
     append(mut names, ["--name-status", "--format=%x01%H"])
     append(mut names, move end)
-    let paths: Vec<(str, Vec<str>)> = paths_by_commit(git_or_empty(root, names))
-    let v: Vec<Commit> = parse_commits(git_or_empty(root, list))
-    let unpushed: Vec<str> = git_or_empty(root, ["rev-list", rev.clone(), "--not", "--remotes"]).lines()
+    let said: Vec<Result<str, str>> = git_at_once(root, [names, list, ["rev-list", rev.clone(), "--not", "--remotes"]])
+    let paths: Vec<(str, Vec<str>)> = paths_by_commit(or_empty(said[0]))
+    let v: Vec<Commit> = parse_commits(or_empty(said[1]))
+    let unpushed: Vec<str> = or_empty(said[2]).lines()
     for i in 0..v.len() {
         v[i].pushed = !unpushed.contains(v[i].hash)
         if i < paths.len() && paths[i].0 == v[i].hash { v[i].paths = paths[i].1.clone() }
@@ -268,7 +284,12 @@ pub fn parse_tags(out: str) -> Vec<Tag> {
 }
 
 /// shortcut: only the newest 1000, as all of them are drawn from one list; load more if older ones are missed.
-fn load_tags(root: str) -> Vec<Tag> needs { std.sys.Process } {
-    let format: str = "--format=%(refname:lstrip=2)%00%(objectname)%00%(*objectname)%00%(creatordate:relative)"
-    parse_tags(git_or_empty(root, ["for-each-ref", "--count=1000", "--sort=-creatordate", format, "refs/tags"]))
+fn tag_args() -> Vec<str> {
+    [
+        "for-each-ref",
+        "--count=1000",
+        "--sort=-creatordate",
+        "--format=%(refname:lstrip=2)%00%(objectname)%00%(*objectname)%00%(creatordate:relative)",
+        "refs/tags",
+    ]
 }

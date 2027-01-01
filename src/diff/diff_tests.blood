@@ -34,14 +34,14 @@ test "context: a long addition keeps what fills the other side, the rest is as u
     for i in 0..10u64 { text = "$text+more$i\n" }
     for i in 31..60u64 { text = "$text line$i\n" }
     let all: Vec<DiffLine> = parse_diff(text)
-    let v: Vec<DiffLine> = trim_context(all, 20)
+    let v: Vec<DiffLine> = trim_context(all.clone(), Look { fill: 20 })
     assert changes(v).len() == 2
     assert v[1].kind == .Hunk && v[1].text == "line7"
     assert v[2].text == "line8" && v[5].text == "old" && v[9].text == "line14"
     assert v[10].kind == .Hunk && v[10].text == "line27"
     assert v[11].text == "line28" && v[11].no == 28
     assert v.len() == 14 + 10 + 20 && v[v.len() - 1].text == "line50"
-    assert trim_context(all, 80).len() == 14 + 10 + 3
+    assert trim_context(all, Look { fill: 80 }).len() == 14 + 10 + 3
 }
 
 test "context: a gap of three lines is shown, and a longer one is folded" {
@@ -50,7 +50,21 @@ test "context: a gap of three lines is shown, and a longer one is folded" {
         for i in 0..gap { text = "$text line$i\n" }
         text = "$text+second\n"
         for i in gap..20 { text = "$text line$i\n" }
-        let v: Vec<DiffLine> = trim_context(parse_diff(text), 60)
+        let v: Vec<DiffLine> = trim_context(parse_diff(text), Look { fill: 60 })
         assert v.any({ l => l.kind == .Hunk }) == (gap == 10)
     }
+}
+
+test "context: hidden lines leave the name of a fold and the space before the next file" {
+    let text: str = "diff --git a/x b/x\n@@ -1,28 +1,28 @@\n"
+    for i in 1..9u64 { text = "$text line$i\n" }
+    text = "$text fn here\n  a\n  b\n  c\n-  old\n+  new\n"
+    for i in 0..14u64 { text = "$text   more$i\n" }
+    let v: Vec<DiffLine> = trim_context(
+        parse_diff("$text \ndiff --git a/y b/y\n@@ -1 +1 @@\n-1\n+2\n"),
+        Look { fill: 20 },
+    )
+    assert v[1].kind == .Hunk && v[1].text == "fn here"
+    let y: u64 = v.find_index({ l => l.kind == .File && l.text == "y" }) ?? 0
+    assert v[y - 1].kind == .Text && v[y - 1].text.is_empty() && v[y - 2].text == "  more2"
 }

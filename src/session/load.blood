@@ -1,8 +1,8 @@
 namespace gitseeker
 
-fn App.load_commits(mut app: App) needs { std.sys.Process } {
-    let own: u64 = if app.in_log() { app.log.limit } else { app.commit_limit }
-    app.commits = load_commits(app.root, own, "HEAD")
+const FULL_EVERY: u64 = 6
+
+fn App.load_log(mut app: App) needs { std.sys.Process } {
     if !app.in_log() { return }
     app.log.commits = if app.log.path.is_empty() {
         load_commits(app.root, app.commit_limit, app.log.rev)
@@ -11,28 +11,81 @@ fn App.load_commits(mut app: App) needs { std.sys.Process } {
     }
 }
 
-fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
-    let key: str = if app.select_next.is_empty() { app.selected_key() } else { std.mem.take(mut app.select_next) }
-    match load_status(app.root) {
-        .Ok(s) => {
-            let (head, files) = s
+@derive(Copy, Eq)
+enum Scope { Files, All }
+
+fn App.take_status(mut app: App, said: Result<str, str>) needs { std.sys.Process, std.sys.Fs } {
+    match said {
+        .Ok(out) => {
+            let (head, files) = parse_status(out)
+            files.sort_by_key({ f => f.path.clone() })
+            keep_stats(mut files, app.files)
+            head.rewritten = was_rewritten(app.root, head)
+            head.busy = busy_in(app.git_dir)
             app.head = head
             app.files = files
-            app.head.busy = busy_in(app.git_dir)
         },
-        .Err(e) => { app.message = e },
+        .Err(e) => { app.message = e.clone() },
     }
-    app.stashes = load_stashes(app.root)
-    app.load_commits()
-    app.branches = load_branches(app.root)
-    app.remotes = load_remotes(app.root, app.branches)
-    app.tags = load_tags(app.root)
+}
+
+/// With `.Files` it leaves the commits, the branches and the rest as they are.
+fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process, std.sys.Fs } {
+    let key: str = if app.select_next.is_empty() { app.selected_key() } else { std.mem.take(mut app.select_next) }
+    b.count_lines(app.root)
+    let cmds: Vec<Vec<str>> = [status_args()]
+    if scope == .All {
+        let own: u64 = if app.in_log() { app.log.limit } else { app.commit_limit }
+        append(
+            mut cmds,
+            [
+                stash_args(),
+                log_args(own, "HEAD"),
+                unpushed_args(own, "HEAD"),
+                branch_args(),
+                remote_args(),
+                tag_args(),
+                ["config", "--get", "--type=int", "diff.context"],
+            ],
+        )
+    }
+    if app.staged_before is .Some(_) { cmds.push(["write-tree"]) }
+    let said: Vec<Result<str, str>> = git_at_once(app.root, cmds)
+    if app.staged_before is .Some(was) {
+        if undo_staging(was, or_empty(said[said.len() - 1]).trim()) is .Some(u) { app.undos.push(u) }
+        app.staged_before = .None
+    }
+    app.take_status(said[0])
+    if scope == .All {
+        app.stashes = parse_stashes(or_empty(said[1]))
+        app.commits = commits_of(or_empty(said[2]), or_empty(said[3]))
+        app.load_log()
+        app.branches = parse_branches(or_empty(said[4]))
+        app.remotes = parse_remotes(or_empty(said[5]), app.branches)
+        app.tags = parse_tags(or_empty(said[6]))
+        app.context = std.num.parse_u64(or_empty(said[7]).trim()) ?? 3
+    }
+    // Staging changes no counts, and after an edit they may come a moment later.
+    b.take_counts(mut app, if scope == .All { COUNT_NS } else { 0 })
     app.merges.retain({ m => app.files.any({ f => f.path == m.path && f.conflicted() }) })
     app.merge = .None
     app.rebuild(key)
 }
 
-fn App.look(app: App) -> Look { Look { fill: app.fill_lines, no_space: app.no_space } }
+/// Reads everything if a branch, a tag or the like has moved, and every `FULL_EVERY` times for the ages.
+fn refresh(mut app: App, mut b: Background) needs { std.sys.Process, std.sys.Fs } {
+    let on: str = match read_if_there(std.path.join(app.git_dir, "HEAD")) { .Ok(.Some(text)) => text, _ => "" }
+    let refs: u64 = std.hash.fnv1a(std.bytes.of_str("$on${git_or_empty(app.root, ["show-ref", "--head"])}").view_of())
+    b.refreshes += 1
+    let scope: Scope = if refs != b.refs || b.refreshes >= FULL_EVERY { .All } else { .Files }
+    if scope == .All {
+        b.refs = refs
+        b.refreshes = 0
+    }
+    reload(mut app, mut b, scope)
+}
+
+fn App.look(app: App) -> Look { Look { fill: app.fill_lines, no_space: app.no_space, context: app.context } }
 
 /// shortcut: a folder shows only its first files, as each costs a git run; load more on scrolling if that is missed.
 const FOLLOWING: u64 = 8
@@ -40,9 +93,10 @@ const FOLLOWING: u64 = 8
 fn folder_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     let v: Vec<DiffLine> = []
     let files: Vec<u64> = app.files_in_folder(app.cursor)
-    for k in 0..std.num.min<u64>(files.len(), FOLLOWING) {
-        if k > 0 { v.push(note_line(.Text, "")) }
-        append(mut v, file_diff(app.root, app.files[files[k]], files[k], app.look()))
+    let shown: Vec<u64> = files[0..std.num.min<u64>(files.len(), FOLLOWING)].to_vec()
+    for d in move file_diffs(app.root, app.files, shown, app.look()) {
+        if !v.is_empty() { v.push(note_line(.Text, "")) }
+        append(mut v, move d)
     }
     if files.len() > FOLLOWING {
         v.push(note_line(.Text, ""))
@@ -68,13 +122,43 @@ fn App.load_conflict(mut app: App, f: File) -> bool needs { std.sys.Process, std
     }
 }
 
-fn App.add_following_files(mut app: App) needs { std.sys.Process } {
-    for k in app.cursor + 1..std.num.min<u64>(app.rows.len(), app.cursor + 1 + FOLLOWING) {
-        if app.rows[k].kind == .Heading || app.diff.len() + 3 > app.page { return }
-        if app.rows[k].kind == .Folder { continue }
-        let n: u64 = app.rows[k].i
-        app.diff.push(note_line(.Text, ""))
-        append(mut app.diff, file_diff(app.root, app.files[n], n, app.look()))
+/// The files from row `k` on that probably fill `room` lines, and the row after them.
+fn App.files_to_fill(app: App, mut k: u64, room: u64) -> Vec<u64> {
+    let v: Vec<u64> = []
+    let taken: u64 = 0
+    while k < app.rows.len() && k <= app.cursor + FOLLOWING && app.rows[k].kind != .Heading && taken + 3 <= room {
+        if app.rows[k].kind == .File {
+            let f: File = app.files[app.rows[k].i].clone()
+            // Most changes are a few lines with some unchanged ones around them.
+            taken += 2 * app.context + 2 + 4 * (f.added + f.removed)
+            v.push(app.rows[k].i)
+        }
+        k += 1
+    }
+    v
+}
+
+/// The selected file, and those below it that fit on the page with it.
+fn App.load_files(mut app: App) needs { std.sys.Process } {
+    let k: u64 = app.cursor
+    let first: bool = true
+    while first || app.diff.len() + 3 <= app.page {
+        let files: Vec<u64> = app.files_to_fill(
+            mut k,
+            std.num.max<u64>(app.page - std.num.min<u64>(app.page, app.diff.len()), 3),
+        )
+        if files.is_empty() { return }
+        for d in move file_diffs(app.root, app.files, files, app.look()) {
+            if first {
+                app.diff = move d
+                app.own_lines = app.diff.len()
+                first = false
+                continue
+            }
+            if app.diff.len() + 3 > app.page { return }
+            app.diff.push(note_line(.Text, ""))
+            append(mut app.diff, move d)
+        }
     }
 }
 
@@ -96,12 +180,11 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     if app.in_blame() { return load_blame(app.root, app.blame, app.no_space) }
     let i: u64 = app.rows[app.cursor].i
     match app.rows[app.cursor].kind {
-        .File => file_diff(app.root, app.files[i], i, app.look()),
         .Folder => folder_diff(app),
         .Stash => stash_diff(app.root, app.stashes[i], app.look()),
         .Commit => commit_diff(app.root, app.commit_at(i).hash, app.commit_at(i).paths, app.look()),
         .Branch | .Remote | .Tag => app.branch_side(app.ref_here()),
-        .Heading => [],
+        .File | .Heading => [],
     }
 }
 
@@ -117,16 +200,19 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.merge_rows = []
     app.diff = []
     app.own_lines = 0
+    app.wrapped_width = 0
     let new_conflict: bool = false
     if app.cursor < app.rows.len() {
         let row: Row = app.rows[app.cursor].clone()
-        app.diff = app.selected_diff()
+        if row.kind == .File && !app.in_blame() { app.load_files() } else {
+            app.diff = app.selected_diff()
+            app.own_lines = app.diff.len()
+        }
         if row.kind == .File && app.files[row.i].conflicted() && !app.in_blame() {
             new_conflict = app.load_conflict(app.files[row.i].clone())
+            // A file to settle has the page for itself.
+            if app.merge is .Some(_) { app.diff.truncate(app.own_lines) }
         }
-        app.own_lines = app.diff.len()
-        app.wrapped_width = 0
-        if row.kind == .File && app.merge is .None && !app.in_blame() { app.add_following_files() }
     }
     app.three_way = app.three_way && app.merge is .Some(_)
     let style: Style = app.layout
@@ -158,7 +244,7 @@ fn load_older(mut app: App) needs { std.sys.Process } {
     while app.wants_older() {
         let key: str = app.selected_key()
         app.commit_limit *= 4
-        app.load_commits()
+        if app.in_log() { app.load_log() } else { app.commits = load_commits(app.root, app.commit_limit, "HEAD") }
         app.rebuild(key)
         if app.filter.is_empty() || app.commit_limit >= SEEK_LIMIT { return }
     }

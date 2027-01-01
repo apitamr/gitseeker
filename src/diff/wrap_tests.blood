@@ -6,11 +6,11 @@ test "long lines: split into rows, and joined again without a difference" {
         for aligned in [false, true] {
             let rooms: Vec<u64> = []
             for l in v { rooms.push(if is_code_line(l) { room } else { 0 }) }
-            let rows: Vec<DiffLine> = wrap_diff(v, rooms, aligned)
+            let rows: Vec<DiffLine> = wrap_diff(v.clone(), rooms, aligned)
             for l in rows { if is_code_line(l) { assert std.text.str_width(l.text) + l.indent <= room } }
             let c: Change = changes(rows)[0]
             if aligned { assert c.mid - c.from == c.to - c.mid }
-            let back: Vec<DiffLine> = unwrap_diff(rows)
+            let back: Vec<DiffLine> = unwrap_diff(rows.clone())
             assert back.len() == v.len()
             for k in 0..v.len() {
                 assert back[k].text == v[k].text && back[k].from == v[k].from && back[k].to == v[k].to &&

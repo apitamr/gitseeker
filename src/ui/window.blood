@@ -322,6 +322,7 @@ fn App.fit_diff(mut app: App, width: u64, height: u64) {
     if three_way != app.three_way {
         app.scroll = 0
         app.reveal = true
+        app.wrapped_width = 0
     }
     app.three_way = three_way
     if app.merge is .Some(_) && !three_way && !app.diff.is_empty() {
@@ -333,6 +334,23 @@ fn App.fit_diff(mut app: App, width: u64, height: u64) {
     }
     app.page = if three_way { height - 1 } else { height }
     app.lay_out(if !three_way && !app.in_blame() && width >= app.style.needs() { app.style } else { .One })
+}
+
+fn gap_rows(rows: u64) -> u64 { if rows >= GAP_ROWS { 1 } else { 0 } }
+
+fn body_of(grid: terminal.Grid) -> Rect {
+    Rect { x: 0, y: 1, w: grid.cols, h: grid.rows - 2 - gap_rows(grid.rows) }
+}
+
+/// Moves the cursor in the list while the diff beside it is still being read. False if nothing was drawn.
+pub fn App.paint_list_first(mut app: App, mut grid: terminal.Grid) -> bool {
+    if grid.cols < SPLIT_COLS || grid.rows < MIN_ROWS || !(app.modal is .None) || !app.message.is_empty() {
+        return false
+    }
+    let body: Rect = body_of(grid)
+    if app.shows_only_diff(body.w) { return false }
+    app.paint_list(mut grid, Rect { w: list_width(grid.cols), ..body })
+    true
 }
 
 pub fn App.paint(mut app: App, mut grid: terminal.Grid) {
@@ -348,8 +366,8 @@ pub fn App.paint(mut app: App, mut grid: terminal.Grid) {
         return
     }
     let split: bool = grid.cols >= SPLIT_COLS
-    let gap: u64 = if grid.rows >= GAP_ROWS { 1 } else { 0 }
-    let body: Rect = Rect { x: 0, y: 1, w: grid.cols, h: grid.rows - 2 - gap }
+    let gap: u64 = gap_rows(grid.rows)
+    let body: Rect = body_of(grid)
     let list: u64 = if split { list_width(grid.cols) } else { body.w }
     let only_diff: bool = app.shows_only_diff(body.w)
     app.cols = grid.cols

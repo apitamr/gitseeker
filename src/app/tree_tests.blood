@@ -116,3 +116,16 @@ test "shelve: S takes only this file with both its names, and s takes all" {
     }
     assert all == [["stash", "push", "-u"]]
 }
+
+test "staging: the circles show what git is going to say" {
+    let app: App = app_with(
+        [file(' ', 'M', "a"), file('?', '?', "b"), file('M', 'M', "c"), file('U', 'U', "d"), file('A', ' ', "e")],
+    )
+    assert !app.expect_staged(.Refresh)
+    assert app.expect_staged(app.stage_files([0, 1, 2], true))
+    assert app.files[0].x == 'M' && app.files[1].x == 'A' && app.files[2].x == 'M'
+    assert !app.files.any({ f => f.unstaged() && f.path != "d" })
+    assert app.expect_staged(.Run { cmds: [["reset", "-q", "--", "."]] })
+    assert app.files[0].y == 'M' && app.files[1].untracked() && app.files[4].untracked()
+    assert app.files[3].conflicted() && !app.files.any({ f => f.staged() })
+}

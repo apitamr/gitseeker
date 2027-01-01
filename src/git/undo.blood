@@ -52,7 +52,7 @@ fn main_command(cmds: Vec<Vec<str>>) -> Vec<str> {
     if last[0] == "stash" { last } else { cmds[0].clone() }
 }
 
-fn is_staging(args: Vec<str>) -> bool { args[0] == "add" || args[0] == "reset" || args[0] == "apply" }
+fn is_staging(args: Vec<str>) -> bool { args[0] == "add" || args[0] == "reset" }
 fn is_discarding(args: Vec<str>) -> bool { args[0] == "clean" || args[0] == "restore" || args[0] == "rm" }
 
 /// Fails if git would remove a file that is not in `paths` to put those back, which it does without a word.
@@ -91,7 +91,6 @@ fn take_snapshot(
     clean: bool,
 ) -> Result<Snapshot, str> needs { std.sys.Process } {
     let args: Vec<str> = main_command(cmds)
-    if is_staging(args) { return .Ok(Snapshot { staged: git_trimmed(root, ["write-tree"]), ..Snapshot.none() }) }
     let s: Snapshot = Snapshot {
         head: head_of(root),
         branch: branch_of(root),
@@ -123,16 +122,16 @@ fn take_snapshot(
     .Ok(s)
 }
 
-fn undo_staging(root: str, was: Snapshot) -> Option<Undo> needs { std.sys.Process } {
-    let now: str = git_trimmed(root, ["write-tree"])
-    if was.staged.is_empty() || now.is_empty() {
+/// `was` and `now` are the trees of what is staged.
+pub fn undo_staging(was: str, now: str) -> Option<Undo> {
+    if was.is_empty() || now.is_empty() {
         return .Some(Undo { question: "What was staged during a conflict cannot be undone." })
     }
-    if now == was.staged { return .None }
+    if now == was { return .None }
     .Some(Undo {
         question: "Set what is staged back to how it was before the last step? Your files stay as they are.",
-        cmds: [["read-tree", "--reset", was.staged.clone()]],
-        checks: [Check { args: ["write-tree"], want: now }],
+        cmds: [["read-tree", "--reset", was.clone()]],
+        checks: [Check { args: ["write-tree"], want: now.clone() }],
     })
 }
 
@@ -255,7 +254,6 @@ fn undo_tag(root: str, args: Vec<str>, was: Snapshot) -> Undo needs { std.sys.Pr
 /// How to undo `cmds`, which have run, or None if they changed nothing.
 fn undo_of(root: str, cmds: Vec<Vec<str>>, was: Snapshot) -> Option<Undo> needs { std.sys.Process } {
     let args: Vec<str> = main_command(cmds)
-    if is_staging(args) { return undo_staging(root, was) }
     if is_discarding(args) { return .Some(undo_discarding(root, paths_of(cmds), was)) }
     let head: str = head_of(root)
     let branch: str = branch_of(root)

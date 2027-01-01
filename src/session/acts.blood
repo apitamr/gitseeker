@@ -2,7 +2,7 @@ namespace gitseeker
 
 enum Next {
     Stay,
-    Reload,
+    Reload { scope: Scope },
     Quit,
     Copy { text: str },
     Terminal { argv: Vec<str>, args: Vec<str>, was: Snapshot },
@@ -41,7 +41,7 @@ fn give_terminal_to_git(mut app: App, mut b: Background, args: Vec<str>) -> Next
         .Ok(was) => .Terminal { argv, args: args.clone(), was },
         .Err(e) => {
             app.message = e
-            .Reload
+            .Reload { scope: .All }
         },
     }
 }
@@ -75,11 +75,21 @@ fn perform(
         .Refresh => (),
         .Undo => undo_last(mut app),
         .Rewrite { how } => rewrite_commit(mut app, how),
-        .Run { cmds } => run_all(mut app, cmds),
-        .Stage { pick } => stage_lines(mut app, pick),
+        .Run { cmds } if is_staging(main_command(cmds)) => {
+            app.stage(.Run { cmds }, now)
+            return .Reload { scope: .Files }
+        },
+        .Run { cmds } => {
+            run_all(mut app, cmds)
+            if is_discarding(main_command(cmds)) { return .Reload { scope: .Files } }
+        },
+        .Stage { pick } => {
+            app.stage(.Stage { pick }, now)
+            return .Reload { scope: .Files }
+        },
         .Settle { file } => settle_conflicts(mut app, file),
     }
-    .Reload
+    .Reload { scope: .All }
 }
 
 fn Edit.done(e: Edit) -> str {
@@ -100,17 +110,44 @@ fn open_message(mut app: App, hash: str, short: str) needs { std.sys.Process } {
     }
 }
 
-fn stage_lines(mut app: App, pick: Pick) needs { std.sys.Process } {
-    let cmds: Vec<Vec<str>> = [["apply"]]
-    match app.snapshot(cmds) {
-        .Ok(was) => if stage_change(app.root, pick) is .Err(e) {
-            app.message = e
-            app.resume = .None
-        } else {
-            app.remember_undo(cmds, was)
-        },
-        .Err(e) => { app.message = e },
+/// Writes what is staged as a tree, for undo. Reads `copy` of the index, so that the next step need not wait for it.
+fn start_tree(app: App, copy: str) -> Result<std.sys.IoChild, str> needs { std.sys.Process, std.sys.Fs } {
+    let index: str = std.path.join(app.git_dir, "index")
+    try {
+        // Without an index nothing was staged yet, and git takes the missing copy for an empty one.
+        if std.sys.Fs.exists(index)? { let _ = std.sys.Fs.copy_file(index, copy)? }
+    } catch { std.sys.IoError { path, kind } => return .Err("$path: $kind") }
+    let cmd: std.sys.Command = std.sys.command("env")
+    cmd.cwd = app.root.clone()
+    cmd.args = ["GIT_INDEX_FILE=$copy", "git", "write-tree"]
+    started(cmd)
+}
+
+/// Runs one of `cmds` after the other, until one fails.
+fn first_error(root: str, cmds: Vec<Vec<str>>) -> str needs { std.sys.Process } {
+    for c in cmds { if git(root, c) is .Err(e) { return e } }
+    ""
+}
+
+/// Runs `step`, which changes only what is staged.
+fn App.stage(mut app: App, step: Act, now: u64) needs { std.sys.Process, std.sys.Fs } {
+    let copy: str = std.path.join(app.git_dir, "gitseeker.$now")
+    let tree: Result<std.sys.IoChild, str> = start_tree(app, copy)
+    let error: str = match step {
+        .Run { cmds } => first_error(app.root, cmds),
+        .Stage { pick } => match stage_change(app.root, pick) { .Ok(_) => "", .Err(e) => e },
+        _ => "",
     }
+    let was: str = match move tree { .Ok(child) => or_empty(answer_of(move child)).trim(), .Err(_) => "" }
+    try { std.sys.Fs.remove(copy)? } catch {
+        std.sys.IoError { path, kind } => if kind != .NotFound { app.message = "$path: $kind" },
+    }
+    if error.is_empty() {
+        app.staged_before = .Some(was)
+        return
+    }
+    app.message = error
+    app.resume = .None
 }
 
 fn edit(mut app: App, full: str) -> Next needs { std.sys.Process, std.sys.Env } {
@@ -123,7 +160,7 @@ fn edit(mut app: App, full: str) -> Next needs { std.sys.Process, std.sys.Env } 
         },
         .Err(e) => {
             app.message = e
-            .Reload
+            .Reload { scope: .All }
         },
     }
 }
@@ -132,15 +169,9 @@ fn run_all(mut app: App, cmds: Vec<Vec<str>>) needs { std.sys.Process } {
     match app.snapshot(cmds) {
         .Err(e) => { app.message = e },
         .Ok(was) => {
-            let failed: bool = for c in cmds {
-                if git(app.root, c) is .Err(e) {
-                    app.message = e
-                    break true
-                }
-            } else {
-                false
-            }
-            if !failed || is_discarding(cmds[0]) { app.remember_undo(cmds, was) }
+            let error: str = first_error(app.root, cmds)
+            if error.is_empty() || is_discarding(cmds[0]) { app.remember_undo(cmds, was) }
+            if !error.is_empty() { app.message = error }
         },
     }
 }

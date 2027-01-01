@@ -150,6 +150,8 @@ pub struct App {
     scroll: u64 = 0,
     fill_lines: u64 = 0,
     no_space: bool = false,
+    // Lines around a change, as git is set to.
+    context: u64 = 3,
     // `style` is the chosen one, and `layout` the one that fits the window.
     style: Style = Style.Sides,
     layout: Style = Style.One,
@@ -177,6 +179,8 @@ pub struct App {
     about: Vec<str> = [],
     message: str = "",
     undos: Vec<Undo> = [],
+    // What was staged before the last step, until the next reload knows what is staged after it.
+    staged_before: Option<str> = Option<str>.None,
     draft: Note = Note {},
     select_next: str = "",
     git_dir: str = "",

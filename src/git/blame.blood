@@ -12,17 +12,17 @@ pub fn parse_blame(out: str, path: str) -> Vec<DiffLine> {
         let start: u64 = f[0].len() + f[1].len() + f[2].len() + 3
         let close: u64 = start + (f[3].find(")") ?? 0)
         let text: str = clean(raw[close + 1..raw.len()].clone())
-        let spans: Vec<syntax.Span> = lex(mut lexer, text)
+        let spans: Vec<Span> = lex(mut lexer, text)
         v.push(DiffLine {
             kind: .Blame,
             no: v.len() + 1,
             text,
             spans,
-            origin: .Some(Origin {
+            origin: .Some(Box.new(Origin {
                 hash: f[0].clone(),
                 author: f[1][1..f[1].len()].clone().trim(),
                 age: f[2].trim(),
-            }),
+            })),
         })
     }
     v

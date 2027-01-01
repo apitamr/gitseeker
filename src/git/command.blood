@@ -30,6 +30,43 @@ fn run(cmd: std.sys.Command) -> Result<str, str> needs { std.sys.Process } {
     }
 }
 
+fn started(cmd: std.sys.Command) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
+    try {
+        .Ok(
+            std.sys.spawn_io(
+                cmd,
+                std.sys.SpawnOptions {
+                    stdin: .Null,
+                    stdout: .Capture,
+                    stderr: .Capture,
+                    own_group: false,
+                    reset_sigpipe: true,
+                },
+            )?,
+        )
+    } catch { std.sys.IoError { path, kind } => .Err("$path: $kind") }
+}
+
+fn answer_of(move child: std.sys.IoChild) -> Result<str, str> needs { std.sys.Process } {
+    try {
+        let o: std.sys.Output = child.close()?
+        if o.status is .Code { code: 0 } { .Ok(o.stdout) } else { .Err(o.stderr.trim()) }
+    } catch { std.sys.IoError { path, kind } => .Err("$path: $kind") }
+}
+
+fn or_empty(said: Result<str, str>) -> str { match said { .Ok(s) => s.clone(), .Err(_) => "" } }
+
+/// Runs `cmds` at the same time, so none may need what another one does. The answers are in their order.
+fn git_at_once(root: str, cmds: Vec<Vec<str>>) -> Vec<Result<str, str>> needs { std.sys.Process } {
+    let children: Vec<Result<std.sys.IoChild, str>> = []
+    for c in cmds { children.push(started(git_command(root, c))) }
+    let said: Vec<Result<str, str>> = []
+    for c in move children {
+        said.push(match move c { .Ok(child) => answer_of(move child), .Err(e) => .Err(e) })
+    }
+    said
+}
+
 pub fn git(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } { run(git_command(root, args)) }
 
 fn git_or_empty(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
@@ -38,12 +75,42 @@ fn git_or_empty(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
 
 const DIFF_CUT: str = "\n[diff cut at 1 MB]"
 
-/// Ignores the exit status: `diff --no-index` exits 1 when files differ.
-fn git_diff(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
+fn diff_command(root: str, args: Vec<str>) -> std.sys.Command {
     let plain: Vec<str> = ["-c", "core.quotePath=false"]
     append(mut plain, args.clone())
+    git_command(root, plain)
+}
+
+fn diff_answer_of(move child: std.sys.IoChild) -> str needs { std.sys.Process } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    while out.len() <= DIFF_LIMIT {
+        let more: u64 = try { child.read_stdout_some(mut out)? } catch { std.sys.IoError { .. } => 0 }
+        if more == 0 {
+            let error: str = try { child.close()?.stderr } catch { std.sys.IoError { path, kind } => "$path: $kind" }
+            return if out.len() == 0 { error } else { std.text.from_utf8_lossy(out.view_of()) }
+        }
+    }
+    child.abort()
+    let s: str = std.text.from_utf8_lossy(out.view_of()[0..DIFF_LIMIT])
+    s.push(DIFF_CUT)
+    s
+}
+
+/// Like `git_diff` for each of `cmds`, all at the same time.
+fn git_diffs_at_once(root: str, cmds: Vec<Vec<str>>) -> Vec<str> needs { std.sys.Process } {
+    let children: Vec<Result<std.sys.IoChild, str>> = []
+    for c in cmds { children.push(started(diff_command(root, c))) }
+    let said: Vec<str> = []
+    for c in move children {
+        said.push(match move c { .Ok(child) => diff_answer_of(move child), .Err(e) => e.clone() })
+    }
+    said
+}
+
+/// Ignores the exit status: `diff --no-index` exits 1 when files differ.
+fn git_diff(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
     try {
-        let o: std.sys.BytesOutput = std.sys.run_bytes(git_command(root, plain), DIFF_LIMIT)?
+        let o: std.sys.BytesOutput = std.sys.run_bytes(diff_command(root, args), DIFF_LIMIT)?
         let s: str = std.text.from_utf8_lossy(o.stdout.view_of())
         if s.is_empty() { s.push(std.text.from_utf8_lossy(o.stderr.view_of())) }
         if o.truncated { s.push(DIFF_CUT) }

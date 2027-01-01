@@ -26,10 +26,10 @@ fn piece(l: DiffLine, lo: u64, hi: u64) -> DiffLine {
     p.text = l.text[lo..hi].clone()
     p.spans = []
     for s in l.spans {
-        if s.start < hi && s.end > lo {
-            p.spans.push(syntax.Span {
-                start: std.num.max<u64>(s.start, lo) - lo,
-                end: std.num.min<u64>(s.end, hi) - lo,
+        if s.start.to_u64() < hi && s.end.to_u64() > lo {
+            p.spans.push(Span {
+                start: (std.num.max<u64>(s.start.to_u64(), lo) - lo).to_u32(),
+                end: (std.num.min<u64>(s.end.to_u64(), hi) - lo).to_u32(),
                 tone: s.tone,
             })
         }
@@ -92,17 +92,19 @@ pub fn wrap_ranges(text: str, room: u64, indent: u64, most: u64) -> Vec<(u64, u6
     v
 }
 
-pub fn unwrap_diff(v: Vec<DiffLine>) -> Vec<DiffLine> {
+pub fn unwrap_diff(move v: Vec<DiffLine>) -> Vec<DiffLine> {
+    if !v.any({ l => l.more }) { return v }
     let out: Vec<DiffLine> = []
-    for l in v {
+    for l in move v {
         if !l.more {
-            out.push(l.clone())
+            out.push(move l)
             continue
         }
         let n: u64 = out.len() - 1
         let at: u64 = out[n].text.len()
+        let by: u32 = at.to_u32()
         out[n].text.push(l.text)
-        for s in l.spans { out[n].spans.push(syntax.Span { start: s.start + at, end: s.end + at, tone: s.tone }) }
+        for s in l.spans { out[n].spans.push(Span { start: s.start + by, end: s.end + by, tone: s.tone }) }
         if l.to > l.from {
             if out[n].to == out[n].from { out[n].from = l.from + at }
             out[n].to = l.to + at
@@ -112,32 +114,35 @@ pub fn unwrap_diff(v: Vec<DiffLine>) -> Vec<DiffLine> {
     out
 }
 
-/// With `aligned`, an old line and its new one get the same number of rows, so the lines below stay level.
-pub fn wrap_diff(v: Vec<DiffLine>, rooms: Vec<u64>, aligned: bool) -> Vec<DiffLine> {
-    let out: Vec<DiffLine> = []
-    let i: u64 = 0
-    let all: Vec<Change> = if aligned { changes(v) } else { [] }
-    for c in all {
-        for k in i..c.from { append(mut out, wrap_line(v[k], rooms[k])) }
-        let pairs: u64 = if c.mid - c.from == c.to - c.mid { c.to - c.mid } else { 0 }
-        for side in [(c.from, c.mid, c.mid), (c.mid, c.to, c.from)] {
-            for k in side.0..side.1 {
-                let own: Vec<DiffLine> = wrap_line(v[k], rooms[k])
-                let n: u64 = own.len()
-                let other: u64 = side.2 + k - side.0
-                let rows: u64 = if k - side.0 < pairs {
-                    std.num.max<u64>(n, wrap_line(v[other], rooms[other]).len())
-                } else {
-                    n
-                }
-                append(mut out, move own)
-                for _ in n..rows {
-                    out.push(DiffLine { kind: v[k].kind, text: "", owner: v[k].owner, staged: v[k].staged, more: true })
-                }
-            }
+/// How many rows each line gets: those it needs, or with `aligned` those the longer of an old line and its new one
+/// needs, so the lines below stay level.
+fn rows_of_lines(v: Vec<DiffLine>, rooms: Vec<u64>, aligned: bool) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for k in 0..v.len() { rows.push(if fits(v[k].text, rooms[k]) { 1 } else { wrap_line(v[k], rooms[k]).len() }) }
+    if !aligned { return rows }
+    for c in changes(v) {
+        let n: u64 = c.mid - c.from
+        if c.to - c.mid != n { continue }
+        for k in c.from..c.mid {
+            rows[k] = std.num.max<u64>(rows[k], rows[k + n])
+            rows[k + n] = rows[k]
         }
-        i = c.to
     }
-    for k in i..v.len() { append(mut out, wrap_line(v[k], rooms[k])) }
+    rows
+}
+
+/// Lines that fit are moved and not copied: a diff can have tens of thousands.
+pub fn wrap_diff(move v: Vec<DiffLine>, rooms: Vec<u64>, aligned: bool) -> Vec<DiffLine> {
+    let rows: Vec<u64> = rows_of_lines(v, rooms, aligned)
+    if !rows.any({ n => n > 1 }) { return v }
+    let out: Vec<DiffLine> = []
+    let k: u64 = 0
+    for l in move v {
+        let blank: DiffLine = DiffLine { kind: l.kind, text: "", owner: l.owner, staged: l.staged, more: true }
+        let end: u64 = out.len() + rows[k]
+        if fits(l.text, rooms[k]) { out.push(move l) } else { append(mut out, wrap_line(l, rooms[k])) }
+        while out.len() < end { out.push(blank.clone()) }
+        k += 1
+    }
     out
 }

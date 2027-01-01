@@ -30,6 +30,18 @@ test "stats: plain, renamed and binary files" {
     assert files[0].added == 3 && files[0].removed == 1
     assert files[1].added == 2
     assert files[2].added == 0
+    let next: Vec<File> = [file(' ', 'M', "new"), file('?', '?', "other")]
+    keep_stats(mut next, files)
+    assert next[0].added == 2 && next[1].added == 0
+    add_stats(mut next, "")
+    assert next[0].added == 0
+}
+
+test "commits: those no server has come first" {
+    let log: str = "aa\u{0}a\u{0}t\u{0}now\u{0}merged\nbb\u{0}b\u{0}t\u{0}now\u{0}mine\n"
+    let v: Vec<Commit> = commits_of(log, "bb\n")
+    assert v[0].hash == "bb" && !v[0].pushed
+    assert v[1].hash == "aa" && v[1].pushed
 }
 
 test "stashes: the note first, the branch apart" {
@@ -45,4 +57,10 @@ test "remotes: without the ones a local branch follows, and without origin/HEAD"
     let out: str = "origin/HEAD\u{0}HEAD\u{0}now\u{0}refs/remotes/origin/main\norigin/main\u{0}main\u{0}now\u{0}\norigin/a/b\u{0}a/b\u{0}2 days ago\u{0}\n"
     let v: Vec<Remote> = parse_remotes(out, local)
     assert v.len() == 1 && v[0].name == "origin/a/b" && v[0].branch == "a/b" && v[0].server() == "origin"
+}
+
+test "undo of staging: only after a change, and not in a conflict" {
+    assert undo_staging("a", "a") is .None
+    assert if undo_staging("a", "b") is .Some(u) { u.cmds[0][2] == "a" && u.checks[0].want == "b" } else { false }
+    assert if undo_staging("", "b") is .Some(u) { u.cmds.is_empty() } else { false }
 }

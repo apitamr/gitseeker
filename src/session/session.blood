@@ -27,6 +27,19 @@ fn draw(
         host.write(std.bytes.of_str("$ESC[?2026l").view_of())
 }
 
+/// Shows the list at once, while git is still asked for the rest.
+fn draw_list(
+    mut app: App,
+    mut host: terminal.Host,
+    mut screen: terminal.Screen,
+    mut frame: u64,
+) -> bool needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if !app.paint_list_first(mut screen.grid) { return true }
+    frame += 1
+    let bytes: u64 = screen.present(frame)
+    host.show(mut screen, bytes)
+}
+
 struct Pictures { wanted: bool, in_nvim: bool, nvim_cell: Cell, drawn: str = "" }
 
 fn Pictures.from_env() -> Pictures needs { std.sys.Env } {
@@ -43,14 +56,14 @@ fn Pictures.cell(p: Pictures, size: terminal.Winsize) -> Cell {
 
 fn new_app(
     root: str,
+    git_dir: str,
     depth: std.sys.ColorDepth,
     screen: terminal.Screen,
-) -> App needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
-    let git_dir: str = git_or_empty(root, ["rev-parse", "--absolute-git-dir"]).replace("\n", "")
+) -> App needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
     let app: App = App {
         root: root.clone(),
         depth,
-        git_dir,
+        git_dir: git_dir.clone(),
         page: screen.rows.to_u64(),
         cols: screen.cols.to_u64(),
     }
@@ -75,14 +88,13 @@ fn App.restyle(mut app: App) needs { std.sys.Process, std.sys.Fs } {
 
 struct Watch { item: str, style: Style, refresh_at: u64, stale: bool = false }
 
-fn Watch.update(mut w: Watch, mut app: App, now: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
-    if w.stale || now >= w.refresh_at {
-        reload(mut app)
-        load_themes(mut app)
-        w.refresh_at = now + REFRESH_NS
-        w.stale = true
-    }
-    load_older(mut app)
+fn Watch.reloaded(mut w: Watch, mut app: App, now: u64) needs { std.sys.Env, std.sys.Fs } {
+    load_themes(mut app)
+    w.refresh_at = now + REFRESH_NS
+    w.stale = true
+}
+
+fn Watch.show(mut w: Watch, mut app: App) needs { std.sys.Process, std.sys.Fs } {
     sync_diff(mut app, mut w.item, w.stale)
     if app.style != w.style {
         w.style = app.style
@@ -91,7 +103,10 @@ fn Watch.update(mut w: Watch, mut app: App, now: u64) needs { std.sys.Process, s
     w.stale = false
 }
 
-fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn run_ui(
+    root: str,
+    git_dir: str,
+) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let opts: terminal.HostOptions = terminal.HostOptions {}
     let host: terminal.Host = terminal.Host.open_options(opts)
     if !host.is_tty() {
@@ -101,10 +116,10 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
     }
     let caps: terminal.Caps = terminal.caps_from_env()
     let screen: terminal.Screen = open_screen(host, caps)
-    let app: App = new_app(root, caps.color, screen)
+    let app: App = new_app(root, git_dir, caps.color, screen)
     let pictures: Pictures = Pictures.from_env()
     let work: Background = Background { fetch_at: host.now() }
-    reload(mut app)
+    reload(mut app, mut work, .All)
     let watch: Watch = Watch { item: app.shown_key(), style: app.style, refresh_at: host.now() + REFRESH_NS }
     load_diff(mut app)
     let buf: [u8; 4096] = [0u8; 4096]
@@ -131,7 +146,7 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
                 .Resize { .. } => { pictures.drawn = "" },
                 .Focus { gained } => {
                     pictures.drawn = ""
-                    watch.stale = watch.stale || gained
+                    if gained { watch.refresh_at = 0 }
                 },
                 .Paste { span } => {
                     let from: u64 = span.off.to_u64()
@@ -143,6 +158,7 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
             // A key works on what is on screen, which the key before it may have changed.
             if app.in_diff { sync_diff(mut app, mut watch.item, false) }
             let act: Act = app.on_event(ev)
+            if app.expect_staged(act) && !draw_list(mut app, mut host, mut screen, mut frame) { quit = true }
             match perform(mut app, mut work, move act, host.now()) {
                 .Stay => (),
                 .Quit => { quit = true },
@@ -150,9 +166,9 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
                     let data: str = std.enc.base64_str(std.bytes.of_str(text).view_of(), std.enc.Base64.Standard)
                     let _ = host.write(std.bytes.of_str("$ESC]52;c;$data\u{7}").view_of())
                 },
-                .Reload => {
-                    watch.stale = true
-                    reload(mut app)
+                .Reload { scope } => {
+                    reload(mut app, mut work, scope)
+                    watch.reloaded(mut app, host.now())
                     if app.in_diff { sync_diff(mut app, mut watch.item, true) }
                 },
                 .Terminal { argv, args, was } => {
@@ -162,12 +178,21 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
                     app.run_foreground(argv, args, was)
                     host = terminal.Host.open_options(opts)
                     screen = open_screen(host, caps)
-                    watch.stale = true
+                    work.refs = 0
+                    watch.refresh_at = 0
                     break
                 },
             }
         }
-        if !quit { watch.update(mut app, host.now()) }
+        if quit { break }
+        if host.now() >= watch.refresh_at {
+            refresh(mut app, mut work)
+            watch.reloaded(mut app, host.now())
+        }
+        load_older(mut app)
+        if (watch.stale || watch.item != app.shown_key()) &&
+            !draw_list(mut app, mut host, mut screen, mut frame) { break }
+        watch.show(mut app)
     }
     wipe_pictures(app, mut host)
     let _ = terminal.Host.close(move host)

@@ -119,6 +119,33 @@ fn App.stage_files(app: App, files: Vec<u64>, on: bool) -> Act {
     .Run { cmds }
 }
 
+/// What git will say about the file once all of it is staged, or nothing of it.
+fn File.expect(mut f: File, on: bool) {
+    // Taking out a file that moved makes two of it, so that has to wait for git.
+    if f.conflicted() || !f.orig.is_empty() || (if on { !f.unstaged() } else { !f.staged() }) { return }
+    if on {
+        if f.untracked() { f.x = 'A' } else if f.x == ' ' { f.x = f.y }
+        f.y = ' '
+    } else if f.x == 'A' {
+        f.x = '?'
+        f.y = '?'
+    } else {
+        if f.y == ' ' { f.y = f.x }
+        f.x = ' '
+    }
+}
+
+/// Shows what `act` stages before git has done it. The reload that follows corrects it if git fails.
+pub fn App.expect_staged(mut app: App, act: Act) -> bool {
+    let .Run { cmds } = act else { return false }
+    if cmds.is_empty() || !is_staging(main_command(cmds)) { return false }
+    let paths: Set<str> = Set.new<str>()
+    for c in cmds { for w in c { let _ = paths.insert(w.clone()) } }
+    let all: bool = paths.contains("-A") || paths.contains(".")
+    for f in mut app.files { if all || paths.contains(f.path) { f.expect(cmds[0][0] == "add") } }
+    true
+}
+
 fn App.has_unstaged_in(app: App, n: u64) -> bool { app.files_in_folder(n).any({ i => app.files[i].unstaged() }) }
 
 fn App.shelve_files(mut app: App, files: Vec<u64>) -> Act {

@@ -1,64 +1,96 @@
 namespace gitseeker
 
-/// How diffs are read: gaps of up to `fill` lines are shown, and with `no_space` whitespace changes are left out.
+/// How diffs are read: with `context` lines around a change, and with `fill` after one that is much longer on one
+/// side. With `no_space` whitespace changes are left out.
 @derive(Copy)
-struct Look { fill: u64, no_space: bool = false }
+struct Look { fill: u64, no_space: bool = false, context: u64 = 3 }
 
+/// Reads enough for `trim_context` to choose from.
 fn Look.options(look: Look, more: Vec<str>) -> Vec<str> {
     let v: Vec<str> = if look.no_space { ["-w"] } else { [] }
+    if look.fill > 0 { v.push("-U${std.num.max<u64>(look.fill, look.context)}") }
     append(mut v, more.clone())
     v
 }
 
-fn file_diff(root: str, f: File, n: u64, look: Look) -> Vec<DiffLine> needs { std.sys.Process } {
-    let lines: Vec<DiffLine> = file_lines(root, f, n, look.options([]))
-    if lines.is_empty() && look.no_space { return [note_line(.Title, "Only whitespace changes here. w shows them")] }
-    if f.untracked() || f.conflicted() || !has_hole(lines, look.fill) { return lines }
-    trim_context(file_lines(root, f, n, look.options(["-U${look.fill}"])), look.fill)
-}
+/// For a diff that only fits without the extra lines.
+fn Look.narrow(look: Look) -> Look { Look { fill: 0, ..look } }
 
-fn diff_of(root: str, options: Vec<str>, paths: Vec<str>) -> Vec<DiffLine> needs { std.sys.Process } {
-    parse_diff(git_diff(root, plain_diff(options, paths)))
-}
+fn Look.for_file(look: Look, f: File) -> Look { if f.untracked() || f.conflicted() { look.narrow() } else { look } }
 
 fn note_line(kind: LineKind, text: str) -> DiffLine { DiffLine { kind, text: text.clone() } }
 
-fn tracked_lines(root: str, f: File, more: Vec<str>) -> Vec<DiffLine> needs { std.sys.Process } {
-    let diff: Vec<str> = diff_args(more)
-    let cached: Vec<str> = diff.clone()
-    cached.push("--cached")
+/// What git has to be asked for `f`: what is staged, what is not, and both together if there is some of each.
+fn file_commands(f: File, look: Look) -> Vec<Vec<str>> {
+    let args: Vec<str> = ["diff"]
+    append(mut args, look.for_file(f).options([]))
+    if f.untracked() { return [plain_diff(args, ["--no-index", "--", "/dev/null", f.path.clone()])] }
     let paths: Vec<str> = ["--", f.path.clone()]
     if !f.orig.is_empty() { paths.push(f.orig.clone()) }
-    let staged: Vec<DiffLine> = if f.staged() { diff_of(root, cached, paths) } else { [] }
-    for l in mut staged { l.staged = true }
-    let unstaged: Vec<DiffLine> = if f.unstaged() { diff_of(root, diff, ["--", f.path.clone()]) } else { [] }
-    let both: bool = f.staged() && f.unstaged()
-    if both {
-        diff.push("HEAD")
-        let all: Vec<DiffLine> = diff_of(root, diff, paths)
-        if mark_staged(mut all, staged, unstaged) { return all }
+    let v: Vec<Vec<str>> = []
+    if f.staged() {
+        let cached: Vec<str> = args.clone()
+        cached.push("--cached")
+        v.push(plain_diff(cached, paths))
+    }
+    if f.unstaged() { v.push(plain_diff(args, ["--", f.path.clone()])) }
+    if f.staged() && f.unstaged() {
+        args.push("HEAD")
+        v.push(plain_diff(args, paths))
+    }
+    v
+}
+
+/// The lines of `f`, number `n` in the list. `said` is what git answered to `file_commands`.
+fn file_lines(f: File, n: u64, said: Vec<str>) -> Vec<DiffLine> {
+    let parts: Vec<Vec<DiffLine>> = said.map({ t => parse_diff(t) })
+    if !f.conflicted() { for p in mut parts { for l in mut p { l.owner = .Some(n) } } }
+    if f.staged() { for l in mut parts[0] { l.staged = true } }
+    if parts.len() == 3 {
+        let all: Vec<DiffLine> = std.mem.take(mut parts[2])
+        if mark_staged(mut all, parts[0], parts[1]) { return all }
+        let lines: Vec<DiffLine> = [note_line(.Title, "Staged: goes into the next commit")]
+        append(mut lines, std.mem.take(mut parts[0]))
+        append(mut lines, [note_line(.Text, ""), note_line(.Title, "Not staged")])
+        append(mut lines, std.mem.take(mut parts[1]))
+        return lines
     }
     let lines: Vec<DiffLine> = []
     if f.conflicted() { lines.push(note_line(.Title, "Conflict: press e to edit the file, then space to stage it")) }
-    if both { lines.push(note_line(.Title, "Staged: goes into the next commit")) }
-    append(mut lines, move staged)
-    if both {
-        lines.push(note_line(.Text, ""))
-        lines.push(note_line(.Title, "Not staged"))
-    }
-    append(mut lines, move unstaged)
+    for p in move parts { append(mut lines, move p) }
     lines
 }
 
-fn file_lines(root: str, f: File, n: u64, more: Vec<str>) -> Vec<DiffLine> needs { std.sys.Process } {
-    if !f.untracked() {
-        let lines: Vec<DiffLine> = tracked_lines(root, f, more)
-        if !f.conflicted() { for l in mut lines { l.owner = .Some(n) } }
-        return lines
+fn were_cut(said: Vec<str>) -> bool { said.any({ t => t.ends_with(DIFF_CUT) }) }
+
+/// The diffs of the files with these numbers in the list.
+fn file_diffs(
+    root: str,
+    files: Vec<File>,
+    numbers: Vec<u64>,
+    look: Look,
+) -> Vec<Vec<DiffLine>> needs { std.sys.Process } {
+    let cmds: Vec<Vec<str>> = []
+    for n in numbers { append(mut cmds, file_commands(files[n], look)) }
+    let said: Vec<str> = git_diffs_at_once(root, cmds)
+    let v: Vec<Vec<DiffLine>> = []
+    let at: u64 = 0
+    for n in numbers {
+        let count: u64 = file_commands(files[n], look).len()
+        let own: Vec<str> = said[at..at + count].to_vec()
+        at += count
+        let how: Look = look.for_file(files[n])
+        if how.fill > 0 && were_cut(own) {
+            how = how.narrow()
+            own = git_diffs_at_once(root, file_commands(files[n], how))
+        }
+        let lines: Vec<DiffLine> = file_lines(files[n], n, own)
+        if lines.is_empty() && look.no_space {
+            lines = [note_line(.Title, "Only whitespace changes here. w shows them")]
+        }
+        v.push(if how.fill > 0 { trim_context(move lines, how) } else { lines })
     }
-    let lines: Vec<DiffLine> = diff_of(root, diff_args(more), ["--no-index", "--", "/dev/null", f.path.clone()])
-    for l in mut lines { l.owner = .Some(n) }
-    lines
+    v
 }
 
 fn parse_titled_diff(text: str) -> Vec<DiffLine> {
@@ -75,17 +107,13 @@ fn titled_diff(
     what: Vec<str>,
     look: Look,
 ) -> Vec<DiffLine> needs { std.sys.Process } {
-    let (patch, more): (Vec<str>, Vec<str>) = (
-        look.options(["--stat", "--patch"]),
-        look.options(["--stat", "--patch", "-U${look.fill}"]),
-    )
+    let patch: Vec<str> = look.options(["--stat", "--patch"])
     append(mut patch, what.clone())
-    append(mut more, what.clone())
-    let lines: Vec<DiffLine> = parse_titled_diff("$title${git_diff(root, plain_diff(cmd, patch))}")
-    if !has_hole(lines, look.fill) { return lines }
-    let filled: str = git_diff(root, plain_diff(cmd, more))
+    let text: str = git_diff(root, plain_diff(cmd, patch))
     // With more context a large diff can reach the limit, which would hide changes.
-    if filled.ends_with(DIFF_CUT) { lines } else { trim_context(parse_titled_diff("$title$filled"), look.fill) }
+    if look.fill > 0 && text.ends_with(DIFF_CUT) { return titled_diff(root, title, cmd, what, look.narrow()) }
+    let lines: Vec<DiffLine> = parse_titled_diff("$title$text")
+    if look.fill > 0 { trim_context(move lines, look) } else { lines }
 }
 
 /// Only `paths` of the commit, if there are any.
@@ -154,10 +182,4 @@ fn branch_log(root: str, ref: str, name: str) -> Vec<DiffLine> needs { std.sys.P
 
 fn stash_diff(root: str, s: Stash, look: Look) -> Vec<DiffLine> needs { std.sys.Process } {
     titled_diff(root, "${s.subject}\nShelved on ${s.branch}\n\n", ["stash", "show"], [s.name.clone()], look)
-}
-
-fn diff_args(more: Vec<str>) -> Vec<str> {
-    let v: Vec<str> = ["diff"]
-    append(mut v, more.clone())
-    v
 }

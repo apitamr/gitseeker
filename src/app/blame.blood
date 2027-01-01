@@ -30,7 +30,7 @@ fn App.close_blame(mut app: App) {
 
 fn App.origin_at(app: App, i: u64) -> str {
     if i >= app.diff.len() { return "" }
-    if app.diff[i].origin is .Some(o) { o.hash.clone() } else { "" }
+    if app.diff[i].origin is .Some(o) { o.get().hash } else { "" }
 }
 
 fn App.move_blame(mut app: App, by: i64) {

@@ -314,7 +314,7 @@ fn shown_lines(raw: Vec<str>, lang: str) -> Vec<DiffLine> {
     let v: Vec<DiffLine> = []
     for i in 0..raw.len() {
         let text: str = clean(raw[i])
-        let spans: Vec<syntax.Span> = lex(mut lexer, text)
+        let spans: Vec<Span> = lex(mut lexer, text)
         v.push(DiffLine { kind: .Same, no: i + 1, text, spans })
     }
     v

@@ -1,6 +1,9 @@
 namespace gitseeker
 
 const SHOW_NS: u64 = 800_000_000
+/// How long a reload waits for the number of changed lines. With many files they come later.
+const COUNT_NS: u64 = 15_000_000
+const COUNT_AGAIN_NS: u64 = 10_000_000
 const SPIN_NS: u64 = 100_000_000
 const FETCH_NS: u64 = 60_000_000_000
 
@@ -15,11 +18,31 @@ struct Background {
     show_until: u64 = 0,
     fetch_at: u64,
     pause: u64 = FETCH_NS,
+    counting: Vec<std.sys.IoChild> = [],
+    // The branches, tags and so on as they were last read.
+    refs: u64 = 0,
+    refreshes: u64 = 0,
 }
 
 fn online_kind(args: Vec<str>) -> Online { match args[0] { "pull" => .Pulling, "push" => .Pushing, _ => .Fetching } }
 
 fn has_remote(root: str) -> bool needs { std.sys.Process } { !git_or_empty(root, ["remote"]).is_empty() }
+
+fn Background.stop_counting(mut b: Background) needs { std.sys.Process } {
+    for child in move std.mem.take(mut b.counting) { child.abort() }
+}
+
+fn Background.count_lines(mut b: Background, root: str) needs { std.sys.Process } {
+    b.stop_counting()
+    if started(git_command(root, stats_args())) is .Ok(child) { b.counting.push(move child) }
+}
+
+fn Background.take_counts(mut b: Background, mut app: App, within: u64) needs { std.sys.Process } {
+    if b.counting.is_empty() { return }
+    let ended: bool = try { b.counting[0].wait_within(within)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended { return }
+    for child in move std.mem.take(mut b.counting) { add_stats(mut app.files, or_empty(answer_of(move child))) }
+}
 
 fn Background.start(
     mut b: Background,
@@ -72,7 +95,9 @@ fn Background.fetch_if_due(mut b: Background, mut app: App, now: u64) needs { st
 
 fn Background.finish(mut b: Background, mut app: App, now: u64) needs { std.sys.Process, std.sys.Fs } {
     let error: str = try { finish_git(move b.child.pop()?) } catch { std.NotFound { .. } => "git got lost" }
-    reload(mut app)
+    // A push can set which branch is followed, and moves nothing if the server has it all.
+    if b.args[0] != "fetch" { b.refs = 0 }
+    refresh(mut app, mut b)
     app.online = .Idle
     if b.args[0] == "fetch" {
         b.pause = if error.is_empty() { FETCH_NS } else { std.num.min<u64>(2 * b.pause, REST_NS) }
@@ -87,6 +112,7 @@ fn Background.finish(mut b: Background, mut app: App, now: u64) needs { std.sys.
 }
 
 fn Background.tick(mut b: Background, mut app: App, now: u64) -> bool needs { std.sys.Process, std.sys.Fs } {
+    b.take_counts(mut app, 1_000_000)
     b.fetch_if_due(mut app, now)
     if b.child.is_empty() { return false }
     app.spinner = now / SPIN_NS
@@ -98,7 +124,8 @@ fn Background.tick(mut b: Background, mut app: App, now: u64) -> bool needs { st
 }
 
 fn Background.wake(b: Background, now: u64) -> u64 {
-    if b.child.is_empty() { b.fetch_at } else { (now / SPIN_NS + 1) * SPIN_NS }
+    let at: u64 = if b.child.is_empty() { b.fetch_at } else { (now / SPIN_NS + 1) * SPIN_NS }
+    if b.counting.is_empty() { at } else { std.num.min<u64>(at, now + COUNT_AGAIN_NS) }
 }
 
 fn Background.wait(mut b: Background) {
@@ -108,7 +135,9 @@ fn Background.wait(mut b: Background) {
 
 /// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
 fn Background.leave(move b: Background) needs { std.sys.Process } {
-    for child in move b.child {
+    let Background { child: online, counting, .. } = move b
+    for child in move counting { child.abort() }
+    for child in move online {
         match std.sys.IoChild.detach(move child) {
             .Ok(_) => (),
             .Err(e) => {
