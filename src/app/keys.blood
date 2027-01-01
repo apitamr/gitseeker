@@ -321,12 +321,6 @@ fn App.toggle_all(mut app: App) -> Act {
     .Run { cmds: [if any { ["add", "-A"] } else { ["reset", "-q", "--", "."] }] }
 }
 
-fn App.push(mut app: App) -> Act {
-    if !app.head.upstream.is_empty() { return app.go_online(["push"]) }
-    let act: Act = app.go_online(["push", "-u", "origin", "HEAD"])
-    app.confirm("Publish this branch to origin and track it?", act)
-}
-
 fn App.ask_to_undo(mut app: App) -> Act {
     if app.undos.is_empty() {
         return app.say("Nothing to undo. z takes back what you did here since you opened gitseeker")
@@ -366,8 +360,7 @@ fn App.on_repo_key(mut app: App, code: u32) -> Option<Act> {
         's' if app.files.is_empty() => app.say("Nothing to shelve"),
         's' => app.ask(.Stash),
         'n' => app.ask(.Branch),
-        'p' if app.head.upstream.is_empty() => app.say("This branch does not follow a remote one yet, so there is nothing to pull"),
-        'p' => app.go_online(["pull"]),
+        'p' => app.pull(),
         'P' => app.push(),
         'f' => {
             app.fetch_asked = true

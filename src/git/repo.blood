@@ -2,7 +2,15 @@ namespace gitseeker
 
 pub const COMMIT_LIMIT: u64 = 300
 
-pub struct Head { branch: str = "", upstream: str = "", ahead: u64 = 0, behind: u64 = 0, busy: str = "" }
+/// `rewritten` says that the branch on the server is an older version of this one, with nothing new in it.
+pub struct Head {
+    branch: str = "",
+    upstream: str = "",
+    ahead: u64 = 0,
+    behind: u64 = 0,
+    busy: str = "",
+    rewritten: bool = false,
+}
 pub struct File { x: u8, y: u8, path: str, orig: str, added: u64 = 0, removed: u64 = 0 }
 pub struct Branch { current: bool, name: str, track: str, upstream: str = "" }
 /// A branch on a server. `name` starts with the remote, and `branch` is what it is called there.
@@ -130,11 +138,20 @@ fn busy_in(dir: str) -> str needs { std.sys.Fs } {
     ""
 }
 
+/// Whether the local branch has been where the server is now. If a colleague pushed, it has not.
+fn was_rewritten(root: str, h: Head) -> bool needs { std.sys.Process } {
+    if h.ahead == 0 || h.behind == 0 || !h.upstream.ends_with("/${h.branch}") { return false }
+    let there: str = git_trimmed(root, ["rev-parse", "-q", "--verify", "refs/remotes/${h.upstream}"])
+    !there.is_empty() &&
+        git_or_empty(root, ["log", "-g", "--format=%H", "refs/heads/${h.branch}", "--"]).lines().contains(there)
+}
+
 fn load_status(root: str) -> Result<(Head, Vec<File>), str> needs { std.sys.Process } {
     match git(root, ["--no-optional-locks", "status", "--porcelain=v1", "-b", "-z", "--untracked-files=all"]) {
         .Ok(out) => {
             let (head, files) = parse_status(out)
             files.sort_by_key({ f => f.path.clone() })
+            head.rewritten = was_rewritten(root, head)
             add_stats(mut files, git_or_empty(root, ["diff", "--no-ext-diff", "--numstat", "-z", "HEAD"]))
             .Ok((head, files))
         },

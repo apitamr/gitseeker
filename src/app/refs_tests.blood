@@ -34,3 +34,18 @@ test "rebase: asks first, and wants a clean start" {
     }
     assert args == ["rebase", "main"]
 }
+
+test "push: replaces a rewritten branch after yes, and never one with new commits of others" {
+    let app: App = app_with([])
+    app.head = Head { branch: "a/b", upstream: "origin/a/b", ahead: 2, behind: 1 }
+    assert app.on_event(key('P')) is .None && app.message.contains("pull first") && app.modal is .None
+    app.head.rewritten = true
+    assert app.next_step().0 == "P" && app.on_event(key('p')) is .None && app.modal is .Confirm { .. }
+    let _ = app.on_event(key('n'))
+    assert app.on_event(key('P')) is .None
+    let .Remote { args } = app.on_event(key('y')) else {
+        assert false
+        return
+    }
+    assert args == ["push", "--force-with-lease", "--force-if-includes", "origin", "HEAD:refs/heads/a/b"]
+}

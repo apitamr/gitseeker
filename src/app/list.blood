@@ -148,6 +148,7 @@ pub fn App.next_step(app: App) -> (str, str) {
     else if conflicts > 0 { ("", "${plural(conflicts, "conflict")} to fix") }
     else if staged > 0 { ("c", "commit ${plural(staged, "file")}") }
     else if !app.files.is_empty() { ("a", "stage ${plural(app.files.len(), "file")}") }
+    else if app.head.rewritten { ("P", "replace ${plural(app.head.behind, "commit")} on the server") }
     else if app.head.behind > 0 { ("p", "pull ${plural(app.head.behind, "commit")}") }
     else if app.head.ahead > 0 { ("P", "push ${plural(app.head.ahead, "commit")}") }
     else if app.head.upstream.is_empty() && local > 0 && local < app.commits.len() { ("P", "publish this branch") }

@@ -39,3 +39,33 @@ fn App.on_remote_key(mut app: App, code: u32, r: Remote) -> Act {
         _ => .None,
     }
 }
+
+fn App.push(mut app: App) -> Act {
+    let h: Head = app.head.clone()
+    if h.upstream.is_empty() {
+        let act: Act = app.go_online(["push", "-u", "origin", "HEAD"])
+        return app.confirm("Publish this branch to origin and track it?", act)
+    }
+    if h.ahead == 0 || h.behind == 0 { return app.go_online(["push"]) }
+    if !h.rewritten {
+        return app.say("The server has ${plural(h.behind, "commit")} that you do not have. Press p to pull first")
+    }
+    let server: str = h.upstream[0..h.upstream.len() - h.branch.len() - 1].clone()
+    // Together these two refuse when someone pushed since, even if a fetch has already seen it.
+    let act: Act = app.go_online(
+        ["push", "--force-with-lease", "--force-if-includes", server.clone(), "HEAD:refs/heads/${h.branch}"],
+    )
+    app.confirm("Replace ${h.branch} on $server with your new version? It stops if someone else has pushed.", act)
+}
+
+fn App.pull(mut app: App) -> Act {
+    if app.head.upstream.is_empty() {
+        return app.say("This branch does not follow a remote one yet, so there is nothing to pull")
+    }
+    let act: Act = app.go_online(["pull"])
+    if !app.head.rewritten { return act }
+    app.confirm(
+        "Pull? That brings back the commits you changed. To replace them on the server, press n and then P.",
+        act,
+    )
+}

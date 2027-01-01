@@ -118,6 +118,7 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 ## Good to know
 
 - **Editing commits** works back to the last merge, and git hooks do not run on the commits it makes again. There is no rebase that can stop halfway: if an edit does not fit, gitseeker says why and nothing changes.
+- **After a rebase or an amend** of pushed commits, `P` offers to replace the branch on the server. It refuses if someone else has pushed.
 - **Undo** covers what you did since you opened gitseeker. It asks first, and does nothing if something else changed since. Discarded changes are gone once you quit, and what you discard during a conflict cannot be brought back. A push, a rebase and a settled conflict cannot be undone.
 - **The fetch by itself** runs when it opens and about a minute after the last one. It never deletes a remote branch here; `f` does, for those that are gone on the server.
 - **If a pull, push or fetch fails**, press its key again to run it in the terminal, where git can ask for a password.
