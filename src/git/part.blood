@@ -1,7 +1,14 @@
 namespace gitseeker
 
-/// The tree of the commit `hash` without the lines of `p`.
-fn without_part(root: str, hash: str, p: Pick) -> Result<str, str> needs { std.sys.Process } {
+/// The tree of the commit `hash` without `parts`, each of another file.
+fn without_parts(root: str, hash: str, parts: Vec<Pick>) -> Result<str, str> needs { std.sys.Process } {
+    let tree: str = hash.clone()
+    for p in parts { tree = without_part(root, hash, tree, p)? }
+    .Ok(tree)
+}
+
+/// `tree` without the lines of `p`, whose file is there as in the commit `hash`.
+fn without_part(root: str, hash: str, tree: str, p: Pick) -> Result<str, str> needs { std.sys.Process } {
     let show: Vec<str> = ["show", "--format=", "--no-show-signature", "--diff-merges=first-parent"]
     let what: Vec<str> = ["-U0", "--inter-hunk-context=0", "--no-textconv", hash.clone(), "--", p.path.clone()]
     if !p.orig.is_empty() { what.push(p.orig.clone()) }
@@ -10,7 +17,7 @@ fn without_part(root: str, hash: str, p: Pick) -> Result<str, str> needs { std.s
     if patch.len() > PATCH_LIMIT { return .Err("This change is too large to take on its own. Nothing was changed") }
     let made: str = if diff.contains("\nnew file mode ") { "new" } else { "" }
     let script: str = "f=$$(git rev-parse --absolute-git-dir)/gitseeker.$$$$ || exit 1; export GIT_INDEX_FILE=\"$$f\"; git read-tree \"$$2\" && printf %s \"$$1\" | git -c apply.ignoreWhitespace=no apply --cached --unidiff-zero --whitespace=nowarn --reverse - && { [ -z \"$$4\" ] || [ \"$$(git cat-file -s \":$$3\")\" != 0 ] || git update-index --force-remove -- \"$$3\"; } && git write-tree; s=$$?; rm -f \"$$f\"; exit $$s"
-    .Ok(shell(root, script, [patch, hash.clone(), p.path.clone(), made])?.trim())
+    .Ok(shell(root, script, [patch, tree.clone(), p.path.clone(), made])?.trim())
 }
 
 /// Makes the change between two trees in the files, all of it or nothing.
@@ -22,9 +29,9 @@ fn change_files(root: str, from: str, to: str) -> Result<(), str> needs { std.sy
     }
 }
 
-/// Makes the lines `p` of a commit in the files too, or with `back` undoes them there.
-fn use_part(root: str, hash: str, p: Pick, back: bool) -> Result<Undo, str> needs { std.sys.Process } {
-    let tree: str = without_part(root, hash, p)?
+/// Makes `parts` of a commit in the files too, or with `back` undoes them there.
+fn use_parts(root: str, hash: str, parts: Vec<Pick>, back: bool) -> Result<Undo, str> needs { std.sys.Process } {
+    let tree: str = without_parts(root, hash, parts)?
     let (from, to): (str, str) = if back { (hash.clone(), tree) } else { (tree, hash.clone()) }
     change_files(root, from, to)?
     .Ok(Undo {

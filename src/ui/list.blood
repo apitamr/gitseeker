@@ -240,6 +240,8 @@ fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect)
     if app.is_marked(i) {
         if i != app.cursor { fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, theme.raised) }
         let _ = put(mut grid, r.x + 1, y, end, "✓", bold(fg(theme.accent)))
+    } else if row.kind == .Commit && app.base is .Some(c) {
+        if c.hash == app.commit_at(row.i).hash { let _ = put(mut grid, r.x + 1, y, end, "=", bold(fg(theme.accent))) }
     }
     let fold: u64 = r.x + 4 + 2 * row.depth
     if row.kind == .Folder { app.hits.push(ClickArea { x0: fold, x1: fold + 2, y, click: .Fold { i } }) }

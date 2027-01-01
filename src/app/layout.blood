@@ -19,10 +19,12 @@ fn App.top_line(app: App) -> u64 {
 fn App.rewrap(mut app: App, style: Style, top: u64) -> u64 {
     let own: u64 = count_lines(app.diff, 0, std.num.min<u64>(app.own_lines, app.diff.len()))
     let above: u64 = count_lines(app.diff, 0, std.num.min<u64>(top + 1, app.diff.len()))
+    let picked: Vec<u64> = app.picked.map({ i => count_lines(app.diff, 0, i) })
     let whole: Vec<DiffLine> = unwrap_diff(move std.mem.take(mut app.diff))
     let widths: Vec<u64> = app.text_widths(whole, style)
     app.diff = wrap_diff(move whole, widths, style == .Seam || style == .Margin)
     app.own_lines = line_position(app.diff, own)
+    app.picked = picked.map({ n => line_position(app.diff, n) })
     app.wrapped_width = app.diff_width
     line_position(app.diff, std.u64.saturating_sub(above, 1))
 }

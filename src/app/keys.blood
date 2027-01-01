@@ -204,8 +204,13 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .StashStaged | .StashRest => .Shelve { note: text.clone(), staged: ask == .StashStaged },
         .Follow => app.follow(app.about[0], text),
         .Stash => .Run { cmds: shelve_commands(text, app.about) },
-        .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote if text.is_empty() =>
+        .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote | .Author | .CoAuthor if text.is_empty() =>
             app.say("Cancelled: nothing typed"),
+        .Author | .CoAuthor => .Rewrite { how: Rewrite {
+            edit: if ask == .Author { .Author } else { .CoAuthor },
+            hash: app.about[0].clone(),
+            text: text.clone(),
+        } },
         .Theme => {
             let wrong: str = if text.is_empty() {
                 "Cancelled: nothing typed"
@@ -360,11 +365,13 @@ fn App.type_ahead(mut app: App, ask: Ask, text: str) {
 
 fn App.step_back(mut app: App) {
     if app.in_diff && !app.find.is_empty() { app.find = "" }
+    else if app.in_diff && !app.picked.is_empty() { app.picked = [] }
     else if app.in_blame() { app.close_blame() }
     else if app.in_line_mode() { app.by_line = false }
     else if app.in_diff { app.in_diff = false }
     else if !app.filter.is_empty() { app.seek("") }
     else if !app.marked.is_empty() { app.marked = [] }
+    else if app.base is .Some(_) { app.base = .None }
     else if app.in_log() { app.close_log() }
     else if app.view != .Work { app.open_view(.Work) }
 }
@@ -442,6 +449,7 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
             app.modal = .Input { ask: .Seek, text: app.filter.clone() }
         },
         'x' if !app.in_diff => return .Some(app.mark()),
+        '$' => return .Some(app.offer_ran()),
         'L' => return .Some(app.open_log(Log { rev: LOST, name: "" })),
         'F' => return .Some(app.offer_bisect()),
         'H' => return .Some(app.open_file_history()),
@@ -510,6 +518,7 @@ fn App.continue_merge(mut app: App) -> Act {
     if left > 0 {
         return app.say("${plural(left, "file")} with conflicts left. Settle and stage them first, or press X to cancel the $busy")
     }
+    if app.stops_rebase() { return app.say("Stage your changes first, with a. Then m puts them into this commit") }
     .Foreground { args: [busy, "--continue"] }
 }
 
@@ -561,6 +570,7 @@ fn App.on_diff_key(mut app: App, code: u32) -> Act {
         ' ' => if app.in_line_mode() { app.toggle_line() } else { app.toggle_change(app.change) },
         'o' => app.pick_side(app.change, "o"),
         't' => app.pick_side(app.change, "t"),
+        'x' if app.merge is .None => app.pick_part(),
         'x' => app.pick_side(app.change, "x"),
         'b' if app.merge is .None => app.open_blame(),
         'e' if app.merge is .Some(_) => app.on_file_key(code, app.rows[app.cursor].i),
@@ -626,6 +636,14 @@ fn App.edit_commit(mut app: App, code: u32, c: Commit) -> Act {
     let title: str = clean(c.subject)
     let (edit, question): (Edit, str) = match code {
         'r' => return .Message { hash: c.hash.clone(), short: c.short.clone() },
+        'u' => return app.offer_author(c),
+        'e' => {
+            if !app.is_ready_to_rebase() { return .None }
+            return app.confirm(
+                "Stop at \"$title\" to change it? The commits after it are made again once you go on with m.",
+                .StopAt { c: c.clone() },
+            )
+        },
         '+' | '-' => {
             if !app.filter.is_empty() || app.in_log() {
                 return app.say("Press esc first: the commits between these are not shown")
@@ -674,12 +692,13 @@ fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
 }
 
 fn App.on_commit_key(mut app: App, code: u32, c: Commit) -> Act {
-    let anywhere: bool = code == ' ' || code == 'T' || code == 'O' || code == 'B' || code == 'N'
+    let anywhere: bool = code == ' ' || code == 'T' || code == 'O' || code == 'B' || code == 'N' || code == '='
     if app.in_foreign_log() && !anywhere { return app.on_log_key(code, c) }
     match code {
         'b' => app.bring_commit(c),
         'T' => app.ask_for_tag(c),
         'B' => app.offer_reset(c),
+        '=' => app.compare_from(c),
         'N' => {
             app.about = [c.hash.clone()]
             app.ask(.Branch)
@@ -694,7 +713,8 @@ fn App.on_commit_key(mut app: App, code: u32, c: Commit) -> Act {
             "Revert ${c.short} with a new commit?",
             .Foreground { args: ["revert", "--no-edit", c.hash.clone()] },
         ),
-        'r' | 'S' | 'i' | 'd' | '+' | '-' => app.edit_commit(code, c),
+        'M' => app.offer_move(c),
+        'r' | 'S' | 'i' | 'd' | '+' | '-' | 'e' | 'u' => app.edit_commit(code, c),
         _ => .None,
     }
 }

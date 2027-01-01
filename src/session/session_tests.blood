@@ -8,3 +8,12 @@ test "nvim: the size of a cell is only taken as it should be" {
     assert cell_in_nvim("8x17").w == 8 && cell_in_nvim("8x17").h == 17
     for s in ["", "8", "x", "0x17", "8x17x1", "ax9", "9999x9"] { assert cell_in_nvim(s).w == 0 }
 }
+
+test "what ran: quoted for a shell, and without passwords" {
+    let app: App = app_with([])
+    app.note_ran(["commit", "-m", "it's done"], true)
+    app.note_ran(["remote", "add", "up", "https://me:secret@example.com/a.git"], false)
+    app.note_ran(["rebase", "0123456789abcdef0123456789abcdef01234567^"], true)
+    assert app.ran == [("git commit -m 'it'\\''s done'", true), ("git remote add up https://example.com/a.git", false),
+        ("git rebase '0123456789^'", true)]
+}

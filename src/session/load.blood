@@ -203,7 +203,11 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     match app.rows[app.cursor].kind {
         .Folder => folder_diff(app),
         .Stash => stash_diff(app.root, app.stashes[i], app.look(), app.said),
-        .Commit => commit_diff(app.root, app.commit_at(i), app.look(), app.said),
+        .Commit => if app.base is .Some(from) {
+            commits_diff(app.root, from, app.commit_at(i), app.look(), app.said)
+        } else {
+            commit_diff(app.root, app.commit_at(i), app.look(), app.said)
+        },
         .Branch | .Remote | .Tag => app.branch_side(app.ref_here()),
         .Worktree => {
             let w: Worktree = app.worktrees[i].clone()
@@ -231,7 +235,11 @@ fn App.first_commands(app: App) -> Vec<Vec<str>> {
     match app.rows[app.cursor].kind {
         .Commit => {
             let c: Commit = app.commit_at(i)
-            [patch_args(show_args(), with_paths([c.hash.clone()], c.paths), look)]
+            if app.base is .Some(from) {
+                if from.hash == c.hash { [] } else { [patch_args(["diff"], between_args(from, c), look)] }
+            } else {
+                [patch_args(show_args(), with_paths([c.hash.clone()], c.paths), look)]
+            }
         },
         .Stash => [patch_args(["stash", "show"], [app.stashes[i].name.clone()], look)],
         .Branch | .Remote | .Tag if app.compare == .Off => [graph_args(app.ref_here())],
@@ -249,6 +257,7 @@ fn App.first_commands(app: App) -> Vec<Vec<str>> {
 fn App.shown_key(app: App) -> str {
     let key: str = app.selected_key()
     if app.in_blame() { return "$key blame ${app.blame.path}" }
+    if app.base is .Some(c) { if key.starts_with("c") { return "$key from ${c.hash}" } }
     match app.compare { .Off => key, .Mine => "$key mine", .Theirs => "$key theirs" }
 }
 
@@ -256,6 +265,7 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.merge = .None
     app.merge_rows = []
     app.diff = []
+    app.picked = []
     app.own_lines = 0
     app.wrapped_width = 0
     let new_conflict: bool = false

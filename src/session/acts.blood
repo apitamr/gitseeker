@@ -14,6 +14,72 @@ fn App.snapshot(app: App, cmds: Vec<Vec<str>>) -> Result<Snapshot, str> needs { 
     take_snapshot(app.root, cmds, if app.head.busy == BISECT { "" } else { app.head.busy }, app.files.is_empty())
 }
 
+/// Keeps what ran for the user to look up. `args` are those after `git`.
+fn App.note_ran(mut app: App, args: Vec<str>, ok: bool) {
+    let words: Vec<str> = args.map({ a =>
+        let shown: str = short_hash(without_password(a))
+        if is_plain(shown) { shown } else { shell_quote(shown) }
+    })
+    app.add_ran("git ${std.text.join(words, " ")}", ok)
+}
+
+/// `word` with a whole hash at its start made short.
+fn short_hash(word: str) -> str {
+    let n: u64 = 0
+    for c in word.chars() {
+        if !((c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) { break }
+        n += 1
+    }
+    if n == 40 || n == 64 { "${word[0..10]}${word[n..word.len()]}" } else { word.clone() }
+}
+
+const MOST_RAN: u64 = 200
+
+fn App.add_ran(mut app: App, line: str, ok: bool) {
+    app.ran.push((line.clone(), ok))
+    if app.ran.len() > MOST_RAN { app.ran = app.ran[1..].to_vec() }
+}
+
+/// Whether a shell takes it as it is.
+fn is_plain(word: str) -> bool {
+    let others: Vec<u32> = ['-', '_', '.', '/', ':', '@', '+', ',']
+    for c in word.chars() {
+        let common: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !common && !others.contains(c) { return false }
+    }
+    !word.is_empty()
+}
+
+/// Names what is made of many small steps.
+fn Act.words(act: Act) -> str {
+    match act {
+        .Rewrite { how } => "# ${how.edit.words()} ${how.hash[0..std.num.min<u64>(how.hash.len(), 7)]}",
+        .Part { hash, back, .. } =>
+            "# ${if back { "undo" } else { "use" }} a part of ${hash[0..std.num.min<u64>(hash.len(), 7)]} in the files",
+        .Stage { pick } => "# ${if pick.staged { "unstage" } else { "stage" }} a part of ${pick.path}",
+        .Shelve { staged, .. } => "# shelve only what is ${if staged { "staged" } else { "not staged" }}",
+        .RenameShelf { shelf, .. } => "# rename ${shelf.name}",
+        .Untrack { paths, .. } => "# take out of git: ${std.text.join(paths, " ")}",
+        .Ignore { lines, .. } => "# ignore ${std.text.join(lines, " ")}",
+        .Settle { file } => "# settle the conflicts in ${file.path}",
+        _ => "",
+    }
+}
+
+fn Edit.words(e: Edit) -> str {
+    match e {
+        .Reword => "change the message of",
+        .Squash => "squash commits at",
+        .Drop => "drop",
+        .Fixup => "insert what is staged into",
+        .Up => "move up",
+        .Down => "move down",
+        .TakeOut => "take a part out of",
+        .Author => "change the author of",
+        .CoAuthor => "add a co-author to",
+    }
+}
+
 fn rewrite_commit(mut app: App, how: Rewrite) needs { std.sys.Process } {
     match rewrite(app.root, how) {
         .Ok(done) => {
@@ -34,10 +100,16 @@ fn settle_conflicts(mut app: App, file: Settled) needs { std.sys.Process, std.sy
     app.undos.push(Undo { question: "A settled conflict cannot be undone here." })
 }
 
-fn give_terminal_to_git(mut app: App, mut b: Background, args: Vec<str>) -> Next needs { std.sys.Process } {
+fn give_terminal_to_git(
+    mut app: App,
+    mut b: Background,
+    args: Vec<str>,
+    env: str = "",
+) -> Next needs { std.sys.Process } {
     if args[0] == "pull" || args[0] == "push" || args[0] == "fetch" { b.wait() }
     let continues: bool = args.len() > 1 && args[1] == "--continue"
-    let argv: Vec<str> = if continues { ["env", "GIT_EDITOR=true", "git"] } else { ["git"] }
+    let argv: Vec<str> = if continues { ["env", "GIT_EDITOR=true", "git"] } else { ["env", env.clone(), "git"] }
+    if !continues && env.is_empty() { argv = ["git"] }
     append(mut argv, args.clone())
     match app.snapshot([args.clone()]) {
         .Ok(was) => .Terminal { argv, args: args.clone(), was },
@@ -48,7 +120,29 @@ fn give_terminal_to_git(mut app: App, mut b: Background, args: Vec<str>) -> Next
     }
 }
 
+/// Starts a rebase that lets the user change `c`, and then goes on with the commits after it.
+fn stop_at(mut app: App, mut b: Background, c: Commit) -> Next needs { std.sys.Process } {
+    // If the commit is not in the plan, git gives up before it changes anything.
+    let edit: str = "GIT_SEQUENCE_EDITOR=f() { sed -i.bak 's/^p[a-z]* ${c.short}/edit ${c.short}/' \"$$1\" && grep -q '^edit ' \"$$1\"; }; f"
+    let from: str = if c.parents.is_empty() { "--root" } else { "${c.hash}^" }
+    give_terminal_to_git(mut app, mut b, ["rebase", "-i", "--no-autosquash", "--rebase-merges", from], edit)
+}
+
 fn perform(
+    mut app: App,
+    mut b: Background,
+    move act: Act,
+    now: u64,
+) -> Next needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let words: str = act.words()
+    let steps: u64 = app.undos.len()
+    let next: Next = carry_out(mut app, mut b, move act, now)
+    // One that fails changes nothing, and leaves nothing to undo.
+    if !words.is_empty() && (app.undos.len() > steps || app.staged_before is .Some(_)) { app.add_ran(words, true) }
+    next
+}
+
+fn carry_out(
     mut app: App,
     mut b: Background,
     move act: Act,
@@ -70,6 +164,7 @@ fn perform(
             return .Stay
         },
         .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
+        .StopAt { c } => return stop_at(mut app, mut b, c),
         .Shell { run, wait } => {
             let end: str = "\ns=$$?; [ $$s -eq 0 ] && { printf '\\nPress enter to return '; read -r _; }; exit $$s"
             let script: str = if wait { "$run$end" } else { run }
@@ -96,8 +191,8 @@ fn perform(
                 if !app.message.is_empty() { break }
             }
         },
-        .Part { hash, part, back } => {
-            match use_part(app.root, hash, part, back) {
+        .Part { hash, parts, back } => {
+            match use_parts(app.root, hash, parts, back) {
                 .Ok(u) => {
                     app.undos.push(u)
                     app.message = if back {
@@ -114,12 +209,12 @@ fn perform(
         .RenameShelf { shelf, note } => app.keep_undo(rename_shelf(app.root, shelf, note)),
         .Untrack { paths, lines } => app.keep_undo(untrack(app.root, paths, lines)),
         .Server { cmds, undo } => {
-            let error: str = first_error(app.root, cmds)
+            let error: str = app.first_error(cmds)
             app.keep_undo(if error.is_empty() { .Ok(undo) } else { .Err(error) })
         },
         .RemoveServer { name } => {
             let back: Vec<Vec<str>> = server_settings(app.root, name)
-            let error: str = first_error(app.root, [["remote", "remove", name.clone()]])
+            let error: str = app.first_error([["remote", "remove", name.clone()]])
             app.keep_undo(if error.is_empty() {
                 .Ok(Undo { question: "Add $name again? Press f after it to get its branches.", cmds: back })
             } else { .Err(error) })
@@ -160,6 +255,8 @@ fn Edit.done(e: Edit) -> str {
         .Up => "Moved up. z takes it back",
         .Down => "Moved down. z takes it back",
         .TakeOut => "Taken out of the commit, and staged",
+        .Author => "The author is changed",
+        .CoAuthor => "The co-author is in the message",
     }
 }
 
@@ -167,7 +264,9 @@ fn Edit.done(e: Edit) -> str {
 fn bisect(mut app: App, cmds: Vec<Vec<str>>) needs { std.sys.Process } {
     let said: str = ""
     for c in cmds {
-        match git(app.root, c) {
+        let done: Result<str, str> = git(app.root, c)
+        app.note_ran(c, done is .Ok(_))
+        match done {
             .Ok(text) => { said = text },
             .Err(e) => {
                 app.message = e
@@ -222,8 +321,12 @@ fn start_tree(app: App, copy: str) -> Result<std.sys.IoChild, str> needs { std.s
 }
 
 /// Runs one of `cmds` after the other, until one fails.
-fn first_error(root: str, cmds: Vec<Vec<str>>) -> str needs { std.sys.Process } {
-    for c in cmds { if git(root, c) is .Err(e) { return e } }
+fn App.first_error(mut app: App, cmds: Vec<Vec<str>>) -> str needs { std.sys.Process } {
+    for c in cmds {
+        let done: Result<str, str> = git(app.root, c)
+        app.note_ran(c, done is .Ok(_))
+        if done is .Err(e) { return e }
+    }
     ""
 }
 
@@ -232,7 +335,7 @@ fn App.stage(mut app: App, step: Act, now: u64) needs { std.sys.Process, std.sys
     let copy: str = std.path.join(app.git_dir, "gitseeker.$now")
     let tree: Result<std.sys.IoChild, str> = start_tree(app, copy)
     let error: str = match step {
-        .Run { cmds } => first_error(app.root, cmds),
+        .Run { cmds } => app.first_error(cmds),
         .Stage { pick } => match stage_change(app.root, pick) { .Ok(_) => "", .Err(e) => e },
         _ => "",
     }
@@ -267,7 +370,7 @@ fn run_all(mut app: App, cmds: Vec<Vec<str>>) needs { std.sys.Process } {
     match app.snapshot(cmds) {
         .Err(e) => { app.message = e },
         .Ok(was) => {
-            let error: str = first_error(app.root, cmds)
+            let error: str = app.first_error(cmds)
             if error.is_empty() || is_discarding(cmds[0]) { app.remember_undo(cmds, was) }
             if !error.is_empty() { app.message = error }
         },
@@ -284,7 +387,14 @@ fn undo_last(mut app: App) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
         app.message = "${u.question} Press z again for the step before it"
         return
     }
-    app.message = match run_undo(app.root, u) { .Ok(_) => "Undone", .Err(e) => e }
+    app.message = match run_undo(app.root, u) {
+        .Ok(_) => {
+            if u.cmds.is_empty() { app.add_ran("# undo: ${u.question}", true) }
+            for c in u.cmds { app.note_ran(c, true) }
+            "Undone"
+        },
+        .Err(e) => e,
+    }
 }
 
 /// Over SSH the clipboard of this computer is the wrong one, so the terminal is asked to copy.

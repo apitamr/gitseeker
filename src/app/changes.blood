@@ -65,10 +65,15 @@ fn App.settle(mut app: App) -> Act {
 fn App.toggle_change(mut app: App, n: u64) -> Act {
     if app.merge is .Some(_) { return app.settle() }
     if n >= app.changes.len() { return app.say("There is no change to stage here") }
+    app.toggle_lines(app.heads_of(n))
+}
+
+/// The lines of a change, without the rows that they are wrapped into.
+fn App.heads_of(app: App, n: u64) -> Vec<u64> {
     let c: Change = app.changes[n]
     let heads: Vec<u64> = []
     for k in c.from..c.to { if !app.diff[k].more { heads.push(k) } }
-    app.toggle_lines(heads)
+    heads
 }
 
 fn App.stage_file(app: App, i: u64, on: bool) -> Act { app.stage_files([i], on) }

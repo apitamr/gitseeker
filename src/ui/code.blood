@@ -63,6 +63,7 @@ fn App.paint_graph(app: App, mut grid: terminal.Grid, text: str, x: u64, y: u64,
 fn App.paint_mark(mut app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64) {
     let l: DiffLine = app.diff[i].clone()
     let .Some(n) = app.change_at(i) else { return }
+    if app.is_picked(i) && !l.more { let _ = put(mut grid, x, y, x + 1, "✓", bold(fg(app.theme.accent))) }
     if l.owner is .None || l.more { return }
     let _ = put(
         mut grid,
@@ -114,7 +115,11 @@ fn App.paint_code_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y
         _ => (" ", theme.faint, theme.card, theme.card),
     }
     if l.kind != .Same {
-        fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, if app.is_under_cursor(i) { theme.select } else { band })
+        fill(
+            mut grid,
+            Rect { x: r.x, y, w: r.w - 1, h: 1 },
+            if app.is_under_cursor(i) || app.is_picked(i) { theme.select } else { band },
+        )
     }
     app.put_number(mut grid, l, l.no, x + 5, y, tone)
     if !l.more { let _ = put(mut grid, x + 6, y, end, sign, bold(fg(tone))) }
@@ -217,7 +222,7 @@ fn App.paint_pane(app: App, mut grid: terminal.Grid, p: Pane, y: u64, l: DiffLin
 }
 
 fn App.paint_diff_pane(mut app: App, mut grid: terminal.Grid, p: Pane, y: u64, k: u64, no: u64, colors: PaneColors) {
-    let band: u32 = if app.is_under_cursor(k) { app.theme.select } else { colors.band }
+    let band: u32 = if app.is_under_cursor(k) || app.is_picked(k) { app.theme.select } else { colors.band }
     app.paint_pane(mut grid, p, y, app.diff[k].clone(), no, PaneColors { band, ..colors })
     app.paint_cursor(mut grid, k, p.from, y)
     let .Some(n) = app.change_at(k) else { return }

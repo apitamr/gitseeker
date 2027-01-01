@@ -160,6 +160,11 @@ fn App.next_section(mut app: App) {
     app.cursor = to + 1
 }
 
+/// Git does not go on with a rebase while something is not staged, and blames conflicts for it.
+fn App.stops_rebase(app: App) -> bool {
+    app.head.busy == "rebase" && app.files.any({ f => f.unstaged() && !f.untracked() })
+}
+
 pub fn App.next_step(app: App) -> (str, str) {
     let conflicts: u64 = 0
     let staged: u64 = 0
@@ -169,6 +174,7 @@ pub fn App.next_step(app: App) -> (str, str) {
     }
     let local: u64 = app.unpushed()
     if conflicts == 0 && app.head.busy == BISECT { ("F", "say if it works") }
+    else if conflicts == 0 && app.stops_rebase() { ("a", "stage your changes") }
     else if conflicts == 0 && !app.head.busy.is_empty() { ("m", "continue the ${app.head.busy}") }
     else if conflicts > 0 { ("", "${plural(conflicts, "conflict")} to fix") }
     else if staged > 0 { ("c", "commit ${plural(staged, "file")}") }

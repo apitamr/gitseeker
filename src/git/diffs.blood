@@ -151,6 +151,31 @@ fn branch_diff(root: str, from: str, to: str, look: Look, said: Said) -> Vec<Dif
     titled_diff(root, title, ["diff"], between(from, to), look, said)
 }
 
+fn between_args(from: Commit, to: Commit) -> Vec<str> {
+    let paths: Vec<str> = to.paths.clone()
+    // A file that moved had another name there.
+    if !paths.is_empty() { for p in from.paths { if !paths.contains(p) { paths.push(p.clone()) } } }
+    with_paths([from.hash.clone(), to.hash.clone()], paths)
+}
+
+/// What is different in the commit `to`, seen from the commit `from`.
+fn commits_diff(
+    root: str,
+    from: Commit,
+    to: Commit,
+    look: Look,
+    said: Said,
+) -> Vec<DiffLine> needs { std.sys.Process } {
+    if from.hash == to.hash {
+        return [
+            note_line(.Title, "${from.short} is compared with the commit you go to"),
+            note_line(.Text, from.subject),
+        ]
+    }
+    let title: str = "From ${from.short} to ${to.short}\nfrom  ${from.subject}\nto    ${to.subject}\n\n"
+    titled_diff(root, title, ["diff"], between_args(from, to), look, said)
+}
+
 fn ref_name(ref: str) -> str { ref.replace("refs/heads/", "").replace("refs/remotes/", "").replace("refs/tags/", "") }
 
 pub fn graph_lines(log: str, mut v: Vec<DiffLine>) {

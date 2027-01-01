@@ -79,6 +79,10 @@ fn new_app(
 fn App.run_foreground(mut app: App, argv: Vec<str>, args: Vec<str>, was: Snapshot) needs { std.sys.Process } {
     app.message = run_in_terminal(app.root, argv)
     if args.is_empty() { return }
+    app.note_ran(args, app.message.is_empty())
+    if args[0] == "rebase" && args[1] == "-i" && app.message.is_empty() {
+        app.message = "Change the files and stage them. Then m puts them into\nthis commit and goes on, or X cancels it all"
+    }
     if args[0] == "commit" && head_of(app.root) != was.head { app.draft = Note {} }
     if args[0] == "merge" && args[1] == "--squash" && app.message.is_empty() &&
         !git_or_empty(app.root, ["diff", "--cached", "--name-only"]).is_empty() {

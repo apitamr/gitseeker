@@ -17,11 +17,13 @@ pub fn parse_servers(out: str) -> Vec<Server> {
 }
 
 /// The address without a password or token in it.
-pub fn Server.shown(s: Server) -> str {
-    let .Some(parts) = halves(s.url, "://") else { return s.url.clone() }
+pub fn Server.shown(s: Server) -> str { without_password(s.url) }
+
+fn without_password(url: str) -> str {
+    let .Some(parts) = halves(url, "://") else { return url.clone() }
     let host: str = parts.1.split("/")[0].clone()
     let at: u64 = std.text.rfind(host, "@") ?? host.len()
-    if at == host.len() { s.url.clone() } else { "${parts.0}://${parts.1[at + 1..parts.1.len()]}" }
+    if at == host.len() { url.clone() } else { "${parts.0}://${parts.1[at + 1..parts.1.len()]}" }
 }
 
 /// Everything that the configuration says about the server, as commands that set it again.

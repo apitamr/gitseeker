@@ -99,6 +99,8 @@ fn Background.finish(mut b: Background, mut app: App, now: u64) needs { std.sys.
     if b.args[0] != "fetch" { b.refs = 0 }
     refresh(mut app, mut b)
     app.online = .Idle
+    // Those that it starts by itself would fill the list.
+    if b.args[0] != "fetch" || app.fetch_asked { app.note_ran(b.args, error.is_empty()) }
     if b.args[0] == "fetch" {
         b.pause = if error.is_empty() { FETCH_NS } else { std.num.min<u64>(2 * b.pause, REST_NS) }
     }

@@ -1,9 +1,9 @@
 namespace gitseeker
 
 @derive(Copy, Eq)
-pub enum Edit { Reword, Squash, Drop, Fixup, Up, Down, TakeOut }
+pub enum Edit { Reword, Squash, Drop, Fixup, Up, Down, TakeOut, Author, CoAuthor }
 /// For several commits at once, `all` has the hashes of all of them, the oldest first.
-pub struct Rewrite { edit: Edit, hash: str, text: str = "", all: Vec<str> = [], part: Option<Pick> = Option<Pick>.None }
+pub struct Rewrite { edit: Edit, hash: str, text: str = "", all: Vec<str> = [], parts: Vec<Pick> = [] }
 struct OldCommit { hash: str, tree: str, name: str, mail: str, date: str, message: str }
 
 fn title_of(o: OldCommit) -> str { clean(o.message.split("\n")[0]) }
@@ -72,6 +72,24 @@ fn make_commit(c: Chain, old: OldCommit, tree: str, message: str) -> Result<str,
     }
     append(mut cmd.args, ["-m", message.clone(), tree.clone()])
     .Ok(run(cmd)?.trim())
+}
+
+/// The name and the address in `said`. Only a part of them stands for the last author here who has it, and nothing
+/// for the user.
+fn person(root: str, said: str) -> Result<(str, str), str> needs { std.sys.Process } {
+    let full: str = if said.is_empty() {
+        git(root, ["var", "GIT_AUTHOR_IDENT"])?
+    } else if said.contains("<") {
+        said.clone()
+    } else {
+        git(root, ["log", "--all", "-1", "-i", "-F", "--author=$said", "--format=%an <%ae>"])?
+    }
+    let (name, rest): (str, str) = halves(full, "<") ?? ("", "")
+    let mail: str = (halves(rest, ">") ?? ("", "")).0
+    if name.trim().is_empty() || mail.trim().is_empty() {
+        return .Err("Nobody here is called \"$said\". Type the address too: Ada Lovelace <ada@example.com>")
+    }
+    .Ok((name.trim(), mail.trim()))
 }
 
 struct RewritePlan { first: str, base: str, head: str, sign: bool, old: Vec<OldCommit> }
@@ -175,6 +193,8 @@ fn undo_rewrite(root: str, edit: Edit, old: str, new: str) -> Undo needs { std.s
             .Fixup => "Take the staged changes out of that commit again?",
             .Up | .Down => "Move the commit back?",
             .TakeOut => "Put the change back into its commit?",
+            .Author => "Give the commit its old author back?",
+            .CoAuthor => "Take the co-author out of the message again?",
         },
         cmds: if edit == .Drop {
             [["read-tree", "-m", "-u", new.clone(), old.clone()], ["update-ref", "HEAD", old.clone(), new.clone()]]
@@ -223,6 +243,16 @@ fn rewrite(root: str, r: Rewrite) -> Result<(Undo, str), str> needs { std.sys.Pr
     let selected: str = ""
     match r.edit {
         .Reword => chain.add(old[0], old[0].tree, r.text)?,
+        .Author => {
+            let (name, mail) = person(root, r.text)?
+            chain.add(OldCommit { name, mail, ..old[0].clone() }, old[0].tree, old[0].message)?
+        },
+        .CoAuthor => {
+            let (name, mail) = person(root, r.text)?
+            let script: str = "printf %s \"$$1\" | git interpret-trailers --no-divider --if-exists addIfDifferent --trailer \"$$2\""
+            let message: str = shell(root, script, [old[0].message.clone(), "Co-authored-by: $name <$mail>"])?
+            chain.add(old[0], old[0].tree, message)?
+        },
         .Squash => {
             let messages: Vec<str> = old[0..done].to_vec().map({ o => o.message.trim_end() })
             chain.add(old[0], old[done - 1].tree, std.text.join(messages, "\n\n"))?
@@ -234,8 +264,7 @@ fn rewrite(root: str, r: Rewrite) -> Result<(Undo, str), str> needs { std.sys.Pr
             chain.add(old[0], tree, old[0].message)?
         },
         .TakeOut => {
-            let .Some(part) = r.part else { return .Err("Nothing was chosen") }
-            let tree: str = without_part(root, r.hash, part)?
+            let tree: str = without_parts(root, r.hash, r.parts)?
             if tree == base_tree {
                 return .Err("Nothing would be left in this commit. Press h, then d drops all of it")
             }

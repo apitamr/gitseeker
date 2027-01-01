@@ -22,9 +22,10 @@
 - **Side by side diffs** that read on without gaps: a change bends from its old place to its new one. Three other styles are a key away.
 - **Stage a file, a folder, a change or a single line.** The circle fills as you stage: `○`, `◐`, `●`.
 - **Settle conflicts** with ours, the result and theirs beside each other.
-- **Edit commits you have not pushed:** change the message, squash, drop, reorder, add what you forgot, or take a single change out.
+- **Edit commits you have not pushed:** change the message, squash, drop, reorder, add what you forgot, take changes out, correct the author, or stop at one to change its files.
 - **Select several** files, commits or branches with `x`, and work on them together.
 - **Nothing is lost:** `L` lists the commits that no branch has any more, to bring them back.
+- **Compare any two commits**, or a branch with yours, both ways.
 - **Find the commit that broke something** with `F`, by answering a few times whether it works.
 - **Servers, worktrees and submodules** are in the Branches view. Worktrees and submodules open inside gitseeker, and `esc` comes back.
 - **Yours to change:** 24 themes and your own, your own keys, and your own commands.
@@ -62,11 +63,11 @@ gitseeker PATH
 | Several | `x` selects a row or lets go of it, and goes on to the next; a folder selects its files; then `space` `d` `S` `i` on files, `S` (into one) `d` `t` `b` on commits, `d` on branches, tags and shelves, `y` copies; `esc` lets go |
 | A file | `H` every commit that changed it, also before it moved; `b` blame: who last changed each line (`enter` opens that commit, `]` `[` go to the next one). Both work in a diff too |
 | Diff | `l` or `enter` goes in, `h` or `esc` comes back; `J` `K`, `ctrl-d` `ctrl-u` scroll it from the list; `v` chooses the style, `w` hides whitespace changes or shows them |
-| In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage it; `enter` picks lines: `j` `k` next and previous line, `space` stage or unstage it, `h` back to whole changes. In a commit, `space` offers to make the change in your files too, to undo it there, or to take it out of the commit |
+| In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage it; `enter` picks lines: `j` `k` next and previous line, `space` stage or unstage it, `h` back to whole changes. In a commit, `space` offers to make the change in your files too, to undo it there, or to take it out of the commit; `x` selects several changes or lines first, also in different files |
 | Find in a diff | `/` in the diff, `n` `N` next and previous match, `esc` ends it |
 | In a conflict | `]` `[` next and previous, `o` ours, `t` theirs, `x` neither (press again to undo), `space` save and stage, `e` edit by hand |
 | Commit message | `tab` title or description, `enter` in the title or `ctrl-s` commits, `esc` keeps what you wrote for the next `c` |
-| Commits | `space` check out, `t` revert, `T` tag, `N` new branch from it, `B` reset your branch to it and keep or drop the changes, `O` open in the browser; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop |
+| Commits | `space` check out, `t` revert, `T` tag, `N` new branch from it, `B` reset your branch to it and keep or drop the changes, `O` open in the browser, `=` compare it with the commit you go to next (`=` or `esc` ends it), `M` move the commits from here to the newest onto another branch; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop, `e` stop there to change its files (`m` puts in what you staged and goes on, `X` cancels), `u` change the author or add a co-author |
 | Shelved | `space` apply, `u` unshelve (apply and remove), `r` rename, which also makes it the first, `d` drop |
 | Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `e` rename, `d` delete, `W` open it in a folder of its own (worktree), `u` update from the server without checking it out, `t` choose which branch there it follows, `M` merge into current (also squashed or only forward), `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way, `O` start a pull or merge request in the browser |
 | On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r`, `=` and `O` as above, `d` delete for everyone |
@@ -74,7 +75,7 @@ gitseeker PATH
 | Servers | in `3` branches: `e` address, `r` rename, `d` remove; `@` adds one from anywhere |
 | Worktrees, submodules | in `3` branches: `enter` open, `esc` back; worktree: `d` remove; submodule: `u` get or update |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it |
-| Anywhere | `z` undo, `L` lost commits, `F` find the commit that broke something (bisect; `X` ends it), `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
+| Anywhere | `z` undo, `$` the git commands behind what you did, to copy, `L` lost commits, `F` find the commit that broke something (bisect; `X` ends it), `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 
 The mouse works too: click rows, tabs, buttons, keys and circles, and scroll either side. To select text, hold `shift` (`option` in some macOS terminals).
 
@@ -191,7 +192,7 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 
 ## Good to know
 
-- **Editing commits** works back to the last merge, and git hooks do not run on the commits it makes again. There is no rebase that can stop halfway: if an edit does not fit, gitseeker says why and nothing changes.
+- **Editing commits** works back to the last merge, and git hooks do not run on the commits it makes again. If an edit does not fit, gitseeker says why and nothing changes. Only `e`, `M` and a rebase run git's own rebase, which can stop at a conflict; `e` also works across merges.
 - **After a rebase or an amend** of pushed commits, `P` offers to replace the branch on the server. It refuses if someone else has pushed.
 - **Lost commits** are those git still keeps, usually for 30 days or more: after a deleted branch, a reset, a rebase or an amend.
 - **Renaming a branch** changes it here. The server keeps the old name until you publish the new one with `P` and delete the old one under "On the server".

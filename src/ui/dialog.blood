@@ -199,7 +199,8 @@ fn App.paint_choices(mut app: App, mut grid: terminal.Grid, r: Rect, all: Vec<(s
         if numbered {
             let _ = put(mut grid, r.x + 1, y, r.end(), "${i + 1}", fg(if here { theme.accent } else { theme.muted }))
         }
-        let _ = put(mut grid, name, y, about - 1, all[i].0, if here { bold(fg(theme.text)) } else { fg(theme.text) })
+        let stop: u64 = if all[i].1.is_empty() { r.end() } else { about - 1 }
+        let _ = put(mut grid, name, y, stop, all[i].0, if here { bold(fg(theme.text)) } else { fg(theme.text) })
         let _ = put(mut grid, about, y, r.end(), all[i].1, fg(theme.muted))
         app.hits.push(ClickArea { x0: r.x, x1: r.end(), y, click: .Row { i } })
     }
@@ -251,9 +252,11 @@ fn App.paint_skins(mut app: App, mut grid: terminal.Grid, text: str, typing: boo
 fn App.paint_offer(mut app: App, mut grid: terminal.Grid, c: Choices) {
     let all: Vec<(str, str)> = c.all.map({ o => (o.label.clone(), clean(o.about)) })
     let r: Rect = app.open_dialog(mut grid, c.title, 66, all.len() + 2)
-    app.paint_choices(mut grid, Rect { h: all.len() + 4, ..r }, all, c.at, true)
+    let all_fit: bool = all.len() + 2 <= r.h
+    let list: Rect = Rect { h: if all_fit { r.h + 2 } else { r.h }, ..r }
+    app.paint_choices(mut grid, list, all, c.at, all.len() <= NUMBERED)
     let keys: Vec<Hint> = [
-        hint("enter", "do it", terminal.KEY_ENTER),
+        hint("enter", if c.all[c.at].act is .Copy { .. } { "copy" } else { "do it" }, terminal.KEY_ENTER),
         hint("j k", "move", 'j'),
         hint("esc", "back", terminal.KEY_ESCAPE),
     ]

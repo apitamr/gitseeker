@@ -75,3 +75,42 @@ test "rename: the branch lets go of the old name on the server" {
     }
     assert cmds == [["branch", "-m", "old", "old2"], ["branch", "--unset-upstream", "old2"]]
 }
+
+/// A commit that changed two files, with its diff open.
+fn app_in_commit() -> App {
+    let app: App = app_with([])
+    app.commits = [commit("aaa", "two files", false), commit("bbb", "old", false)]
+    app.open_view(.History)
+    app.diff = parse_diff("diff --git a/x b/x\n@@ -1,1 +1,2 @@\n-a\n+A\n+B\ndiff --git a/old b/new\n@@ -1,1 +1,1 @@\n-c\n+C\n")
+    app.own_lines = app.diff.len()
+    app.changes = changes(app.diff)
+    app.in_diff = true
+    app
+}
+
+test "x in a commit: takes changes of several files out together" {
+    let app: App = app_in_commit()
+    let _ = press(mut app, ['x', 'x', ' '])
+    assert if app.modal is .Choose { c } { c.title == "5 lines of 2 files in aaa" } else { false }
+    let parts: Vec<Pick> = if press(mut app, ['3']) is .Rewrite { how } { how.parts.clone() } else { [] }
+    assert parts.map({ p => "${p.orig}>${p.path} ${p.lines.len()}" }) == [">x 3", "old>new 2"]
+}
+
+test "x in a commit: again or esc lets go" {
+    let app: App = app_in_commit()
+    let _ = press(mut app, ['x', '[', 'x'])
+    assert app.picked.is_empty() && app.in_diff
+    let _ = press(mut app, ['x', terminal.KEY_ESCAPE])
+    assert app.picked.is_empty() && app.in_diff
+}
+
+test "compare: = starts from a commit, and = or esc ends it" {
+    let app: App = app_in_commit()
+    app.in_diff = false
+    let _ = press(mut app, ['=', 'j'])
+    assert app.shown_key() == "cbbb from aaa"
+    let _ = press(mut app, ['='])
+    assert app.shown_key() == "cbbb"
+    let _ = press(mut app, ['=', terminal.KEY_ESCAPE])
+    assert app.base is .None && app.view == .History
+}

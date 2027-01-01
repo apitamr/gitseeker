@@ -30,18 +30,42 @@ pub fn App.in_line_mode(app: App) -> bool {
 pub fn App.can_pick(app: App, i: u64) -> bool { app.diff[i].owner is .Some(_) || app.shows_commit() }
 
 fn App.shows_commit(app: App) -> bool {
-    app.cursor < app.rows.len() && app.rows[app.cursor].kind == .Commit && !app.in_blame()
+    app.cursor < app.rows.len() && app.rows[app.cursor].kind == .Commit && !app.in_blame() && app.base is .None
 }
 
 pub fn App.has_line_marks(app: App, n: u64) -> bool {
-    app.changes[n].mixed || (n == app.change && !app.cursor_lines.is_empty())
+    let c: Change = app.changes[n]
+    c.mixed || (n == app.change && !app.cursor_lines.is_empty()) || app.picked.any({ i => i >= c.from && i < c.to })
+}
+
+/// The first of the rows that line `i` is wrapped into.
+fn App.first_row(app: App, i: u64) -> u64 {
+    let head: u64 = i
+    while head > 0 && app.diff[head].more && app.diff[head - 1].kind == app.diff[head].kind { head -= 1 }
+    head
 }
 
 pub fn App.is_under_cursor(app: App, i: u64) -> bool {
-    if app.cursor_lines.is_empty() { return false }
-    let head: u64 = i
-    while head > 0 && app.diff[head].more && app.diff[head - 1].kind == app.diff[head].kind { head -= 1 }
-    app.cursor_lines.contains(head)
+    !app.cursor_lines.is_empty() && app.cursor_lines.contains(app.first_row(i))
+}
+
+pub fn App.is_picked(app: App, i: u64) -> bool { !app.picked.is_empty() && app.picked.contains(app.first_row(i)) }
+
+/// Selects the change or the line, or lets go of it, and goes on to the next one.
+fn App.pick_part(mut app: App) -> Act {
+    if !app.shows_commit() { return app.say("x selects changes of a commit. Here space stages them one by one") }
+    if app.change >= app.own_changes() { return .None }
+    let by_line: bool = app.in_line_mode()
+    let heads: Vec<u64> = if by_line {
+        let groups: Vec<Vec<u64>> = line_groups(app.diff, app.changes[app.change])
+        groups[std.num.min<u64>(app.line, groups.len() - 1)].clone()
+    } else {
+        app.heads_of(app.change)
+    }
+    if heads.all({ i => app.picked.contains(i) }) { app.picked.retain({ i => !heads.contains(i) }) }
+    else { for i in heads { if !app.picked.contains(i) { app.picked.push(i) } } }
+    if by_line { app.move_line(1) } else if app.change + 1 < app.own_changes() { return app.go_to_change(true) }
+    .None
 }
 
 fn App.enter_line_mode(mut app: App) {
@@ -188,7 +212,12 @@ pub fn App.resume_cursor(mut app: App) {
 }
 
 fn App.toggle_lines(mut app: App, heads: Vec<u64>) -> Act {
-    if app.shows_commit() { return app.offer_part(heads) }
+    if app.shows_commit() {
+        if app.picked.is_empty() { return app.offer_part(heads) }
+        let all: Vec<u64> = app.picked.clone()
+        all.sort()
+        return app.offer_part(all)
+    }
     let .Some(i) = app.diff[heads[0]].owner else { return app.say("Only changes in your files can be staged") }
     if i >= app.files.len() { return .None }
     let on: bool = has_unstaged(app.diff, heads)

@@ -7,6 +7,50 @@ fn Choice.new(label: str, about: str, move act: Act) -> Choice {
     Choice { label: label.clone(), about: about.clone(), act }
 }
 
+/// The list of what ran, the last one first, to copy from.
+fn App.offer_ran(mut app: App) -> Act {
+    if app.ran.is_empty() { return app.say("Nothing yet. Here you find the git commands behind what you do") }
+    app.offer("What gitseeker ran for you", backwards(app.ran).map({ c =>
+        Choice.new("${if c.1 { "" } else { "failed: " }}${clean(c.0)}", "", .Copy { text: c.0.clone() })
+    }))
+}
+
+/// Where the newest commits of this branch, down to `c`, can go.
+/// shortcut: a list to go through with j and k, give it a search like the themes once many branches make that slow.
+fn App.offer_move(mut app: App, c: Commit) -> Act {
+    if !app.is_ready_to_rebase() { return .None }
+    let .Some(at) = app.commits.find_index({ own => own.hash == c.hash }) else { return .None }
+    if app.commits[0..at + 1].to_vec().any({ own => own.parents.contains(" ") }) {
+        return app.say("There is a merge among these commits, which a rebase would take apart")
+    }
+    let names: Vec<str> = []
+    for b in app.branches { if !b.current { names.push(b.name.clone()) } }
+    for r in app.remotes { names.push(r.name.clone()) }
+    if names.is_empty() { return app.say("There is no other branch to move them to") }
+    if c.parents.is_empty() {
+        return app.say("This is the first commit. To move all of them, press r on a branch in 3")
+    }
+    app.offer(
+        "Move the newest ${plural(at + 1, "commit")} of ${clean(app.head.branch)} onto",
+        names.map(
+            { n => Choice.new(clean(n), "", .Foreground { args: ["rebase", "--onto", n.clone(), "${c.hash}^"] }) },
+        ),
+    )
+}
+
+fn App.offer_author(mut app: App, c: Commit) -> Act {
+    app.about = [c.hash.clone(), c.short.clone()]
+    app.offer("Who wrote ${c.short}? Now it is ${clean(c.author)}", [
+        Choice.new(
+            "Me",
+            "the name that git has for you",
+            .Rewrite { how: Rewrite { edit: .Author, hash: c.hash.clone() } },
+        ),
+        Choice.new("Someone else", "you type who", .Ask { ask: .Author }),
+        Choice.new("One more", "a co-author, named in the message", .Ask { ask: .CoAuthor }),
+    ])
+}
+
 /// Asks which of these to do.
 fn App.offer(mut app: App, title: str, move all: Vec<Choice>) -> Act {
     app.modal = .Choose { c: Choices { title: title.clone(), all } }
@@ -110,33 +154,47 @@ fn names_in(title: str) -> (str, str) {
     }
 }
 
+/// These lines of a commit, which go from the top down, as one part for each file.
+fn App.parts_of(app: App, heads: Vec<u64>) -> Vec<Pick> {
+    let v: Vec<Pick> = []
+    let from: u64 = 0
+    while from < heads.len() {
+        let i: u64 = heads[from]
+        while i > 0 && app.diff[i].kind != .File { i -= 1 }
+        let to: u64 = from + 1
+        while to < heads.len() && !app.diff[i + 1..heads[to]].any({ l => l.kind == .File }) { to += 1 }
+        let (old, new): (str, str) = names_in(app.diff[i].text)
+        let f: File = File { x: 'M', y: ' ', path: if new.is_empty() { old.clone() } else { new.clone() }, orig: "" }
+        if !new.is_empty() && old != new { f.orig = old }
+        v.push(Pick { staged: true, ..pick_lines(app.diff, heads[from..to].to_vec(), f) })
+        from = to
+    }
+    v
+}
+
 /// What can be done with some of the lines that a commit changed.
 fn App.offer_part(mut app: App, heads: Vec<u64>) -> Act {
     if app.no_space { return app.say("Press w first: some changes of this commit are hidden") }
-    let i: u64 = heads[0]
-    while i > 0 && app.diff[i].kind != .File { i -= 1 }
-    let (old, new): (str, str) = names_in(app.diff[i].text)
-    let f: File = File { x: 'M', y: ' ', path: if new.is_empty() { old.clone() } else { new.clone() }, orig: "" }
-    if !new.is_empty() && old != new { f.orig = old }
-    let part: Pick = Pick { staged: true, ..pick_lines(app.diff, heads, f) }
+    let parts: Vec<Pick> = app.parts_of(heads)
     let c: Commit = app.commit_at(app.rows[app.cursor].i)
     let hash: str = c.hash.clone()
     let all: Vec<Choice> = [
         Choice.new("To my files", "make this change in your files too", .Part {
             hash: hash.clone(),
-            part: part.clone(),
+            parts: parts.clone(),
             back: false,
         }),
         Choice.new("Undo in files", "take this change back in your files", .Part {
             hash: hash.clone(),
-            part: part.clone(),
+            parts: parts.clone(),
             back: true,
         }),
     ]
     if !c.pushed && !app.in_foreign_log() && app.head.busy.is_empty() {
         all.push(Choice.new("Out of commit", "it stays in your files, staged for another one", .Rewrite {
-            how: Rewrite { edit: .TakeOut, hash, part: .Some(part) },
+            how: Rewrite { edit: .TakeOut, hash, parts: parts.clone() },
         }))
     }
-    app.offer("${plural(heads.len(), "line")} of ${clean(f.path)} in ${c.short}", all)
+    let of: str = if parts.len() == 1 { clean(parts[0].path) } else { plural(parts.len(), "file") }
+    app.offer("${plural(heads.len(), "line")} of $of in ${c.short}", all)
 }

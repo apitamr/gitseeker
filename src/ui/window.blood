@@ -88,9 +88,14 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
         return keys
     }
     if app.in_line_mode() {
-        let what: str = if app.shows_commit() {
-            "use this line"
-        } else if has_unstaged(app.diff, app.cursor_lines) {
+        if app.shows_commit() {
+            let n: u64 = app.picked.len()
+            return [
+                hint("space", if n > 0 { "use ${plural(n, "line")}" } else { "use this line" }, ' '),
+                hint("x", "select", 'x'), hint("j", "next line", 'j'), hint("h", "whole changes", 'h'),
+            ]
+        }
+        let what: str = if has_unstaged(app.diff, app.cursor_lines) {
             "stage line"
         } else {
             "unstage line"
@@ -101,7 +106,11 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
     let keys: Vec<Hint> = []
     let c: Change = app.changes[app.change]
     if app.shows_commit() {
-        append(mut keys, [hint("space", "use this change", ' '), hint("enter", "lines", terminal.KEY_ENTER)])
+        let n: u64 = app.picked.len()
+        append(mut keys, [
+            hint("space", if n > 0 { "use ${plural(n, "line")}" } else { "use this change" }, ' '),
+            hint("x", "select", 'x'), hint("enter", "lines", terminal.KEY_ENTER),
+        ])
     }
     if app.diff[c.from].owner is .Some(_) {
         keys.push(hint(
@@ -152,6 +161,9 @@ fn App.item_hints(app: App) -> Vec<Hint> {
     if !app.marked.is_empty() { return app.mark_hints() }
     if app.cursor >= app.rows.len() { return [] }
     let row: Row = app.rows[app.cursor].clone()
+    if row.kind == .Commit && app.base is .Some(_) {
+        return [hint("=", "end comparing", '='), hint("l", "read", 'l')]
+    }
     match row.kind {
         .File => [
             hint("space", if app.files[row.i].unstaged() { "stage" } else { "unstage" }, ' '),
@@ -187,6 +199,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("t", "revert", 't'),
             hint("B", "reset to here", 'B'),
             hint("x", "select", 'x'),
+            hint("=", "compare", '='),
             hint("space", "check out", ' '),
             hint("T", "tag", 'T'),
             hint("O", "open in browser", 'O'),
@@ -198,7 +211,8 @@ fn App.item_hints(app: App) -> Vec<Hint> {
                 'i',
             ),
             hint("d", "drop", 'd'), hint("+", "up", '+'), hint("-", "down", '-'),
-            hint("B", "reset to here", 'B'), hint("x", "select", 'x'),
+            hint("B", "reset to here", 'B'), hint("x", "select", 'x'), hint("=", "compare", '='),
+            hint("e", "change files", 'e'), hint("u", "author", 'u'), hint("M", "move onto", 'M'),
         ],
         .Branch => [
             hint("space", "check out", ' '),
@@ -431,6 +445,18 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
             "Name of your copy of ${app.skins[app.skin].name}",
             text,
             "My theme",
+        ),
+        .Input { ask: .Author, text } => app.paint_input(
+            mut grid,
+            "Who wrote ${app.about[1]}? A part of a name found here is enough",
+            text,
+            "Ada Lovelace <ada@example.com>",
+        ),
+        .Input { ask: .CoAuthor, text } => app.paint_input(
+            mut grid,
+            "Who helped with ${app.about[1]}? A part of a name found here is enough",
+            text,
+            "Ada Lovelace <ada@example.com>",
         ),
         .Input { ask: .Tag, text } => app.paint_input(mut grid, "Tag ${app.about[1]}", text, "v1.0.0"),
         .Input { text, .. } => app.paint_input(

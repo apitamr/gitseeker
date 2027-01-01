@@ -12,8 +12,8 @@ pub enum Act {
     Run { cmds: Vec<Vec<str>> },
     /// Each of `cmds` is a step of its own, to undo one by one.
     Each { cmds: Vec<Vec<str>> },
-    /// Makes a part of a commit in the files too, or with `back` undoes it there.
-    Part { hash: str, part: Pick, back: bool },
+    /// Makes parts of a commit in the files too, or with `back` undoes them there.
+    Part { hash: str, parts: Vec<Pick>, back: bool },
     Bisect { cmds: Vec<Vec<str>> },
     /// Opens the repository in another folder, or with `back` the one from before.
     Open { path: str, back: bool },
@@ -29,6 +29,8 @@ pub enum Act {
     Ignore { lines: Vec<str>, alone: bool },
     Stage { pick: Pick },
     Foreground { args: Vec<str> },
+    /// Starts a rebase that stops at this commit, to change it.
+    StopAt { c: Commit },
     /// A command of the user, for a shell. With `wait`, what it prints stays until enter is pressed.
     Shell { run: str, wait: bool },
     Edit { path: str },
@@ -62,6 +64,8 @@ pub enum Ask {
     ShelfNote,
     Tag,
     Theme,
+    Author,
+    CoAuthor,
     Seek,
     Find,
 }
@@ -148,6 +152,8 @@ pub struct App {
     log: Log = Log {},
     blame: Blame = Blame {},
     compare: Compare = Compare.Off,
+    // The commit that the selected one is compared with.
+    base: Option<Commit> = Option<Commit>.None,
     branches: Vec<Branch> = [],
     remotes: Vec<Remote> = [],
     tags: Vec<Tag> = [],
@@ -214,6 +220,8 @@ pub struct App {
     by_line: bool = false,
     line: u64 = 0,
     cursor_lines: Vec<u64> = [],
+    // The lines in `diff` that are selected to take them out of a commit together.
+    picked: Vec<u64> = [],
     // Where the line cursor goes after the next reload.
     resume: Option<LineRef> = Option<LineRef>.None,
     show_cursor: bool = false,
@@ -227,6 +235,8 @@ pub struct App {
     about: Vec<str> = [],
     message: str = "",
     undos: Vec<Undo> = [],
+    // What ran for the user, and whether it worked. Lines with `#` stand for steps that are no command of their own.
+    ran: Vec<(str, bool)> = [],
     // What was staged before the last step, until the next reload knows what is staged after it.
     staged_before: Option<str> = Option<str>.None,
     draft: Note = Note {},

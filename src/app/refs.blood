@@ -1,10 +1,19 @@
 namespace gitseeker
 
-fn App.rebase_onto(mut app: App, name: str) -> Act {
-    if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }
-    if app.files.any({ f => !f.untracked() }) {
-        return app.say("A rebase needs a clean start. Commit your changes, or shelve them with s, first")
+/// Says why not, if so.
+fn App.is_ready_to_rebase(mut app: App) -> bool {
+    app.message = if !app.head.busy.is_empty() {
+        "Finish the ${app.head.busy} first, or cancel it with X"
+    } else if app.files.any({ f => !f.untracked() }) {
+        "A rebase needs a clean start. Commit your changes, or shelve them with s, first"
+    } else {
+        ""
     }
+    app.message.is_empty()
+}
+
+fn App.rebase_onto(mut app: App, name: str) -> Act {
+    if !app.is_ready_to_rebase() { return .None }
     app.confirm(
         "Rebase ${app.head.branch} onto $name? Your commits are made again on top of it.",
         .Foreground { args: ["rebase", name.clone()] },
@@ -112,6 +121,16 @@ pub fn App.ref_here(app: App) -> str {
 fn App.server(app: App) -> str {
     let end: u64 = app.head.upstream.find("/") ?? 0
     if end == 0 { "origin" } else { app.head.upstream[0..end].clone() }
+}
+
+/// From now on each commit shows how it differs from `c`.
+fn App.compare_from(mut app: App, c: Commit) -> Act {
+    if app.base is .Some(_) {
+        app.base = .None
+        return .None
+    }
+    app.base = .Some(c.clone())
+    app.say("Go to another commit to see what is different there. = or esc ends it")
 }
 
 fn App.ask_for_tag(mut app: App, c: Commit) -> Act {
