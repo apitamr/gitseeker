@@ -596,7 +596,9 @@ test "long lines: split into rows, and joined again without a difference" {
             // What is staged is the line, not its rows.
             let whole: Change = changes(v)[0]
             let f: File = file(' ', 'M', "x.ts")
-            assert pick_of(rows, c, f).lines == pick_of(v, whole, f).lines && pick_of(rows, c, f).at == pick_of(v, whole, f).at
+            let (split, full): (Vec<PickLine>, Vec<PickLine>) = (pick_of(rows, heads_of(rows, c), f).lines, pick_of(v, heads_of(v, whole), f).lines)
+            assert split.len() == full.len() && full.len() == whole.to - whole.from
+            for k in 0..full.len() { assert split[k].text == full[k].text && split[k].at == full[k].at }
         }
     }
 }
@@ -639,15 +641,57 @@ test "long lines: the line at the top stays there when the window gets another w
     }
 }
 
-test "one change: the patch has only it, at the exact line, with git's own bytes" {
-    let diff: str = "diff --git a/x y b/x y\n--- a/x y\t\n+++ b/x y\t\n@@ -2,0 +3 @@\n+-- new\r\n@@ -9 +10,0 @@\n-\tend\n\\ No newline at end of file\n"
-    let head: str = "diff --git a/x y b/x y\n--- a/x y\t\n+++ b/x y\t\n"
-    assert pick_patch(diff, Pick { path: "x y", staged: false, at: 3, lines: ["+-- new"] }) == .Some("$head@@ -2,0 +3,1 @@\n+-- new\r\n")
-    // It starts where the line is, although the diff says 10 because of the change above.
-    assert pick_patch(diff, Pick { path: "x y", staged: false, at: 11, lines: ["-    end"] }) == .Some("$head@@ -9,1 +9,0 @@\n-\tend\n\\ No newline at end of file\n")
-    assert pick_patch(diff, Pick { path: "x y", staged: false, at: 3, lines: ["+-- other"] }) is .None
-    assert pick_patch(diff, Pick { path: "x y", staged: false, at: 4, lines: ["+-- new"] }) is .None
+/// Where the lines of `c` start.
+fn heads_of(v: Vec<DiffLine>, c: Change) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for u in units(v, c) { for k in u { out.push(k) } }
+    out.sort()
+    out
 }
+
+/// The patch for `lines`, each a number and the line with its sign, without what comes before the first hunk.
+fn hunks_for(diff: str, staged: bool, lines: Vec<(u64, str)>) -> str {
+    let p: Pick = Pick { path: "x y", staged, lines: [] }
+    for l in lines { p.lines.push(PickLine { at: l.0, text: l.1.clone() }) }
+    match pick_patch(diff, p) { .Some(s) => s[s.find("@@") ?? 0..s.len()].clone(), .None => "none" }
+}
+
+test "one change: the patch has only it, at the exact line, with git's own bytes" {
+    let head: str = "diff --git a/x y b/x y\n--- a/x y\t\n+++ b/x y\t\n"
+    let diff: str = "$head@@ -2,0 +3 @@\n+-- new\r\n@@ -9 +10,0 @@\n-\tend\n\\ No newline at end of file\n"
+    assert pick_patch(diff, Pick { path: "x y", staged: false, lines: [PickLine { at: 3, text: "+-- new" }] }) == .Some("$head@@ -2,0 +3,1 @@\n+-- new\r\n")
+    // It starts where the line is, although the diff says 10 because of the change above.
+    assert hunks_for(diff, false, [(9, "-    end")]) == "@@ -9,1 +9,0 @@\n-\tend\n\\ No newline at end of file\n"
+    // With that change, it does not.
+    assert hunks_for(diff, false, [(3, "+-- new"), (9, "-    end")]).contains("@@ -9,1 +10,0 @@")
+    assert hunks_for(diff, false, [(3, "+-- other")]) == "none"
+    assert hunks_for(diff, false, [(4, "+-- new")]) == "none"
+}
+
+test "one line: what is not picked stays as it is, and in order" {
+    let diff: str = "--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n-a\n-b\n+A\n+B\n+C\n"
+    // The new line is where the old one was, not below the next one.
+    assert hunks_for(diff, false, [(1, "-a"), (1, "+A")]) == "@@ -1,2 +1,2 @@\n-a\n+A\n b\n"
+    assert hunks_for(diff, false, [(3, "+C")]) == "@@ -1,2 +1,3 @@\n a\n b\n+C\n"
+    // To take it out again, the patch is used backwards: what is in the index is on its new side.
+    assert hunks_for(diff, true, [(1, "-a"), (1, "+A")]) == "@@ -1,3 +1,3 @@\n-a\n+A\n B\n C\n"
+}
+
+test "one line: a file without a newline at its end gets one if a line comes after it" {
+    let none: str = "\\ No newline at end of file\n"
+    let diff: str = "--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n$none+a\n+b\n$none"
+    assert hunks_for(diff, false, [(2, "+b")]) == "@@ -1,1 +1,2 @@\n-a\n$none+a\n+b\n$none"
+    assert hunks_for(diff, false, [(1, "-a"), (1, "+a")]) == "@@ -1,1 +1,1 @@\n-a\n$none+a\n"
+    assert hunks_for("--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n-a\n-b\n+c\n$none", false, [(1, "+c")]) == "@@ -1,2 +1,3 @@\n a\n+c\n b\n"
+}
+
+test "one line: a new file is made with the lines that are picked, and one that is gone is brought back" {
+    let diff: str = "diff --git a/n b/n\nnew file mode 100755\nindex 0..1\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,2 @@\n+1\n+2\n"
+    assert pick_patch(diff, Pick { path: "n", staged: false, fresh: true, lines: [PickLine { at: 2, text: "+2" }] }) == .Some("diff --git a/n b/n\nnew file mode 100755\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,1 @@\n+2\n")
+    // When it is staged already, taking a line out only changes it.
+    assert pick_patch(diff, Pick { path: "n", staged: true, lines: [PickLine { at: 2, text: "+2" }] }) == .Some("diff --git a/n b/n\n--- a/n\n+++ b/n\n@@ -1,1 +1,2 @@\n 1\n+2\n")
+}
+
 
 test "a partly staged file shows one diff, unless a staged line was edited again" {
     let all: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,4 @@\n+a\n one\n-two\n+2\n three\n")
@@ -657,6 +701,90 @@ test "a partly staged file shows one diff, unless a staged line was edited again
     assert !all[1].staged && all[3].staged && all[4].staged
     let again: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,3 @@\n one\n-2\n+second\n three\n")
     assert !mark_staged(mut all, staged, again)
+    // Part of a change, with the numbers that the lines have in the diff they are staged from.
+    let part: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,2 +1,3 @@\n-a\n-b\n+A\n+B\n+C\n")
+    assert mark_staged(mut part, parse_diff("diff --git a/x b/x\n@@ -1,2 +1,2 @@\n-a\n+A\n b\n"), parse_diff("diff --git a/x b/x\n@@ -1,2 +1,3 @@\n A\n-b\n+B\n+C\n"))
+    for k in 1..6u64 { assert part[k].staged == (k == 1 || k == 3) }
+    let late: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,2 +1,3 @@\n+new\n a\n-b\n+B\n")
+    assert mark_staged(mut late, [], parse_diff("diff --git a/x b/x\n@@ -1,2 +1,3 @@\n+new\n a\n-b\n+B\n")) && late[3].at == 2
+}
+
+/// A file with an edited pair, two lines that became three, and a removed one.
+fn with_lines(style: Style) -> App {
+    let a: App = app_with([file(' ', 'M', "a")])
+    a.style = style
+    let text: str = "diff --git a/a b/a\n@@ -1,40 +1,40 @@\n-old1\n-old2\n+new1\n+new2\n"
+    for i in 0..30u64 { text.push(" same$i\n") }
+    text.push("-gone1\n-gone2\n+came1\n+came2\n+came3\n mid\n-alone\n end\n")
+    a.main = parse_diff(text)
+    for i in 0..a.main.len() { a.main[i].owner = .Some(0) }
+    a.main_own = a.main.len()
+    a
+}
+
+test "lines: the cursor goes through all of them, is always on the screen, and space stages that line" {
+    for style in STYLES {
+        for size in [(120u64, 24u64), (210, 12), (64, 10)] {
+            let a: App = with_lines(style)
+            let g: terminal.Grid = terminal.new_grid(size.0, size.1)
+            a.paint(mut g)
+            let _ = a.on_event(key('l'))
+            a.paint(mut g)
+            let _ = a.on_event(key(terminal.KEY_ENTER))
+            let want: [str; 8] = ["-old1 +new1", "-old2 +new2", "-gone1", "-gone2", "+came1", "+came2", "+came3", "-alone"]
+            for step in 0..16u64 {
+                let n: u64 = if step < 8 { step } else { 15 - step }
+                a.paint(mut g)
+                assert a.picking()
+                let word: str = want[n].split(" ")[0]
+                let found: bool = false
+                for y in 0..size.1 { if grid_row(g, y).contains(word[1..word.len()].clone()) && grid_row(g, y).contains("▌") { found = true } }
+                assert found
+                let .Stage { pick } = a.toggle_line() else { assert false; return }
+                let said: Vec<str> = []
+                for l in pick.lines { said.push(l.text.clone()) }
+                assert std.text.join(said, " ") == want[n]
+                if step != 7 { let _ = a.on_event(key(if step < 7 { 'j' } else { 'k' })) }
+            }
+            // Scrolling takes the cursor along, and h goes back to whole changes.
+            let _ = a.on_event(key('G'))
+            a.paint(mut g)
+            assert a.cur == 2
+            for _ in 0..9u64 { let _ = a.on_event(terminal.Event.Key { code: 'u', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }); a.paint(mut g) }
+            assert a.cur == 0 && a.picking()
+            let _ = a.on_event(key('h'))
+            assert a.in_main && !a.picking()
+            let _ = a.on_event(key('h'))
+            assert !a.in_main
+        }
+    }
+}
+
+test "lines: each has its circle when a change is partly staged, and space then stages the rest" {
+    for style in STYLES {
+        let a: App = with_lines(style)
+        a.main[1].staged = true
+        a.main[3].staged = true
+        a.in_main = true
+        let g: terminal.Grid = terminal.new_grid(210, 50)
+        a.paint(mut g)
+        let text: str = grid_text(g)
+        assert text.split("●").len() - 1 == 2 && text.contains("stage the rest")
+        // The list has a circle too, if it is there.
+        let lines: u64 = 0
+        for h in a.hits { if h.click is .Line { .. } { lines += 1 } }
+        assert lines == 4
+        let .Stage { pick } = a.on_event(key(' ')) else { assert false; return }
+        assert pick.lines.len() == 2 && pick.lines[0].text == "-old2" && !pick.staged
+        // After a line the cursor goes to the next one that is not staged, also where it then is.
+        let _ = a.on_event(key('l'))
+        let .Stage { pick: one } = a.on_event(key(' ')) else { assert false; return }
+        assert one.staged && one.lines[0].text == "-old1"
+        let _ = a.on_event(key('j'))
+        let _ = a.on_event(key(' '))
+        a.find_spot()
+        assert a.cur == 1 && a.line == 0
+    }
 }
 
 test "changes: the keys go through them and on to the next file, and space stages one" {
@@ -671,14 +799,23 @@ test "changes: the keys go through them and on to the next file, and space stage
     let _ = a.on_event(key(']'))
     assert a.cur == 1
     let .Stage { pick } = a.on_event(key(' ')) else { assert false; return }
-    assert pick.path == "a" && !pick.staged && pick.at == 4 && pick.lines.len() == 1 && pick.lines[0] == "+4"
+    assert pick.path == "a" && !pick.staged && pick.lines.len() == 1 && pick.lines[0].at == 4 && pick.lines[0].text == "+4"
     let _ = a.on_event(key(']'))
     assert a.key() == "fb"
     let _ = a.on_event(key('['))
     assert a.key() == "fa" && a.from_end
     // A file that is gone is staged whole.
     a.files[0].y = 'D'
+    a.main = parse_diff("diff --git a/a b/a\n@@ -1,2 +0,0 @@\n-1\n-2\n")
+    for k in 0..a.main.len() { a.main[k].owner = .Some(0) }
+    a.main_own = a.main.len()
+    a.fitted = 0
+    a.paint(mut g)
     assert a.on_event(key(' ')) is .Run { .. }
+    // But not if only one of its lines is picked.
+    let _ = a.on_event(key('l'))
+    a.paint(mut g)
+    assert a.on_event(key(' ')) is .Stage { .. }
 }
 
 fn merged() -> App {

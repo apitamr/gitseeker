@@ -83,6 +83,7 @@ fn load_main(mut a: App) needs { std.sys.Process, std.sys.Fs } {
     a.merged = a.merged && a.merge is .Some(_)
     let style: Style = a.laid
     a.lay_out(style)
+    a.find_spot()
     // A file that is new here opens at its first conflict.
     if fresh { a.cur = 0; a.reveal = true }
 }
@@ -94,6 +95,7 @@ fn follow(mut a: App, mut shown: str, stale: bool) needs { std.sys.Process, std.
     if now != shown {
         a.scroll = 0
         a.cur = 0
+        a.line = 0
         a.fill = a.lines_to_fill()
         shown = now
     }
@@ -408,7 +410,7 @@ fn run_ui(root: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
                 .Stage { pick } => {
                     let cmds: Vec<Vec<str>> = [["apply"]]
                     match look(a, cmds) {
-                        .Ok(was) => if stage_change(a.root, pick) is .Err(e) { a.message = e } else { a.learn(cmds, was) },
+                        .Ok(was) => if stage_change(a.root, pick) is .Err(e) { a.message = e; a.spot = .None } else { a.learn(cmds, was) },
                         .Err(e) => { a.message = e },
                     }
                 },

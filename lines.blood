@@ -1,0 +1,164 @@
+/// Staging line by line: a cursor that goes through the lines of the changes, and a circle for each.
+namespace gitseeker
+
+/// Where the cursor goes once the diff is loaded again. `at` is the line in the file that staging does not
+/// change: the one on disk when something is staged, and the one of HEAD when it is taken out again.
+pub struct Spot { path: str, text: str, kind: LineKind, staged: bool, on: bool, at: u64 }
+
+fn fixed_no(l: DiffLine, on: bool) -> u64 { if (l.kind == .Add) == on { l.no } else { l.other } }
+
+/// The lines of `c` that are staged one by one, each as the rows in `v` that it starts in. Where as many lines
+/// came as went, an old one and the new one in its place go together, as they are beside each other.
+pub fn units(v: Vec<DiffLine>, c: Change) -> Vec<Vec<u64>> {
+    let (old, new): (Vec<u64>, Vec<u64>) = ([], [])
+    for k in c.from..c.to { if !v[k].more { if k < c.mid { old.push(k) } else { new.push(k) } } }
+    let out: Vec<Vec<u64>> = []
+    if old.len() == new.len() { for k in 0..old.len() { out.push([old[k], new[k]]) }; return out }
+    for k in old { out.push([k]) }
+    for k in new { out.push([k]) }
+    out
+}
+
+/// Whether space stages `heads`, or takes them out again because all of them are staged.
+fn is_open(v: Vec<DiffLine>, heads: Vec<u64>) -> bool { heads.find_index({ k => !v[k].staged }) is .Some(_) }
+
+/// Whether keys work on lines instead of changes.
+pub fn App.picking(a: App) -> bool {
+    a.in_main && a.by_line && a.merge is .None && a.cur < a.own_changes() && a.main[a.changes[a.cur].from].owner is .Some(_)
+}
+
+/// Whether each line of change `n` has its own circle.
+pub fn App.each(a: App, n: u64) -> bool { a.changes[n].mixed || (n == a.cur && !a.here.is_empty()) }
+
+/// Whether the cursor is on line `i`, or on the line that goes on there.
+pub fn App.is_here(a: App, i: u64) -> bool {
+    if a.here.is_empty() { return false }
+    let head: u64 = i
+    while head > 0 && a.main[head].more && a.main[head - 1].kind == a.main[head].kind { head -= 1 }
+    a.here.contains(head)
+}
+
+fn App.start_lines(mut a: App) {
+    a.by_line = true
+    a.by_line = a.picking()
+    a.line = 0
+    a.show = true
+    a.line_in_view()
+}
+
+/// Goes to the next or previous line, and on to the next change, or with more than one step to either end.
+fn App.move_line(mut a: App, by: i64) {
+    a.show = true
+    let last: u64 = a.own_changes() - 1
+    let n: u64 = units(a.main, a.changes[a.cur]).len()
+    if by == 1 {
+        if a.line + 1 < n { a.line += 1 } else if a.cur < last { a.cur += 1; a.line = 0 }
+    } else if by == -1 {
+        if a.line > 0 { a.line -= 1 } else if a.cur > 0 { a.cur -= 1; a.line = units(a.main, a.changes[a.cur]).len() - 1 }
+    } else {
+        a.cur = if by > 0 { last } else { 0 }
+        a.line = if by > 0 { units(a.main, a.changes[a.cur]).len() - 1 } else { 0 }
+    }
+}
+
+/// The code around a change that scrolls as one: rows `from..to`, and where its sides differ.
+pub struct Stretch { from: u64, to: u64, bands: Vec<Band> }
+
+/// The rows that the old and the new lines of `c` start in on the screen, counted like `scroll`.
+fn App.rows_of_sides(a: App, c: Change, b: Stretch) -> (u64, u64) {
+    if a.laid != .Sides { return (c.row, if a.laid == .One { c.row + c.mid - c.from } else { c.row }) }
+    let top: u64 = a.level(b.bands, b.from)
+    (slide(b.bands, 0, top, c.row), slide(b.bands, 1, top, c.row))
+}
+
+fn row_of(c: Change, sides: (u64, u64), i: u64) -> u64 { if i < c.mid { sides.0 + i - c.from } else { sides.1 + i - c.mid } }
+
+/// Scrolls as little as it takes to see the cursor.
+fn App.show_line(mut a: App) {
+    let c: Change = a.changes[a.cur]
+    let b: Stretch = a.stretch_at(c.row)
+    let i: u64 = a.here[0]
+    let row: u64 = row_of(c, a.rows_of_sides(c, b), i)
+    if row + 2 * a.page < a.scroll || row > a.scroll + 3 * a.page { a.scroll = std.u64.saturating_sub(row, a.page / 2); a.clamp_scroll() }
+    // The sides move against each other on the way, so it goes row by row.
+    for _ in 0..8 * a.page {
+        let at: u64 = row_of(c, a.rows_of_sides(c, b), i)
+        let was: u64 = a.scroll
+        if at < a.scroll { a.scroll -= 1 } else if at >= a.scroll + a.page { a.scroll += 1; a.clamp_scroll() }
+        if a.scroll == was { return }
+    }
+}
+
+/// Takes the cursor along when its line is scrolled out of the window.
+fn App.line_in_view(mut a: App) {
+    if !a.picking() { return }
+    let b: Stretch = Stretch { from: 0, to: 0, bands: [] }
+    let order: Vec<u64> = [a.cur]
+    for n in 0..a.own_changes() { order.push(n) }
+    for k in 0..order.len() {
+        let c: Change = a.changes[order[k]]
+        if k < 2 || c.row >= b.to { b = a.stretch_at(c.row) }
+        let sides: (u64, u64) = a.rows_of_sides(c, b)
+        let end: u64 = a.scroll + a.page
+        if (sides.0 >= end || sides.0 + c.mid - c.from <= a.scroll) && (sides.1 >= end || sides.1 + c.to - c.mid <= a.scroll) { continue }
+        let all: Vec<Vec<u64>> = units(a.main, c)
+        for n in 0..all.len() {
+            // First only the line that the cursor is on.
+            if k == 0 && n != a.line { continue }
+            let row: u64 = row_of(c, sides, all[n][0])
+            if row >= a.scroll && row < a.scroll + a.page { a.cur = order[k]; a.line = n; return }
+        }
+    }
+}
+
+/// Stages the line the cursor is on, or takes it out again, and goes to the next one to do that with.
+fn App.toggle_line(mut a: App) -> Act {
+    let all: Vec<Vec<u64>> = units(a.main, a.changes[a.cur])
+    let heads: Vec<u64> = all[std.num.min<u64>(a.line, all.len() - 1)].clone()
+    let on: bool = is_open(a.main, heads)
+    let next: Option<u64> = .None
+    for n in a.cur..a.own_changes() {
+        if next is .Some(_) { break }
+        for u in units(a.main, a.changes[n]) {
+            if u[0] > heads[0] && is_open(a.main, u) == on { next = .Some(if a.main[u[0]].staged != on { u[0] } else { u[u.len() - 1] }); break }
+        }
+    }
+    let l: DiffLine = a.main[next ?? heads[0]].clone()
+    if l.owner is .Some(f) {
+        a.spot = .Some(Spot { path: a.files[f].path.clone(), text: l.text.clone(), kind: l.kind, staged: if next is .Some(_) { l.staged } else { on }, on, at: fixed_no(l, on) })
+    }
+    a.toggle_heads(heads)
+}
+
+/// Goes to the line that was to be next. If it is not there, the cursor stays at its place in the list.
+pub fn App.find_spot(mut a: App) {
+    let .Some(s) = std.mem.replace(mut a.spot, Option<Spot>.None) else { return }
+    for n in 0..a.own_changes() {
+        let all: Vec<Vec<u64>> = units(a.main, a.changes[n])
+        for k in 0..all.len() {
+            for h in all[k] {
+                let l: DiffLine = a.main[h].clone()
+                let .Some(f) = l.owner else { continue }
+                if l.kind == s.kind && l.staged == s.staged && fixed_no(l, s.on) == s.at && l.text == s.text && a.files[f].path == s.path { a.cur = n; a.line = k; a.show = true; return }
+            }
+        }
+    }
+}
+
+/// Stages the lines that start in `heads`, or takes them out again if all of them are staged. If that is all
+/// there is of a file that is new or gone, the file goes whole.
+fn App.toggle_heads(mut a: App, heads: Vec<u64>) -> Act {
+    let .Some(i) = a.main[heads[0]].owner else { return a.say("Only changes in your files can be staged") }
+    if i >= a.files.len() { return .None }
+    let on: bool = is_open(a.main, heads)
+    let chosen: Vec<u64> = []
+    for k in heads { if a.main[k].staged != on { chosen.push(k) } }
+    let state: u8 = if on { a.files[i].y } else { a.files[i].x }
+    if state == 'T' { return a.stage_file(i, on) }
+    if state == '?' || state == 'A' || state == 'D' {
+        let all: u64 = 0
+        for l in a.main { if is_change(l) && !l.more && l.owner == .Some(i) && l.staged != on { all += 1 } }
+        if all == chosen.len() { return a.stage_file(i, on) }
+    }
+    .Stage { pick: pick_of(a.main, chosen, a.files[i]) }
+}

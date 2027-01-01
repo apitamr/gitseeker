@@ -337,20 +337,22 @@ fn App.paint_graph(a: App, mut g: terminal.Grid, text: str, x: u64, y: u64, end:
     a.put_title(mut g, at, y, stop, parts[4], ink(t.text))
 }
 
-/// The circle that shows whether change `n` is staged, and stages it when clicked.
-fn App.put_mark(mut a: App, mut g: terminal.Grid, n: u64, x: u64, y: u64) {
-    let l: DiffLine = a.main[a.changes[n].from].clone()
-    if l.owner is .None { return }
+/// The circle that shows whether line `i` is staged, or the whole change that it is in, and stages it when clicked.
+fn App.put_mark(mut a: App, mut g: terminal.Grid, i: u64, x: u64, y: u64) {
+    let l: DiffLine = a.main[i].clone()
+    let .Some(n) = a.change_at(i) else { return }
+    if l.owner is .None || l.more { return }
     let _ = put(mut g, x, y, x + 1, if l.staged { "●" } else { "○" }, bold(ink(if l.staged { a.theme.green } else { a.theme.text })))
-    a.hits.push(Hit { x0: std.u64.saturating_sub(x, 1), x1: x + 2, y, click: .Change { i: n } })
+    a.hits.push(Hit { x0: std.u64.saturating_sub(x, 1), x1: x + 2, y, click: if a.each(n) { .Line { i } } else { .Change { i: n } } })
 }
 
 /// The change that line `i` is in. The other lines are not in one.
 fn App.change_at(a: App, i: u64) -> Option<u64> { a.changes.find_index({ c => c.from <= i && i < c.to }) }
 
-/// Marks the change that keys work on.
-fn App.put_current(a: App, mut g: terminal.Grid, n: u64, x: u64, y: u64) {
-    if a.in_main && n == a.cur && n < a.own_changes() { let _ = put(mut g, x, y, x + 1, "▌", ink(a.theme.accent)) }
+/// Marks the change that keys work on, or the line of it, at line `i`.
+fn App.put_current(a: App, mut g: terminal.Grid, i: u64, x: u64, y: u64) {
+    let .Some(n) = a.change_at(i) else { return }
+    if a.in_main && n == a.cur && (a.here.is_empty() || a.is_here(i)) && n < a.own_changes() { let _ = put(mut g, x, y, x + 1, "▌", ink(a.theme.accent)) }
 }
 
 /// Line `i` of the diff, over the whole width. The files that follow the selected one are set back.
@@ -384,13 +386,13 @@ fn App.paint_line(mut a: App, mut g: terminal.Grid, i: u64, r: Rect, y: u64) {
         .Del => if a.laid == .Sides { ("-", t.muted, t.gone, t.gone) } else { ("-", t.red, t.del, t.del_hot) },
         _ => (" ", t.faint, t.card, t.card),
     }
-    if l.kind != .Same { fill(mut g, Rect { x: r.x, y, w: r.w - 1, h: 1 }, band) }
+    if l.kind != .Same { fill(mut g, Rect { x: r.x, y, w: r.w - 1, h: 1 }, if a.is_here(i) { t.select } else { band }) }
     a.put_number(mut g, l, l.no, x + 5, y, tone)
     if !l.more { let _ = put(mut g, x + 6, y, end, sign, bold(ink(tone))) }
     a.paint_code(mut g, l, x + 8, y, end, hot)
     if a.change_at(i) is .Some(n) {
-        a.put_current(mut g, n, r.x, y)
-        if a.changes[n].from == i { a.put_mark(mut g, n, r.x + 1, y) }
+        a.put_current(mut g, i, r.x, y)
+        if a.each(n) || a.changes[n].from == i { a.put_mark(mut g, i, r.x + 1, y) }
     }
 }
 
@@ -715,21 +717,22 @@ fn App.paint_margin(mut a: App, mut g: terminal.Grid, row: u64, r: Rect) {
     if (if alone { p.left } else { p.right }) is .Some(k) {
         a.paint_line(mut g, k, code, y)
         // The first line of an edit is in the margin, but its mark is beside the code.
-        if a.change_at(k) is .Some(n) { if a.changes[n].mid == k { a.put_mark(mut g, n, r.x + 1, y) } }
+        if a.change_at(k) is .Some(n) { if !a.each(n) && a.changes[n].mid == k { a.put_mark(mut g, k, r.x + 1, y) } }
     }
     if alone { return }
     let .Some(k) = note else { return }
-    fill(mut g, Rect { x: margin, y, w: stop - margin, h: 1 }, t.del)
+    fill(mut g, Rect { x: margin, y, w: stop - margin, h: 1 }, if a.is_here(k) { t.select } else { t.del })
     let line: DiffLine = a.main[k].clone()
     a.put_number(mut g, line, line.no, margin + 6, y, t.red)
     a.paint_code(mut g, line, margin + 8, y, stop - 1, t.del_hot)
     let .Some(n) = a.change_at(k) else { return }
-    a.put_current(mut g, n, margin, y)
+    a.put_current(mut g, k, margin, y)
+    if a.each(n) { a.put_mark(mut g, k, margin + 1, y) }
     // Where lines were only removed there is no new one to mark.
     if a.changes[n].mid == a.changes[n].to && a.changes[n].from == k {
         put_edge(mut g, r.x, margin, row, r, a.scroll, t.red)
-        a.put_current(mut g, n, r.x, y)
-        a.put_mark(mut g, n, r.x + 1, y)
+        a.put_current(mut g, k, r.x, y)
+        if !a.each(n) { a.put_mark(mut g, k, r.x + 1, y) }
     }
 }
 
@@ -766,23 +769,28 @@ fn App.level(a: App, bands: Vec<Band>, from: u64) -> u64 {
     top
 }
 
+/// The code around `row` that scrolls as one. Only side by side and in a conflict the sides can differ.
+fn App.stretch_at(a: App, row: u64) -> Stretch {
+    let b: Stretch = Stretch { from: 0, to: a.main_rows(), bands: [] }
+    if a.merged { if a.merge is .Some(n) { b.bands = a.merge_bands(n) } } else if a.laid == .Sides {
+        b.from = row
+        b.to = row
+        while b.from > 0 && a.is_code(b.from - 1) { b.from -= 1 }
+        while b.to < a.pairs.len() && a.is_code(b.to) { b.to += 1 }
+        for c in a.changes { if c.row >= b.from && c.row < b.to { b.bands.push(Band { row: c.row, rows: c.rows, lens: [c.mid - c.from, c.to - c.mid, c.to - c.mid] }) } }
+    }
+    b
+}
+
 /// Scrolls to where the sides of the change at `row` are beside each other: as far down as `]` puts a
 /// change, or less if a long change just before it still keeps a side waiting there.
 fn App.scroll_to(mut a: App, row: u64) {
-    let from: u64 = 0
-    let bands: Vec<Band> = []
-    if a.merged { if a.merge is .Some(n) { bands = a.merge_bands(n) } } else if a.laid == .Sides {
-        from = row
-        let to: u64 = row
-        while from > 0 && a.is_code(from - 1) { from -= 1 }
-        while to < a.pairs.len() && a.is_code(to) { to += 1 }
-        for c in a.changes { if c.row >= from && c.row < to { bands.push(Band { row: c.row, rows: c.rows, lens: [c.mid - c.from, c.to - c.mid, c.to - c.mid] }) } }
-    }
+    let b: Stretch = a.stretch_at(row)
     a.scroll = std.u64.saturating_sub(row, a.page / 4)
     while a.scroll < row && (a.merged || a.laid == .Sides) {
-        let top: u64 = a.level(bands, from)
-        let at: u64 = slide(bands, 0, top, row)
-        if at == slide(bands, 1, top, row) && at == slide(bands, 2, top, row) { return }
+        let top: u64 = a.level(b.bands, b.from)
+        let at: u64 = slide(b.bands, 0, top, row)
+        if at == slide(b.bands, 1, top, row) && at == slide(b.bands, 2, top, row) { return }
         a.scroll += 1
     }
 }
@@ -814,22 +822,24 @@ fn App.paint_block(mut a: App, mut g: terminal.Grid, rows: Range, r: Rect) {
         if a.pairs[q].left is .Some(k) && l >= scroll && l < end {
             let y: u64 = r.y + l - scroll
             let (tone, band, hot) = a.look(k)
-            fill(mut g, Rect { x: r.x, y, w: link - r.x, h: 1 }, band)
+            fill(mut g, Rect { x: r.x, y, w: link - r.x, h: 1 }, if a.is_here(k) { t.select } else { band })
             let line: DiffLine = a.main[k].clone()
             a.paint_code(mut g, line, r.x + 2, y, r.x + side, hot)
             // A combined diff of a merge has no numbers.
             let no: u64 = if line.kind == .Same { line.other } else { line.no }
             a.put_number(mut g, line, no, link - 1, y, tone)
-            if a.change_at(k) is .Some(n) { a.put_current(mut g, n, r.x, y) }
+            a.put_current(mut g, k, r.x, y)
+            if a.change_at(k) is .Some(n) { if a.each(n) { a.put_mark(mut g, k, link - 1, y) } }
         }
         if a.pairs[q].right is .Some(k) && h >= scroll && h < end {
             let y: u64 = r.y + h - scroll
             let (tone, band, hot) = a.look(k)
-            fill(mut g, Rect { x: new, y, w: stop - new, h: 1 }, band)
+            fill(mut g, Rect { x: new, y, w: stop - new, h: 1 }, if a.is_here(k) { t.select } else { band })
             let line: DiffLine = a.main[k].clone()
             a.paint_code(mut g, line, new + 9, y, stop - 1, hot)
             a.put_number(mut g, line, line.no, new + 7, y, tone)
-            if a.change_at(k) is .Some(n) { a.put_current(mut g, n, new, y) }
+            a.put_current(mut g, k, new, y)
+            if a.change_at(k) is .Some(n) { if a.each(n) { a.put_mark(mut g, k, new + 1, y) } }
         }
     }
     let links: Vec<Link> = []
@@ -845,7 +855,7 @@ fn App.paint_block(mut a: App, mut g: terminal.Grid, rows: Range, r: Rect) {
         links.push(Link { l: old, h: now, tint: color })
         if old.len() == 0 { put_edge(mut g, r.x, link - a.beside(5), l, r, scroll, color) }
         if now.len() == 0 { put_edge(mut g, new + a.beside(8), stop, h, r, scroll, color) }
-        if h >= scroll && h < end { a.put_mark(mut g, ids[i], new + 1, r.y + h - scroll) }
+        if h >= scroll && h < end && !a.each(ids[i]) { a.put_mark(mut g, a.changes[ids[i]].from, new + 1, r.y + h - scroll) }
     }
     a.ribbons(mut g, link, links, r, 5, 8)
 }
@@ -1033,12 +1043,17 @@ fn App.paint_footer(mut a: App, mut g: terminal.Grid, r: Rect) {
             let more: [(str, str, u32); 6] = [("o", "ours", 'o'), ("t", "theirs", 't'), ("x", "neither", 'x'), ("]", "next", ']'), ("[", "previous", '['), ("e", "edit", 'e')]
             for k in more { keys.push((k.0.clone(), k.1.clone(), k.2)) }
         } else if a.cur < a.own_changes() {
-            let l: DiffLine = a.main[a.changes[a.cur].from].clone()
-            if l.owner is .Some(_) { keys.push(("space", if l.staged { "unstage change" } else { "stage change" }, ' ')) }
-            keys.push(("]", "next", ']'))
-            keys.push(("[", "previous", '['))
+            let c: Change = a.changes[a.cur]
+            if a.picking() { keys = [("space", if is_open(a.main, a.here) { "stage line" } else { "unstage line" }, ' '), ("j", "next line", 'j')] }
+            else if a.main[c.from].owner is .Some(_) {
+                keys = [("space", if c.mixed { "stage the rest" } else if a.main[c.from].staged { "unstage change" } else { "stage change" }, ' '), ("enter", "lines", terminal.KEY_ENTER)]
+            }
+            if !a.picking() {
+                keys.push(("]", "next", ']'))
+                keys.push(("[", "previous", '['))
+            }
         }
-        keys.push(("h", "back", 'h'))
+        keys.push(("h", if a.picking() { "whole changes" } else { "back" }, 'h'))
     }
     else if a.at < a.rows.len() {
         keys = match a.rows[a.at].kind {

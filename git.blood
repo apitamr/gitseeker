@@ -166,11 +166,13 @@ pub fn git(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Proces
 /// The patch travels as one argument, and Linux allows those 128 KB.
 const PATCH_LIMIT: u64 = 100_000
 
-/// Stages or unstages one change. Only the index is written, never the files.
+/// Stages or unstages lines of a file. Only the index is written, never the files.
 fn stage_change(root: str, p: Pick) -> Result<str, str> needs { std.sys.Process } {
     let more: Vec<str> = ["-U0", "--inter-hunk-context=0", "--no-textconv"]
     if p.staged { more.push("--cached") }
+    if p.fresh { more.push("--no-index") }
     more.push("--")
+    if p.fresh { more.push("/dev/null") }
     more.push(p.path.clone())
     if p.staged && !p.orig.is_empty() { more.push(p.orig.clone()) }
     let diff: str = try {

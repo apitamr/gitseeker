@@ -27,6 +27,7 @@ A terminal UI for git, written in [Blood](https://blood-lang.org). It opens on w
 - **Long lines go on in the next row**, marked with `↳`, so no code is hidden.
 - **`v` chooses the style of diffs**, and gitseeker remembers it (in `~/.local/state/gitseeker/style`). *Side by side* is the one above. *Margin* shows the new file in one column, with the old code of each change beside it, each in half of the width. *Seam* is one column that splits where lines were edited. *One column* has the old lines above the new ones. Margin needs 130 columns for the diff and the other two 100; with less room you get one column.
 - **You can stage part of a file:** `]` and `[` go from change to change and on to the next file, and `space` stages the one you are on. Its circle works like the one in the list, and you can click it.
+- **Or single lines:** `enter` in the diff picks lines instead of whole changes. `j` and `k` go from line to line, and `space` stages one and goes on to the next. Every line then has its own circle, also later, while only some lines of a change are staged. An edited line counts as one where as many lines came as went; otherwise the old and the new lines are picked one by one. `h` goes back to whole changes. New and deleted files work too.
 - **Conflicts are settled side by side:** ours, the result and theirs. What git merged by itself is already in the result. `»` or `o` takes ours, `«` or `t` takes theirs, both keep both, `x` keeps neither, and `space` saves the file once all are settled. Nothing is written before that, and never over a file that changed in the meantime. It needs a window of 110 columns.
 - **It fetches by itself**, when it opens and then a minute after each fetch, and `↓` counts what there is to pull. That never deletes a remote branch here; `f` does, for those that are gone on the server.
 - **Pull and push run in the background** too, so you can read on meanwhile. If one fails, press its key again to run it in the terminal, where git can ask for a password.
@@ -57,7 +58,7 @@ gitseeker [PATH]
 | Views | `1` work, `2` history (the latest 300 commits), `3` branches |
 | Move | `j` `k` up and down, in Work within a group; `tab` next group, where you left it; `g` `G` top and bottom of the list |
 | Diff | `l` or `enter` goes in, `h` or `esc` comes back; `J` `K`, `ctrl-d` `ctrl-u` scroll it from the list; `v` chooses the style |
-| In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage that change |
+| In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage that change; `enter` picks lines: `j` `k` next and previous line, `space` stage or unstage it, `h` back to whole changes |
 | In a conflict | `]` `[` next and previous, `o` ours, `t` theirs, `x` neither (press again to undo), `space` save and stage, `e` edit by hand |
 | Seek | `/`, then `enter` keeps the filter and `esc` clears it |
 | Changes | `` ` `` folders or one list, `enter` fold a folder, `space` stage or unstage a file or folder, `a` all, `c` commit, `C` commit in your editor, `A` amend, `d` discard, `e` edit, `s` shelve everything (`git stash`) |
