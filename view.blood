@@ -1033,7 +1033,7 @@ fn App.paint_footer(mut a: App, mut g: terminal.Grid, r: Rect) {
     else if a.at < a.rows.len() {
         keys = match a.rows[a.at].kind {
             .File => [("space", if a.files[a.rows[a.at].i].unstaged() { "stage" } else { "unstage" }, ' '), ("e", "edit", 'e'), ("d", "discard", 'd'), ("s", "shelve", 's'), ("`", if a.tree { "one list" } else { "folders" }, '`')],
-            .Folder => [("space", if a.inside(a.at).find_index({ i => a.files[i].unstaged() }) is .Some(_) { "stage folder" } else { "unstage folder" }, ' '), ("enter", if a.is_folded(a.rows[a.at].path) { "unfold" } else { "fold" }, terminal.KEY_ENTER), ("l", "read", 'l'), ("`", "one list", '`')],
+            .Folder => [("space", if a.inside(a.at).find_index({ i => a.files[i].unstaged() }) is .Some(_) { "stage folder" } else { "unstage folder" }, ' '), ("enter", if a.is_folded(a.rows[a.at].path) { "unfold" } else { "fold" }, terminal.KEY_ENTER), ("l", "read", 'l'), ("d", "discard", 'd'), ("`", "one list", '`')],
             .Stash => [("u", "unshelve", 'u'), ("space", "apply", ' '), ("d", "drop", 'd')],
             .Commit => if a.commits[a.rows[a.at].i].pushed { [("l", "read", 'l'), ("t", "revert", 't'), ("space", "check out", ' ')] } else { [("l", "read", 'l'), ("r", "title", 'r'), ("S", "squash", 'S'), ("i", "insert staged", 'i'), ("d", "drop", 'd')] },
             .Branch => [("space", "check out", ' '), ("M", "merge", 'M'), ("d", "delete", 'd'), ("n", "new", 'n')],

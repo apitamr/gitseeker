@@ -20,7 +20,7 @@ A terminal UI for git, written in [Blood](https://blood-lang.org). It opens on w
 ```
 
 - **The circle fills as you stage:** `○` not staged, `◐` partly, `●` staged. `◆` commits exist only on your computer.
-- **`` ` `` shows the changes in their folders**, and gitseeker remembers it. `space` on a folder stages everything in it, or takes it out again when all of it is staged; on `/` at the top that is everything. `enter` or a click on the arrow folds one. The diff of a folder has its first 8 files.
+- **`` ` `` shows the changes in their folders**, and gitseeker remembers it. `space` on a folder stages everything in it, or takes it out again when all of it is staged; on `/` at the top that is everything. `enter` or a click on the arrow folds one. `d` discards everything in it, after a question. The diff of a folder has its first 8 files.
 - **The next step is always on the screen**, with its key: stage, commit, pull or push. It is the button at the top right, and the first key at the bottom.
 - **`?` opens every command** that works on the selected item. `j` and `k` move, `/` finds one by name, `enter` runs it.
 - **Diffs are side by side** when the window has room: blue for changed lines, green for added, grey for removed, with the changed words marked. Both sides read on without gaps, and a change bends from its old place to its new one (in a smooth curve in Rex, Ghostty, kitty and WezTerm, also inside Neovim 0.12 or later with the plugin; in tmux and other terminals the bend is made of characters and has corners). Where a change moved far, its bend gets faint in the middle. `l` gives the diff the whole window.

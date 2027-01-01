@@ -1301,3 +1301,21 @@ test "the footer starts with the next step, wherever the cursor is" {
         }
     }
 }
+
+test "folders: discarding asks, drops what is new first, and refuses conflicts" {
+    let a: App = app_with([file(' ', 'M', "x/a"), file('A', ' ', "x/b"), file('?', '?', "x/c"), file('R', ' ', "x/d"), file(' ', 'M', "y")])
+    a.files[3].orig = "z"
+    a.tree = true
+    a.rebuild("")
+    a.at = 2
+    assert a.on_event(key('d')) is .None
+    let .Confirm { question, .. } = a.modal else { assert false; return }
+    assert question == "Discard ALL changes in x/, 4 files, 2 of them new? Until you quit, z brings them back."
+    assert ran(a.on_event(key('y'))) == "clean -f -d -- x/c; rm -f -q -- x/b x/d; restore --source=HEAD --staged --worktree -- x/a z"
+    let b: App = app_with([file('U', 'U', "x/a"), file(' ', 'M', "x/b")])
+    b.tree = true
+    b.rebuild("")
+    b.at = 1
+    let _ = b.on_event(key('d'))
+    assert b.modal is .None && b.message.contains("conflicts")
+}

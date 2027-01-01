@@ -37,12 +37,32 @@ fn with_paths(args: Vec<str>, paths: Vec<str>) -> Vec<str> {
 fn stages(args: Vec<str>) -> bool { args[0] == "add" || args[0] == "reset" || args[0] == "apply" }
 fn discards(args: Vec<str>) -> bool { args[0] == "clean" || args[0] == "restore" || args[0] == "rm" }
 
+/// Fails if git would have to remove a file that is not one of `paths` to put those back: one that is where a
+/// folder of theirs was, or that is in a folder where one of them was. Git removes it without a word.
+fn in_the_way(root: str, paths: Vec<str>) -> Result<(), str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("sh")
+    cmd.cwd = root.clone()
+    // A repository in a repository stays, unless a file was there.
+    cmd.args = ["-c", "for p do q=\"$$p\"; while :; do case \"$$q\" in */*) q=\"$${q%/*}\";; *) break;; esac; if [ -L \"$$q\" ] || { [ -e \"$$q\" ] && [ ! -d \"$$q\" ]; }; then printf '%s\\0' \"$$q\"; fi; done; if [ -d \"$$p\" ] && [ ! -L \"$$p\" ]; then if [ -e \"$$p/.git\" ] && [ \"$$(git cat-file -t \"HEAD:$$p\" 2>/dev/null)\" != blob ]; then continue; fi; find \"./$$p\" ! -type d -print0 || exit 1; fi; done", "sh"]
+    for p in paths { cmd.args.push(p.clone()) }
+    match run(cmd) {
+        .Ok(found) => {
+            for f in found.split(NUL) {
+                let name: str = if f.starts_with("./") { f[2..f.len()].clone() } else { f.clone() }
+                if !name.is_empty() && !paths.contains(name) { return .Err("${clean(name)} is in the way and would be lost") }
+            }
+            .Ok(())
+        },
+        .Err(e) => .Err(e),
+    }
+}
+
 /// Keeps the files as they are on disk in the repository, as a tree that nothing points to: git removes
-/// it after some weeks. The index is not touched.
+/// it after some weeks. The index is not touched. Where a folder is now, what is in it is one of `paths` too.
 fn keep_copy(root: str, paths: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
     let cmd: std.sys.Command = std.sys.command("sh")
     cmd.cwd = root.clone()
-    cmd.args = ["-c", "f=$$(git rev-parse --absolute-git-dir)/gitseeker.$$$$ || exit 1; export GIT_INDEX_FILE=\"$$f\"; git update-index --add --remove -- \"$$@\" && git write-tree; s=$$?; rm -f \"$$f\"; exit $$s", "sh"]
+    cmd.args = ["-c", "f=$$(git rev-parse --absolute-git-dir)/gitseeker.$$$$ || exit 1; export GIT_INDEX_FILE=\"$$f\"; for p do [ -d \"$$p\" ] && [ ! -L \"$$p\" ] && [ ! -e \"$$p/.git\" ] || printf '%s\\0' \"$$p\"; done | git update-index --add --remove -z --stdin && git write-tree; s=$$?; rm -f \"$$f\"; exit $$s", "sh"]
     for p in paths { cmd.args.push(p.clone()) }
     match run(cmd) { .Ok(tree) => .Ok(tree.trim()), .Err(e) => .Err(e) }
 }
@@ -62,6 +82,7 @@ fn look(a: App, cmds: Vec<Vec<str>>) -> Result<Was, str> needs { std.sys.Process
             if args[1] == "pop" || args[1] == "drop" { w.note = says(a.root, ["log", "-g", "-1", "--format=%gs", args[2].clone()]) }
         },
         _ if discards(args) => {
+            if in_the_way(a.root, paths_of(cmds)) is .Err(e) { return .Err("Nothing was discarded: $e") }
             w.staged = says(a.root, ["write-tree"])
             // While files have conflicts there is no tree of what is staged, and the question said so.
             if !w.staged.is_empty() {
@@ -96,13 +117,17 @@ fn undo_of(root: str, cmds: Vec<Vec<str>>, was: Was) -> Option<Undo> needs { std
     if discards(args) {
         if was.copy.is_empty() { return .Some(Undo { question: "What was discarded during a conflict cannot be brought back." }) }
         let paths: Vec<str> = paths_of(cmds)
-        let u: Undo = Undo { question: "Bring back the discarded changes to ${paths[0]}?" }
+        let named: str = if paths.len() > 1 { "${paths[0]}, ${paths[1]}" } else { paths[0].clone() }
+        let u: Undo = Undo { question: "Bring back the discarded changes to $named${if paths.len() > 2 { " and ${paths.len() - 2} more" } else { "" }}?" }
         u.checks = [Check { args: with_paths(["status", "--porcelain"], paths), want: "" }, Check { args: with_paths(["ls-tree", "HEAD"], paths), want: was.kept.clone() }]
-        for p in paths {
-            // Git refuses a path that neither side has.
-            let tracked: bool = !says(root, ["ls-files", "--", p.clone()]).is_empty()
-            if tracked || !says(root, ["ls-tree", was.copy.clone(), "--", p.clone()]).is_empty() { u.cmds.push(["restore", "--source=${was.copy}", "--worktree", "--", p.clone()]) }
-            if tracked || !says(root, ["ls-tree", was.staged.clone(), "--", p.clone()]).is_empty() { u.cmds.push(["restore", "--source=${was.staged}", "--staged", "--", p.clone()]) }
+        let tracked: Vec<str> = git_or_empty(root, with_paths(["ls-files", "-z"], paths)).split(NUL)
+        for side in [(was.copy.clone(), "--worktree"), (was.staged.clone(), "--staged")] {
+            let there: Vec<str> = git_or_empty(root, with_paths(["ls-tree", "-z", "--name-only", side.0.clone()], paths)).split(NUL)
+            // What was not there goes first: a folder may have to become a file again.
+            let (gone, some): (Vec<str>, Vec<str>) = ([], [])
+            for p in paths { if there.contains(p) { some.push(p.clone()) } else if tracked.contains(p) { gone.push(p.clone()) } }
+            if !gone.is_empty() { u.cmds.push(with_paths(["rm", "-q", "--ignore-unmatch", if side.1 == "--staged" { "--cached" } else { "-f" }], gone)) }
+            if !some.is_empty() { u.cmds.push(with_paths(["restore", "--source=${side.0}", side.1.clone()], some)) }
         }
         return .Some(u)
     }
@@ -150,6 +175,7 @@ fn run_undo(root: str, u: Undo) -> Result<(), str> needs { std.sys.Process } {
     for c in u.checks {
         if says(root, c.args) != c.want { return .Err("Something has changed since then, so nothing was undone. Press z again for the step before it") }
     }
+    if discards(u.cmds[0]) && in_the_way(root, paths_of(u.cmds)) is .Err(e) { return .Err("Nothing was brought back: $e") }
     for c in u.cmds { if git(root, c) is .Err(e) { return .Err(e) } }
     .Ok(())
 }

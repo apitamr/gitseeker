@@ -53,12 +53,37 @@ fn App.fold(mut a: App, n: u64) {
 }
 
 fn App.on_folder_key(mut a: App, code: u32) -> Act {
+    if code == 'd' { return a.discard_folder() }
     if code != ' ' { return .None }
     let files: Vec<u64> = a.inside(a.at)
     let on: bool = files.find_index({ i => a.files[i].unstaged() }) is .Some(_)
     let act: Act = a.stage_files(files, on)
     if on && files.find_index({ i => a.files[i].conflicted() }) is .Some(_) { return a.confirm("Stage all of this folder? Files with conflicts are then marked as resolved.", act) }
     act
+}
+
+/// Asks before it drops every change to the files of the selected folder.
+fn App.discard_folder(mut a: App) -> Act {
+    let files: Vec<u64> = a.inside(a.at)
+    // shortcut: a copy of all of them is kept with one command, which has room for this many.
+    if files.len() > PATHS { return a.say("This folder has more than $PATHS changed files. Shelve them with s, or discard a smaller folder") }
+    // What is new goes first: it may be where something else comes back.
+    let cmds: Vec<Vec<str>> = [["clean", "-f", "-d", "--"], ["rm", "-f", "-q", "--"], ["restore", "--source=HEAD", "--staged", "--worktree", "--"]]
+    let fresh: u64 = 0
+    for i in files {
+        let .Some(own) = discard_commands(a.files[i]) else { return a.say("Resolve the conflicts in this folder first") }
+        if a.files[i].untracked() || a.files[i].x == 'A' { fresh += 1 }
+        for c in own { cmds[match c[0] { "clean" => 0, "rm" => 1, _ => 2 }].push(c[c.len() - 1].clone()) }
+    }
+    cmds.retain({ c => c[c.len() - 1] != "--" })
+    let path: str = clean(a.rows[a.at].path)
+    let what: str = "Discard ALL changes ${if path.is_empty() { "to" } else { "in $path," }} ${plural(files.len(), "file")}${if fresh > 0 { ", $fresh of them new" } else { "" }}?"
+    a.confirm("$what ${a.after_discard()}", .Run { cmds })
+}
+
+/// What can still be done after discarding.
+fn App.after_discard(a: App) -> str {
+    if a.files.find_index({ f => f.conflicted() }) is .Some(_) { "This cannot be undone." } else { "Until you quit, z brings them back." }
 }
 
 /// Stages `files`, or takes them out again.

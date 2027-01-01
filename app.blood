@@ -498,6 +498,7 @@ fn commands() -> Vec<Command> {
         Command { code: ' ', key: "space", label: "Stage or unstage this file", on: .Some(.File) },
         Command { code: ' ', key: "space", label: "Stage or unstage this folder", on: .Some(.Folder) },
         Command { code: terminal.KEY_ENTER, key: "enter", label: "Fold or unfold this folder", on: .Some(.Folder) },
+        Command { code: 'd', key: "d", label: "Discard all changes in this folder", on: .Some(.Folder) },
         Command { code: 'e', key: "e", label: "Edit this file", on: .Some(.File) },
         Command { code: 'd', key: "d", label: "Discard this file's changes", on: .Some(.File) },
         Command { code: 'u', key: "u", label: "Unshelve: apply and remove", on: .Some(.Stash) },
@@ -861,7 +862,7 @@ fn App.on_file_key(mut a: App, code: u32, i: u64) -> Act {
             a.stage_file(i, a.files[i].unstaged())
         },
         'd' => match discard_commands(a.files[i]) {
-            .Some(cmds) => a.confirm(if a.files.find_index({ f => f.conflicted() }) is .Some(_) { "Discard ALL changes to $path? This cannot be undone." } else { "Discard ALL changes to $path? Until you quit, z brings them back." }, .Run { cmds }),
+            .Some(cmds) => a.confirm("Discard ALL changes to $path? ${a.after_discard()}", .Run { cmds }),
             .None => a.say("Resolve the conflict first: press e to edit, then space to stage"),
         },
         'e' => if a.unsaved() { a.confirm("Edit $path? What you picked in a conflicted file is not saved yet and can be lost.", .Edit { path }) } else { .Edit { path } },
