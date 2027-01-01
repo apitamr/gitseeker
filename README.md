@@ -36,23 +36,50 @@
 
 ## Install
 
-For **macOS** (15 or later, Apple silicon) and **Linux**, with git 2.40 or later:
+For **macOS** (15 or later, Apple silicon) and **Linux**, with git 2.40 or later.
+
+**Install script**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/apitamr/gitseeker/main/install.sh | sh
 ```
 
-This checks the latest release and puts it in `~/.local/bin`, which has to be on your `PATH`. Run it again to update. Or use what you have:
+It checks the latest release and puts it in `~/.local/bin`, which has to be on your `PATH`. Run it again to update.
 
-| With | Command |
-|---|---|
-| Homebrew | `brew install apitamr/tap/gitseeker` |
-| Nix | `nix run github:apitamr/gitseeker` to try it, `nix profile install github:apitamr/gitseeker` to keep it |
-| NixOS | `inputs.gitseeker.url = "github:apitamr/gitseeker"` in your flake, and `inputs.gitseeker.packages.${system}.default` in your packages |
-| mise | `mise use -g github:apitamr/gitseeker` |
-| Neovim or Vim | [the plugin](#neovim-and-vim), next to one of these |
+**Homebrew**
 
-You can also download an archive from the [latest release](https://github.com/apitamr/gitseeker/releases/latest), or [build it yourself](#build-from-source).
+```sh
+brew install apitamr/tap/gitseeker
+```
+
+**Nix**
+
+```sh
+nix profile install github:apitamr/gitseeker
+```
+
+**mise**
+
+```sh
+mise use -g github:apitamr/gitseeker
+```
+
+<details>
+<summary><b>NixOS, with a flake</b></summary>
+
+```nix
+# flake.nix
+inputs.gitseeker.url = "github:apitamr/gitseeker";
+
+# configuration.nix, where `inputs` and `pkgs` are in reach
+environment.systemPackages = [
+  inputs.gitseeker.packages.${pkgs.stdenv.hostPlatform.system}.default
+];
+```
+
+</details>
+
+There is also [a plugin for Neovim and Vim](#neovim-and-vim). Or download an archive from the [latest release](https://github.com/apitamr/gitseeker/releases/latest), or [build it yourself](#build-from-source).
 
 ## Use
 
