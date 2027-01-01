@@ -1,0 +1,171 @@
+namespace gitseeker
+
+pub const COMMIT_LIMIT: u64 = 300
+
+pub struct Head { branch: str = "", upstream: str = "", ahead: u64 = 0, behind: u64 = 0, busy: str = "" }
+pub struct File { x: u8, y: u8, path: str, orig: str, added: u64 = 0, removed: u64 = 0 }
+pub struct Branch { current: bool, name: str, track: str }
+pub struct Commit { hash: str, short: str, author: str, age: str, subject: str, pushed: bool = false }
+pub struct Stash { name: str, subject: str, branch: str = "" }
+
+pub fn File.untracked(f: File) -> bool { f.x == '?' }
+pub fn File.unstaged(f: File) -> bool { f.y != ' ' }
+pub fn File.staged(f: File) -> bool { f.x != ' ' && f.x != '?' && !f.conflicted() }
+pub fn File.conflicted(f: File) -> bool {
+    f.x == 'U' || f.y == 'U' || (f.x == 'A' && f.y == 'A') || (f.x == 'D' && f.y == 'D')
+}
+
+pub fn parse_head(line: str) -> Head {
+    let sides: Vec<str> = line.replace("No commits yet on ", "").split("...")
+    let h: Head = Head { branch: sides[0].clone() }
+    if sides.len() < 2 { return h }
+    let parts: Vec<str> = sides[1].split(" [")
+    h.upstream = parts[0].clone()
+    if parts.len() > 1 {
+        for t in parts[1].replace("]", "").split(", ") {
+            if t.starts_with("ahead ") { h.ahead = std.num.parse_u64(t[6..t.len()]) ?? 0 }
+            if t.starts_with("behind ") { h.behind = std.num.parse_u64(t[7..t.len()]) ?? 0 }
+        }
+    }
+    h
+}
+
+pub fn parse_status(out: str) -> (Head, Vec<File>) {
+    let head: Head = Head {}
+    let files: Vec<File> = []
+    let parts: Vec<str> = out.split(NUL)
+    let i: u64 = 0
+    while i < parts.len() {
+        let e: view str = parts[i]
+        i += 1
+        if e.len() < 4 { continue }
+        if e.starts_with("## ") {
+            head = parse_head(e[3..e.len()].clone())
+            continue
+        }
+        let x: u8 = e.byte(0)
+        let y: u8 = e.byte(1)
+        let orig: str = ""
+        if (x == 'R' || x == 'C' || y == 'R' || y == 'C') && i < parts.len() {
+            orig = parts[i].clone()
+            i += 1
+        }
+        files.push(File { x, y, path: e[3..e.len()].clone(), orig })
+    }
+    (head, files)
+}
+
+pub fn add_stats(mut files: Vec<File>, out: str) {
+    let parts: Vec<str> = out.split(NUL)
+    let i: u64 = 0
+    while i < parts.len() {
+        let f: Vec<str> = parts[i].split("\t")
+        i += 1
+        if f.len() != 3 { continue }
+        let path: str = f[2].clone()
+        if path.is_empty() && i + 1 < parts.len() {
+            path = parts[i + 1].clone()
+            i += 2
+        }
+        for k in 0..files.len() {
+            if files[k].path == path {
+                files[k].added = std.num.parse_u64(f[0]) ?? 0
+                files[k].removed = std.num.parse_u64(f[1]) ?? 0
+            }
+        }
+    }
+}
+
+fn records(out: str, n: u64) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    for line in out.lines() {
+        let f: Vec<str> = line.split(NUL)
+        if f.len() == n { rows.push(move f) }
+    }
+    rows
+}
+
+pub fn parse_branches(out: str) -> Vec<Branch> {
+    records(out, 3).map({ f => Branch { current: f[0] == "*", name: f[1].clone(), track: f[2].clone() } })
+}
+
+pub fn parse_commits(out: str) -> Vec<Commit> {
+    records(out, 5).map(
+        { f => Commit { hash: f[0].clone(), short: f[1].clone(), author: f[2].clone(), age: f[3].clone(), subject: f[4].clone() } },
+    )
+}
+
+pub fn parse_stashes(out: str) -> Vec<Stash> {
+    let v: Vec<Stash> = []
+    for f in records(out, 2) {
+        let at: u64 = f[1].find(": ") ?? 0
+        let from: str = f[1][0..at].clone()
+        if from.starts_with("On ") || from.starts_with("WIP on ") {
+            let subject: str = f[1][at + 2..f[1].len()].clone()
+            v.push(Stash { name: f[0].clone(), subject, branch: from.replace("WIP on ", "").replace("On ", "") })
+        } else {
+            v.push(Stash { name: f[0].clone(), subject: f[1].clone() })
+        }
+    }
+    v
+}
+
+fn busy_in(dir: str) -> str needs { std.sys.Fs } {
+    let signs: [(str, str); 6] = [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply/applying", "am"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ]
+    for s in signs {
+        let there: bool = try { std.sys.Fs.exists(std.path.join(dir, s.0))? } catch { std.sys.IoError { .. } => false }
+        if there { return s.1.clone() }
+    }
+    ""
+}
+
+fn load_status(root: str) -> Result<(Head, Vec<File>), str> needs { std.sys.Process } {
+    match git(root, ["--no-optional-locks", "status", "--porcelain=v1", "-b", "-z", "--untracked-files=all"]) {
+        .Ok(out) => {
+            let (head, files) = parse_status(out)
+            files.sort_by_key({ f => f.path.clone() })
+            add_stats(mut files, git_or_empty(root, ["diff", "--no-ext-diff", "--numstat", "-z", "HEAD"]))
+            .Ok((head, files))
+        },
+        .Err(e) => .Err(e),
+    }
+}
+
+fn load_branches(root: str) -> Vec<Branch> needs { std.sys.Process } {
+    parse_branches(git_or_empty(
+        root,
+        [
+            "for-each-ref",
+            "--sort=-HEAD",
+            "--sort=-committerdate",
+            "--format=%(HEAD)%00%(refname:lstrip=2)%00%(upstream:track,nobracket)",
+            "refs/heads",
+        ],
+    ))
+}
+
+fn load_commits(root: str) -> Vec<Commit> needs { std.sys.Process } {
+    let all: Vec<Commit> = parse_commits(git_or_empty(
+        root,
+        ["log", "--no-color", "--no-show-signature", "-n", "$COMMIT_LIMIT", "--format=%H%x00%h%x00%an%x00%ar%x00%s"],
+    ))
+    let unpushed: Set<str> = Set.new<str>()
+    for h in git_or_empty(root, ["rev-list", "-n", "$COMMIT_LIMIT", "HEAD", "--not", "--remotes"]).lines() {
+        let _ = unpushed.insert(h.clone())
+    }
+    for c in mut all { c.pushed = !unpushed.contains(c.hash) }
+    let v: Vec<Commit> = all.filter({ c => !c.pushed })
+    append(mut v, all.filter({ c => c.pushed }))
+    v
+}
+
+fn load_stashes(root: str) -> Vec<Stash> needs { std.sys.Process } {
+    parse_stashes(git_or_empty(root, ["stash", "list", "--no-color", "--format=%gd%x00%gs"]))
+}

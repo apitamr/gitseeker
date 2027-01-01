@@ -1,0 +1,229 @@
+namespace gitseeker
+
+fn App.paint_note_title(app: App, mut grid: terminal.Grid, n: Note, r: Rect) {
+    let at: u64 = if n.in_body { 0 } else { n.at }
+    let from: u64 = 0
+    while std.text.str_width(n.title[from..at]) + 3 > r.w { from = next_char(n.title, from) }
+    fill(mut grid, Rect { h: 1, ..r }, app.theme.raised)
+    let _ = put(mut grid, r.x + 1, r.y, r.end() - 1, n.title[from..n.title.len()], bold(fg(app.theme.text)))
+    if n.title.is_empty() {
+        let _ = put(mut grid, r.x + 1, r.y, r.end() - 1, "What does this change do?", fg(app.theme.faint))
+    }
+    if !n.in_body { terminal.set_cursor(mut grid, r.x + 1 + std.text.str_width(n.title[from..at]), r.y, true) }
+}
+
+fn App.paint_note_body(app: App, mut grid: terminal.Grid, n: Note, box: Rect) {
+    fill(mut grid, box, app.theme.raised)
+    let rows: Vec<(u64, u64)> = text_rows(n.body, app.note_room())
+    let here: u64 = if n.in_body { row_at(rows, n.at) } else { 0 }
+    let top: u64 = std.u64.saturating_sub(here + 1, box.h)
+    for i in top..std.num.min<u64>(rows.len(), top + box.h) {
+        let _ = put(
+            mut grid,
+            box.x + 1,
+            box.y + i - top,
+            box.end() - 1,
+            clean(n.body[rows[i].0..rows[i].1].clone()),
+            fg(app.theme.text),
+        )
+    }
+    if n.body.is_empty() {
+        let _ = put(
+            mut grid,
+            box.x + 1,
+            box.y,
+            box.end() - 1,
+            "Why? What should others know? (optional)",
+            fg(app.theme.faint),
+        )
+    }
+    app.paint_scrollbar(mut grid, box, top, rows.len())
+    if n.in_body {
+        let before: str = clean(n.body[rows[here].0..n.at].clone())
+        terminal.set_cursor(mut grid, box.x + 1 + std.text.str_width(before), box.y + here - top, true)
+    }
+}
+
+fn App.paint_note(mut app: App, mut grid: terminal.Grid, n: Note) {
+    let staged: u64 = app.files.count({ f => f.staged() })
+    let is_new: bool = n.hash.is_empty()
+    let tall: u64 = std.num.clamp<u64>(std.u64.saturating_sub(grid.rows, 12), 2, 10)
+    let r: Rect = app.open_dialog(
+        mut grid,
+        if is_new { "Commit ${plural(staged, "file")}" } else { "Message of ${n.short}" },
+        NOTE_W,
+        tall + 5,
+    )
+    app.paint_note_title(mut grid, n, r)
+    let box: Rect = Rect { y: r.y + 2, h: tall, ..r }
+    app.paint_note_body(mut grid, n, box)
+    let y: u64 = box.bottom() + 1
+    let (key, code): (str, u32) = if n.in_body { ("ctrl-s", SEND) } else { ("enter", terminal.KEY_ENTER) }
+    let keys: Vec<Hint> = [
+        hint(key, if is_new { "commit" } else { "save" }, code),
+        hint("tab", if n.in_body { "title" } else { "description" }, terminal.KEY_TAB),
+        hint("esc", "cancel", terminal.KEY_ESCAPE),
+    ]
+    app.put_hints(mut grid, Rect { y, ..r }, keys)
+    let w: u64 = std.text.str_width(n.title)
+    let _ = put_right(
+        mut grid,
+        r.end(),
+        y,
+        "$w/$NOTE_W",
+        fg(if w > NOTE_W { app.theme.yellow } else { app.theme.faint }),
+    )
+}
+
+fn App.paint_palette_help(mut app: App, mut grid: terminal.Grid, r: Rect, typing: bool, place: str) {
+    let theme: Theme = app.theme.clone()
+    let marks: [(str, str, u32); 5] = [
+        ("○", "not staged", theme.faint),
+        ("◐", "partly", theme.yellow),
+        ("●", "staged", theme.green),
+        ("◆", "not pushed", theme.yellow),
+        ("◇", "pushed", theme.faint),
+    ]
+    let x: u64 = r.x + 1
+    for m in marks {
+        x = put(mut grid, x, r.bottom() - 3, r.end(), "${m.0} ", fg(m.2))
+        x = put(mut grid, x, r.bottom() - 3, r.end(), m.1, fg(theme.muted)) + 3
+    }
+    let run: Hint = hint("enter", "run", terminal.KEY_ENTER)
+    let keys: Vec<Hint> = if typing {
+        [hint("↑ ↓", "move", terminal.KEY_DOWN), run, hint("esc", "back to the list", terminal.KEY_ESCAPE)]
+    } else {
+        [hint("j k", "move", terminal.KEY_DOWN), hint("/", "find", '/'), run, hint("esc", "close", terminal.KEY_ESCAPE)]
+    }
+    app.put_hints(mut grid, Rect { y: r.bottom() - 1, ..r }, keys)
+    let _ = put_right(mut grid, r.end() - 1, r.bottom() - 1, place, fg(theme.muted))
+}
+
+fn faded(rgb: u32, base: u32, alpha: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        out |= (((rgb >> shift) & 255) * (255 - alpha) + ((base >> shift) & 255) * alpha + 127) / 255 << shift
+    }
+    out
+}
+
+fn App.open_dialog(mut app: App, mut grid: terminal.Grid, title: str, w: u64, h: u64, dim: u8 = 150) -> Rect {
+    app.hits.clear()
+    terminal.hide_cursor(mut grid)
+    terminal.blend_rect(mut grid, terminal.rect(0, 0, grid.cols, grid.rows), app.theme.base, dim, app.theme.base)
+    let r: Rect = Rect { x: 0, y: 0, w: std.num.min<u64>(w + 6, grid.cols), h: std.num.min<u64>(h + 4, grid.rows) }
+    r.x = (grid.cols - r.w) / 2
+    r.y = (grid.rows - r.h) / 3
+    app.covered.push(r)
+    for i in 0..app.strips.len() {
+        for k in 0..app.strips[i].links.len() {
+            app.strips[i].links[k].tint = faded(app.strips[i].links[k].tint, app.theme.base, dim.to_u32())
+        }
+    }
+    fill(mut grid, r, app.theme.card)
+    for i in 0..r.w { let _ = put(mut grid, r.x + i, r.y, r.end(), "▔", fg(app.theme.accent)) }
+    let _ = put(mut grid, r.x + 3, r.y + 1, r.end() - 3, title, bold(fg(app.theme.text)))
+    Rect { x: r.x + 3, y: r.y + 3, w: r.w - 6, h: r.h - 4 }
+}
+
+fn App.paint_field(app: App, mut grid: terminal.Grid, r: Rect, text: str, hint: str, typing: bool = true) {
+    fill(mut grid, Rect { h: 1, ..r }, app.theme.raised)
+    let from: u64 = 0
+    while std.text.str_width(text[from..text.len()]) + 3 > r.w {
+        from += 1
+        while !text.is_char_boundary(from) { from += 1 }
+    }
+    let x: u64 = put(mut grid, r.x + 1, r.y, r.end() - 1, text[from..text.len()], fg(app.theme.text))
+    if text.is_empty() { let _ = put(mut grid, x, r.y, r.end() - 1, hint, fg(app.theme.faint)) }
+    if typing { terminal.set_cursor(mut grid, x, r.y, true) }
+}
+
+fn App.paint_palette(mut app: App, mut grid: terminal.Grid, text: str, at: u64, typing: bool) {
+    let theme: Theme = app.theme.clone()
+    let found: Vec<Command> = app.palette(text)
+    let all: u64 = app.palette("").len()
+    let r: Rect = app.open_dialog(
+        mut grid,
+        "Commands",
+        62,
+        std.num.min<u64>(all + 6, std.u64.saturating_sub(grid.rows, 6)),
+    )
+    app.paint_field(
+        mut grid,
+        r,
+        text,
+        if typing { "Type to find a command" } else { "Press / to find a command" },
+        typing,
+    )
+    if !typing { app.hits.push(ClickArea { x0: r.x, x1: r.end(), y: r.y, click: .Key { code: '/' } }) }
+    let room: u64 = std.u64.saturating_sub(r.h, 6)
+    let from: u64 = std.num.min<u64>(std.u64.saturating_sub(at, room / 2), std.u64.saturating_sub(found.len(), room))
+    for i in from..std.num.min<u64>(from + room, found.len()) {
+        let y: u64 = r.y + 2 + i - from
+        let (label, key) = if i == at {
+            (bold(fg(theme.text)), fg(theme.accent))
+        } else {
+            (fg(theme.text), fg(theme.muted))
+        }
+        if i == at { fill(mut grid, Rect { x: r.x, y, w: r.w, h: 1 }, theme.select) }
+        let _ = put(mut grid, r.x + 1, y, r.end() - 8, found[i].label, label)
+        let _ = put_right(mut grid, r.end() - 1, y, found[i].key, key)
+        app.hits.push(ClickArea { x0: r.x, x1: r.end(), y, click: .Row { i } })
+    }
+    if found.is_empty() { let _ = put(mut grid, r.x + 1, r.y + 2, r.end(), "No command matches", fg(theme.muted)) }
+    if r.h >= 7 {
+        app.paint_palette_help(mut grid, r, typing, if found.len() > room { "${at + 1} of ${found.len()}" } else { "" })
+    }
+}
+
+fn App.paint_input(mut app: App, mut grid: terminal.Grid, title: str, text: str, empty: str) {
+    let r: Rect = app.open_dialog(mut grid, title, 72, 4)
+    app.paint_field(mut grid, r, text, empty)
+    let keys: Vec<Hint> = [hint("enter", "done", terminal.KEY_ENTER), hint("esc", "cancel", terminal.KEY_ESCAPE)]
+    app.put_hints(mut grid, Rect { y: r.y + 2, ..r }, keys)
+}
+
+fn App.paint_styles(mut app: App, mut grid: terminal.Grid) {
+    let theme: Theme = app.theme.clone()
+    let r: Rect = app.open_dialog(mut grid, "Style of diffs", 56, STYLES.len() + 4, 50)
+    for i in 0..STYLES.len() {
+        let s: Style = STYLES[i]
+        let y: u64 = r.y + i
+        let here: bool = s == app.style
+        if here { fill(mut grid, Rect { x: r.x, y, w: r.w, h: 1 }, theme.select) }
+        let _ = put(mut grid, r.x + 1, y, r.end(), "${i + 1}", fg(if here { theme.accent } else { theme.muted }))
+        let _ = put(mut grid, r.x + 4, y, r.end(), s.name(), if here { bold(fg(theme.text)) } else { fg(theme.text) })
+        let _ = put(mut grid, r.x + 19, y, r.end(), s.about(), fg(theme.muted))
+        app.hits.push(ClickArea { x0: r.x, x1: r.end(), y, click: .Key { code: '1' + i.to_u32() } })
+    }
+    let need: u64 = app.style.needs()
+    let why: str = if app.merge is .Some(_) {
+        "A conflict keeps its own style"
+    } else if app.cols < need {
+        "Needs a window of $need columns; this one has ${app.cols}"
+    } else if app.layout != app.style {
+        "Press l to read a diff in this style"
+    } else {
+        ""
+    }
+    let _ = put(mut grid, r.x + 1, r.bottom() - 3, r.end(), why, fg(theme.yellow))
+    let keys: Vec<Hint> = [
+        hint("enter", "keep", terminal.KEY_ENTER),
+        hint("j k", "look", 'j'),
+        hint("esc", "back", terminal.KEY_ESCAPE),
+    ]
+    app.put_hints(mut grid, Rect { y: r.bottom() - 1, ..r }, keys)
+}
+
+fn App.paint_toast(mut app: App, mut grid: terminal.Grid, area: Rect) {
+    let lines: Vec<str> = clean(app.message).lines()
+    let w: u64 = 0
+    for l in lines { w = std.num.max<u64>(w, std.text.str_width(l)) }
+    w = std.num.min<u64>(w + 5, std.u64.saturating_sub(area.w, 4))
+    let h: u64 = std.num.min<u64>(lines.len(), 8)
+    let r: Rect = Rect { x: area.end() - w - 2, y: std.u64.saturating_sub(area.bottom(), h + 3), w, h: h + 2 }
+    app.covered.push(r)
+    fill(mut grid, r, app.theme.raised)
+    for i in 0..r.h { let _ = put(mut grid, r.x, r.y + i, r.end(), "▌", fg(app.theme.yellow)) }
+    for i in 0..h { let _ = put(mut grid, r.x + 3, r.y + 1 + i, r.end() - 1, lines[i], fg(app.theme.text)) }
+}

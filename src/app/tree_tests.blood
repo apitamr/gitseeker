@@ -1,0 +1,99 @@
+namespace gitseeker
+
+fn tree_of(app: App) -> str {
+    let v: Vec<str> = []
+    for r in app.rows {
+        if r.kind == .Folder || r.kind == .File {
+            v.push("${r.depth}${r.label}${if r.kind == .Folder { ":${r.i}" } else { "" }}")
+        }
+    }
+    std.text.join(v, " ")
+}
+
+fn in_folders() -> App {
+    let app: App = app_with([
+        file(' ', 'M', "a/b/c/one"),
+        file('M', ' ', "a/b/c/two"),
+        file(' ', 'M', "a/b/d.ts"),
+        file('?', '?', "lib-x/new"),
+        file('?', '?', "lib/repo/"),
+        file(' ', 'M', "top"),
+    ])
+    let _ = app.on_event(key('`'))
+    app
+}
+
+test "folders: a tree, where folders with only one folder in them are one row" {
+    let app: App = in_folders()
+    assert tree_of(app) == "0/:6 1a/b:3 2c:2 3one 3two 2d.ts 1lib-x:1 2new 1lib:1 2repo/ 1top"
+    for i in 0..app.files.len() { assert app.rows.any({ r => r.kind == .File && r.i == i }) }
+    let _ = app.on_event(key('`'))
+    assert tree_of(app) == "0 0 0 0 0 0"
+}
+
+test "folders: space stages all that is in one, and takes it out when all of it is staged" {
+    let app: App = in_folders()
+    app.cursor = 2
+    assert ran(app.on_event(key(' '))) == "add -- a/b/c/one a/b/d.ts"
+    app.cursor += 1
+    assert ran(app.on_event(key(' '))) == "add -- a/b/c/one"
+    for w in app.rows { if w.path == "a/b/c/" { assert w.i == 2 } }
+    app.filter = "top"
+    app.rebuild("")
+    app.cursor = 1
+    assert ran(app.on_event(key(' '))) == "add -- top"
+    let b: App = app_with([file('R', ' ', "x/new"), file('M', ' ', "x/y")])
+    b.files[0].orig = "old"
+    let _ = b.on_event(key('`'))
+    b.cursor = 1
+    assert ran(b.on_event(key(' '))) == "reset -q -- x/new old x/y"
+    let c: App = app_with([file('U', 'U', "x/a"), file(' ', 'M', "x/b")])
+    let _ = c.on_event(key('`'))
+    c.cursor = 1
+    assert c.on_event(key(' ')) is .None && c.modal is .Confirm { .. }
+}
+
+test "folders: enter folds one and the cursor stays; seeking finds what is folded" {
+    let app: App = in_folders()
+    app.cursor = 3
+    let _ = app.on_event(key(terminal.KEY_ENTER))
+    assert tree_of(app) == "0/:6 1a/b:3 2c:2 2d.ts 1lib-x:1 2new 1lib:1 2repo/ 1top" && app.selected_key() == "da/b/c/"
+    assert app.on_event(key(' ')) is .Run { .. }
+    app.seek("one")
+    assert tree_of(app) == "0/:1 1a/b/c:1 2one"
+    app.seek("")
+    app.cursor = 3
+    let _ = app.on_event(key(terminal.KEY_ENTER))
+    assert tree_of(app).contains("3one")
+    app.cursor = 6
+    app.in_diff = true
+    let _ = app.on_event(key(']'))
+    assert app.selected_key() == "flib-x/new"
+}
+
+test "folders: discarding asks, drops what is new first, and refuses conflicts" {
+    let app: App = app_with([
+        file(' ', 'M', "x/a"),
+        file('A', ' ', "x/b"),
+        file('?', '?', "x/c"),
+        file('R', ' ', "x/d"),
+        file(' ', 'M', "y"),
+    ])
+    app.files[3].orig = "z"
+    app.tree_view = true
+    app.rebuild("")
+    app.cursor = 2
+    assert app.on_event(key('d')) is .None
+    let .Confirm { question, .. } = app.modal else {
+        assert false
+        return
+    }
+    assert question == "Discard ALL changes in x/, 4 files, 2 of them new? Until you quit, z brings them back."
+    assert ran(app.on_event(key('y'))) == "clean -f -d -- x/c; rm -f -q -- x/b x/d; restore --source=HEAD --staged --worktree -- x/a z"
+    let b: App = app_with([file('U', 'U', "x/a"), file(' ', 'M', "x/b")])
+    b.tree_view = true
+    b.rebuild("")
+    b.cursor = 1
+    let _ = b.on_event(key('d'))
+    assert b.modal is .None && b.message.contains("conflicts")
+}

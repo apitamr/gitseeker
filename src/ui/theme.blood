@@ -1,0 +1,93 @@
+namespace gitseeker
+
+pub struct Theme {
+    base: u32, card: u32, raised: u32, select: u32,
+    text: u32, muted: u32, faint: u32,
+    accent: u32, green: u32, red: u32, yellow: u32, blue: u32, cyan: u32,
+    add: u32, add_hot: u32, del: u32, del_hot: u32,
+    edit: u32, edit_hot: u32, gone: u32,
+}
+
+pub fn dark() -> Theme {
+    Theme {
+        base: 0x0C0D11, card: 0x14161C, raised: 0x20232D, select: 0x2B2A44,
+        text: 0xE4E6ED, muted: 0x8D93A5, faint: 0x565C6E,
+        accent: 0xA78BFA, green: 0x4ADE80, red: 0xF87171, yellow: 0xFBBF24, blue: 0x7AB0FF, cyan: 0x5EEAD4,
+        add: 0x1B3A2A, add_hot: 0x2A6B47, del: 0x3E2027, del_hot: 0x84323F,
+        edit: 0x1C3050, edit_hot: 0x345C98, gone: 0x343845,
+    }
+}
+
+pub fn light() -> Theme {
+    Theme {
+        base: 0xECEEF2, card: 0xFFFFFF, raised: 0xE7E9EF, select: 0xE6E0FD,
+        text: 0x1B1D25, muted: 0x5E6474, faint: 0x9AA0AE,
+        accent: 0x6D4AE2, green: 0x15803D, red: 0xC62828, yellow: 0xA16207, blue: 0x1D4ED8, cyan: 0x0F766E,
+        add: 0xD0EFD9, add_hot: 0x9BDDAF, del: 0xFADADA, del_hot: 0xF2A8A8,
+        edit: 0xD5E4FC, edit_hot: 0xA6C6F8, gone: 0xD9DCE3,
+    }
+}
+
+pub fn theme_for(depth: std.sys.ColorDepth, is_light: bool) -> Theme {
+    match depth {
+        .Truecolor => if is_light { light() } else { dark() },
+        .C256 => if is_light {
+            Theme {
+                base: 0xE4E4E4,
+                card: 0xFFFFFF,
+                raised: 0xDADADA,
+                select: 0xD7D7FF,
+                add: 0xD7FFD7,
+                add_hot: 0x87FFAF,
+                del: 0xFFD7D7,
+                del_hot: 0xFFAFAF,
+                edit: 0xD7FFFF,
+                edit_hot: 0xAFD7FF,
+                gone: 0xD0D0D0,
+                ..light(),
+            }
+        } else {
+            Theme {
+                base: 0x080808,
+                card: 0x1C1C1C,
+                raised: 0x303030,
+                select: 0x444444,
+                add: 0x005F00,
+                add_hot: 0x008700,
+                del: 0x5F0000,
+                del_hot: 0xAF0000,
+                edit: 0x00005F,
+                edit_hot: 0x005FAF,
+                gone: 0x3A3A3A,
+                ..dark(),
+            }
+        },
+        .C16 | .Mono => Theme {
+            base: 0, card: 0, raised: 0, select: 0, text: 0xFFFFFF, muted: 0xC0C0C0, faint: 0x808080,
+            accent: 0xFF00FF, green: 0x00FF00, red: 0xFF0000, yellow: 0xFFFF00, blue: 0x00FFFF, cyan: 0x008080,
+            add: 0, add_hot: 0, del: 0, del_hot: 0, edit: 0, edit_hot: 0, gone: 0,
+        },
+    }
+}
+
+pub fn badge(theme: Theme, path: str) -> (str, u32) {
+    let names: Vec<str> = path.split("/")
+    let parts: Vec<str> = names[names.len() - 1].split(".")
+    let ext: str = std.text.ascii_upper_str(parts[parts.len() - 1])
+    match ext {
+        "TS" | "TSX" | "C" | "H" | "CSS" | "SQL" => (ext, theme.blue),
+        "JS" | "JSX" | "MJS" | "PY" => (ext, theme.yellow),
+        "JSON" => ("{ }", theme.yellow),
+        "YML" | "YAML" => ("YML", theme.accent),
+        "TOML" => ("TML", theme.accent),
+        "RS" | "HTML" | "SWIFT" | "RB" => (ext[0..std.num.min<u64>(ext.len(), 3)].clone(), theme.red),
+        "BLOOD" => ("BLD", theme.red),
+        "JAVA" => ("JAV", theme.red),
+        "KT" | "KTS" => (ext, theme.accent),
+        "GO" | "SH" | "LUA" | "VIM" => (ext, theme.cyan),
+        "MD" => ("MD", theme.muted),
+        "LOCK" | "ENV" | "TXT" | "SVG" | "PNG" | "JPG" => (ext[0..3].clone(), theme.muted),
+        "DOCKERFILE" | "MAKEFILE" => ("RUN", theme.cyan),
+        _ => ("·", theme.faint),
+    }
+}

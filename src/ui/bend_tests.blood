@@ -1,0 +1,151 @@
+namespace gitseeker
+
+test "bend: a line that goes up or down to a change has no holes" {
+    let shapes: Vec<(str, u64)> = block_shapes(true)
+    for d in 1..12u64 {
+        for flip in 0..4u64 {
+            let up: bool = flip % 2 == 1
+            let (line, row): (Range, Range) = if up {
+                (Range { from: d + 1, to: d + 1 }, Range { from: 0, to: 1 })
+            } else {
+                (Range { from: 0, to: 0 }, Range { from: d, to: d + 1 })
+            }
+            let link: Link = if flip < 2 {
+                Link { l: line, h: row, tint: 0 }
+            } else {
+                Link { l: row, h: line, tint: 0 }
+            }
+            let (top, bottom): (u64, u64) = (0, 0)
+            for n in 0..8 * BEND {
+                let (a, b) = link.edges(n)
+                assert b > a
+                assert n == 0 || (a <= bottom && b >= top)
+                if n >= 8 && n < 8 * BEND - 8 { assert b >= a + 48 }
+                top = a
+                bottom = b
+            }
+            for k in 0..BEND {
+                for r in 0..d + 2 {
+                    let dots: u64 = 0
+                    for n in 0..8u64 {
+                        let (a, b) = link.edges(8 * k + n)
+                        for i in 0..8u64 {
+                            let y: u64 = 48 * r + 3 * (2 * i + 1)
+                            if y >= a && y < b { dots |= 1u64 << (8 * i + n) }
+                        }
+                    }
+                    let (_, _, wrong) = closest_shape(shapes, dots)
+                    assert wrong <= if k == 0 || k == BEND - 1 { 20 } else { 0 }
+                }
+            }
+        }
+    }
+}
+
+test "bend: every piece is a character that fits exactly, so there are no steps" {
+    let shapes: Vec<(str, u64)> = block_shapes(true)
+    for s in shapes { assert std.text.str_width(s.0) == 1 }
+    for d in 0..14u64 {
+        for size in 1..4u64 {
+            for up in [false, true] {
+                let (low, high) = (Range { from: d, to: d + size }, Range { from: 0, to: size })
+                let link: Link = if up { Link { l: low, h: high, tint: 0 } } else { Link { l: high, h: low, tint: 0 } }
+                for k in 0..BEND {
+                    for row in 0..d + size {
+                        let dots: u64 = 0
+                        for n in 0..8u64 {
+                            let (a, b) = link.edges(8 * k + n)
+                            assert b >= a + 48
+                            for i in 0..8u64 {
+                                let y: u64 = 48 * row + 3 * (2 * i + 1)
+                                if y >= a && y < b { dots |= 1u64 << (8 * i + n) }
+                            }
+                        }
+                        let (_, _, wrong) = closest_shape(shapes, dots)
+                        assert wrong == 0
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "picture: a link is one smooth piece that meets the lines on both sides" {
+    let (cw, ch): (u64, u64) = (8, 17)
+    let w: u64 = BEND * cw
+    for size in [(0u64, 1u64), (0u64, 8u64), (1u64, 1u64), (2u64, 2u64), (1u64, 6u64)] {
+        for d in [0u64, 1u64, 3u64, 9u64, 30u64] {
+            for up in [false, true] {
+                let (near, far) = (Range { from: 2, to: 2 + size.0 }, Range { from: 2 + d, to: 2 + d + size.1 })
+                let link: Link = if up {
+                    Link { l: far, h: near, tint: 0x102030 }
+                } else {
+                    Link { l: near, h: far, tint: 0x102030 }
+                }
+                let s: Strip = Strip { x: 0, y: 0, rows: 45, scroll: 0, links: [link] }
+                let px: Vec<u8> = s.pixels(cw, ch, [])
+                let (first, last): (u64, u64) = (0, 0)
+                for x in 0..w {
+                    let (from, to, rows): (u64, u64, u64) = (45 * ch, 0, 0)
+                    for y in 0..45 * ch {
+                        if px[4 * (y * w + x) + 3] > 0 {
+                            from = std.num.min<u64>(from, y)
+                            to = y + 1
+                            rows += 1
+                        }
+                    }
+                    assert rows > 0 && rows == to - from
+                    assert x == 0 || (from <= last && to >= first)
+                    if x == 0 || x == w - 1 {
+                        let side: Range = if x == 0 { link.l } else { link.h }
+                        assert from + 3 >= side.from * ch && from <= side.from * ch + 3
+                        if side.len() > 0 { assert to + 3 >= side.to * ch && to <= side.to * ch + 3 }
+                    }
+                    first = from
+                    last = to
+                }
+            }
+        }
+    }
+}
+
+test "picture: a long bend is faint in the middle, a short one is not, and the thin line passes the numbers" {
+    let w: u64 = 8 * (5 + BEND + 8)
+    for far in [3u64, 30] {
+        let link: Link = Link { l: Range { from: 2, to: 2 }, h: Range { from: 2 + far, to: 4 + far }, tint: 0x40C080 }
+        let s: Strip = Strip { x: 0, y: 0, rows: 40, scroll: 0, links: [link], before: 5, after: 8 }
+        let px: Vec<u8> = s.pixels(8, 17, [])
+        let most: Vec<u64> = []
+        for y in 0..40 * 17u64 {
+            let top: u64 = 0
+            for x in 40..40 + 8 * BEND { top = std.num.max<u64>(top, px[4 * (y * w + x) + 3].to_u64()) }
+            most.push(top)
+        }
+        assert most[2 * 17 + 1] > 240 && most[(3 + far) * 17] > 240
+        let middle: u64 = most[(2 + far / 2) * 17 + 8]
+        assert if far == 3 { middle > 200 } else { middle > 30 && middle < 100 }
+        for x in 0..40u64 {
+            assert px[4 * ((2 * 17 + 1) * w + x) + 3] == 255 && px[4 * ((2 * 17 + 8) * w + x) + 3] == 0
+        }
+        for x in w - 64..w { assert px[4 * ((3 + far) * 17 * w + x) + 3] == 0 }
+    }
+}
+
+test "picture: what covers a strip stays open, and it is sent once" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let shown: str = ""
+    assert app.pictures(mut shown) == ""
+    app.cell = Cell { w: 8, h: 17 }
+    let row: Range = Range { from: 5, to: 8 }
+    app.strips = [Strip { x: 10, y: 1, rows: 6, scroll: 4, links: [Link { l: row, h: row, tint: 0xFF8040 }] }]
+    app.covered = [Rect { x: 0, y: 3, w: 12, h: 1 }]
+    let px: Vec<u8> = app.strips[0].pixels(8, 17, app.covered)
+    assert px[4 * (16 * 40 + 0) + 3] == 0 && px[4 * (17 * 40 + 0) + 3] == 255
+    assert px[4 * (17 * 40 + 0)] == 0xFF && px[4 * (17 * 40 + 0) + 1] == 0x80 && px[4 * (17 * 40 + 0) + 2] == 0x40
+    assert px[4 * (40 * 40 + 15) + 3] == 0 && px[4 * (40 * 40 + 16) + 3] == 255
+    let sent: str = app.pictures(mut shown)
+    assert sent.contains("[2;11H") && sent.contains("s=80,v=204,c=5,r=6,") && sent.contains(wipe(1))
+    assert app.pictures(mut shown) == ""
+    app.strips.clear()
+    assert app.pictures(mut shown).contains(wipe(0))
+}

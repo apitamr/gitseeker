@@ -1,0 +1,196 @@
+namespace gitseeker
+
+pub struct Note {
+    title: str = "",
+    body: str = "",
+    at: u64 = 0,
+    in_body: bool = false,
+    hash: str = "",
+    short: str = "",
+    was: str = "",
+}
+
+pub const NOTE_W: u64 = 72
+
+pub fn note_of(message: str) -> Note {
+    let end: u64 = message.find("\n\n") ?? message.len()
+    let title: str = message[0..end].trim().replace("\n", " ")
+    let n: Note = Note { body: message[end..message.len()].clone().trim_end(), at: title.len(), title }
+    while n.body.starts_with("\n") { n.body = n.body[1..n.body.len()].clone() }
+    n.was = n.message()
+    n
+}
+
+fn Note.about(n: Note) -> str {
+    let b: str = n.body.trim_end()
+    while b.starts_with("\n") { b = b[1..b.len()].clone() }
+    b
+}
+
+pub fn Note.message(n: Note) -> str {
+    let b: str = n.about()
+    if b.is_empty() { n.title.trim() } else { "${n.title.trim()}\n\n$b" }
+}
+
+fn Note.text(n: Note) -> str { if n.in_body { n.body.clone() } else { n.title.clone() } }
+fn Note.set(mut n: Note, text: str, at: u64) {
+    if n.in_body { n.body = text.clone() } else { n.title = text.clone() }
+    n.at = at
+}
+
+pub fn text_rows(text: str, room: u64) -> Vec<(u64, u64)> {
+    let v: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for line in text.split("\n") {
+        for c in wrap_ranges(line, room, 0, std.u64.MAX) { v.push((from + c.0, from + c.1)) }
+        from += line.len() + 1
+    }
+    v
+}
+
+pub fn row_at(rows: Vec<(u64, u64)>, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..rows.len() { if rows[i].0 <= at { n = i } }
+    n
+}
+
+fn Note.move_row(mut n: Note, down: bool, room: u64) -> bool {
+    let rows: Vec<(u64, u64)> = text_rows(n.body, room)
+    let here: u64 = row_at(rows, n.at)
+    if if down { here + 1 >= rows.len() } else { here == 0 } { return false }
+    let column: u64 = std.text.str_width(n.body[rows[here].0..n.at])
+    let to: (u64, u64) = rows[if down { here + 1 } else { here - 1 }]
+    let at: u64 = to.0
+    while at < to.1 && std.text.str_width(n.body[to.0..at]) < column { at = next_char(n.body, at) }
+    n.at = at
+    true
+}
+
+fn next_char(text: str, at: u64) -> u64 {
+    let i: u64 = at + 1
+    while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+    std.num.min<u64>(i, text.len())
+}
+fn prev_char(text: str, at: u64) -> u64 { if at == 0 { 0 } else { text.floor_char_boundary(at - 1) } }
+
+pub fn Note.insert(mut n: Note, said: str) {
+    let text: str = said.clone()
+    let end: u64 = text.find("\n") ?? text.len()
+    if !n.in_body && end < text.len() {
+        let rest: str = text[end..text.len()].clone()
+        while rest.starts_with("\n") { rest = rest[1..rest.len()].clone() }
+        n.insert(text[0..end].clone())
+        n.in_body = true
+        n.at = 0
+        n.insert(if n.body.is_empty() { rest } else { "$rest\n" })
+        return
+    }
+    let old: str = n.text()
+    n.set("${old[0..n.at]}$text${old[n.at..old.len()]}", n.at + text.len())
+}
+
+fn Note.key(mut n: Note, code: u32, ctrl: bool, room: u64) {
+    let text: str = n.text()
+    let at: u64 = n.at
+    let rows: Vec<(u64, u64)> = if n.in_body { text_rows(text, room) } else { [(0, text.len())] }
+    let row: (u64, u64) = rows[row_at(rows, at)]
+    let left: u64 = prev_char(text, at)
+    if code == terminal.KEY_LEFT {
+        n.at = left
+    } else if code == terminal.KEY_RIGHT {
+        n.at = next_char(text, at)
+    } else if code == terminal.KEY_HOME || (ctrl && code == 'a') {
+        n.at = row.0
+    } else if code == terminal.KEY_END || (ctrl && code == 'e') {
+        n.at = row.1
+    } else if code == terminal.KEY_BACKSPACE {
+        n.set("${text[0..left]}${text[at..text.len()]}", left)
+    } else if code == terminal.KEY_DELETE {
+        n.set("${text[0..at]}${text[next_char(text, at)..text.len()]}", at)
+    } else if ctrl && (code == 'u' || code == 'w') {
+        let from: u64 = at
+        if code == 'u' { from = row.0 } else {
+            while from > 0 && (text.byte(from - 1) == ' ' || text.byte(from - 1) == '\n') { from -= 1 }
+            while from > 0 && text.byte(from - 1) != ' ' && text.byte(from - 1) != '\n' { from -= 1 }
+        }
+        n.set("${text[0..from]}${text[at..text.len()]}", from)
+    } else if !ctrl && code == terminal.KEY_ENTER {
+        n.insert("\n")
+    } else if !ctrl {
+        n.insert(edit_text("", code, false))
+    }
+}
+
+pub fn App.note_room(app: App) -> u64 {
+    std.num.max<u64>(std.num.min<u64>(NOTE_W, std.u64.saturating_sub(app.cols, 6)), 13) - 3
+}
+
+fn App.submit_note(mut app: App, move n: Note) -> Act {
+    if n.title.trim().is_empty() {
+        if n.about().is_empty() { return app.say("Cancelled: nothing typed") }
+        n.in_body = false
+        n.at = n.title.len()
+        app.modal = .Note { n }
+        return app.say("It needs a title")
+    }
+    if !n.hash.is_empty() {
+        if n.message() == n.was { return app.say("The message is the same as before") }
+        return .Rewrite { how: Rewrite { edit: .Reword, hash: n.hash.clone(), text: n.message() } }
+    }
+    let args: Vec<str> = ["commit", "-m", n.title.trim()]
+    if !n.about().is_empty() {
+        args.push("-m")
+        args.push(n.about())
+    }
+    app.draft = n
+    .Foreground { args }
+}
+
+fn App.close_note(mut app: App, move n: Note) -> Act {
+    if !n.hash.is_empty() { return .None }
+    app.draft = n
+    if app.draft.message().is_empty() {
+        .None
+    } else {
+        app.say("What you wrote is kept: c goes on with it, until you quit")
+    }
+}
+
+fn App.on_note(mut app: App, now: Note, code: u32, ctrl: bool) -> Act {
+    let n: Note = now.clone()
+    let enter: bool = code == terminal.KEY_ENTER
+    if (ctrl && (code == 's' || enter)) || (enter && !n.in_body) { return app.submit_note(move n) }
+    if code == terminal.KEY_ESCAPE { return app.close_note(move n) }
+    let leaves_body: bool = code == terminal.KEY_UP && n.in_body && !n.move_row(false, app.note_room())
+    let enters_body: bool = code == terminal.KEY_DOWN && !n.in_body
+    if code == terminal.KEY_TAB || leaves_body || enters_body {
+        n.in_body = !n.in_body
+        n.at = if enters_body { 0 } else { n.text().len() }
+    } else if code == terminal.KEY_DOWN {
+        let _ = n.move_row(true, app.note_room())
+    } else if code != terminal.KEY_UP {
+        n.key(code, ctrl, app.note_room())
+    }
+    app.modal = .Note { n }
+    .None
+}
+
+pub fn App.paste(mut app: App, pasted: str) {
+    let said: str = ""
+    for c in pasted.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").chars() {
+        if c == '\n' || !terminal.is_term_hazard(c) { said.push(std.text.from_scalar(c)) }
+    }
+    match std.mem.replace(mut app.modal, Modal.None) {
+        .Note { n } => {
+            let to: Note = n
+            to.insert(said)
+            app.modal = .Note { n: to }
+        },
+        .Input { ask, text } => {
+            let next: str = "$text${said.trim().replace("\n", " ")}"
+            if ask == .Seek { app.seek(next) }
+            app.modal = .Input { ask, text: next }
+        },
+        other => { app.modal = other },
+    }
+}

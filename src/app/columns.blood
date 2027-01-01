@@ -1,0 +1,72 @@
+namespace gitseeker
+
+pub const SIDE_COLS: u64 = 100
+pub const MARGIN_COLS: u64 = 130
+pub const MERGE_COLS: u64 = 110
+const SIDE_LIMIT: u64 = 104
+
+fn side_width(w: u64) -> u64 { std.num.min<u64>(std.u64.saturating_sub(w, 20) / 2, SIDE_LIMIT) }
+
+/// Depends on the window only. If it followed the code, the split would jump from file to file.
+fn code_width(w: u64) -> u64 { w / 2 }
+
+const BEND: u64 = 5
+
+fn inner_width(w: u64, edges: u64) -> u64 { std.num.max<u64>(std.u64.saturating_sub(w, edges), 10) }
+
+/// The cells for the text of each line, which have to match what the paint functions use. 0 is never split.
+fn App.text_widths(app: App, v: Vec<DiffLine>, style: Style) -> Vec<u64> {
+    let full: u64 = inner_width(app.diff_width, 12)
+    let code: u64 = code_width(app.diff_width)
+    let side: u64 = side_width(app.diff_width)
+    let (same, old, new): (u64, u64, u64) = match style {
+        .One => (full, full, full),
+        .Seam => (full, inner_width(app.diff_width / 2, 11), inner_width(app.diff_width - app.diff_width / 2, 13)),
+        .Margin => (inner_width(code, 11), inner_width(app.diff_width - code, 10), inner_width(code, 11)),
+        .Sides => (
+            std.num.min<u64>(inner_width(side, 2), inner_width(app.diff_width, side + 21)),
+            inner_width(side, 2),
+            inner_width(app.diff_width, side + 21),
+        ),
+    }
+    let out: Vec<u64> = []
+    for l in v {
+        out.push(match l.kind {
+            .Same => same,
+            .Add => new,
+            .Del => old,
+            .Title | .Text if app.merge is .None => inner_width(app.diff_width, 4),
+            _ => 0,
+        })
+    }
+    for c in changes(v) {
+        let edited: bool = c.from < c.mid && c.mid < c.to
+        let rest: u64 = c.to
+        while rest < v.len() && v[rest].kind == .Same { rest += 1 }
+        let alone: bool = match style {
+            .One => false,
+            .Seam => !edited,
+            .Margin => c.to == c.mid && c.mid - c.from > rest - c.to,
+            .Sides => !edited && rest == c.to && (c.from == 0 || !is_code_line(v[c.from - 1])),
+        }
+        if alone { for k in c.from..c.to { out[k] = if style == .Margin { same } else { full } } }
+    }
+    out
+}
+
+@derive(Copy)
+struct MergeCols { w: u64, left: u64, to_mid: u64, mid: u64, from_right: u64, right: u64 }
+
+fn merge_cols(r: Rect) -> MergeCols {
+    let w: u64 = (r.w - 28 - 2 * BEND) / 3
+    let to_mid: u64 = r.x + 2 + w + 8
+    let mid: u64 = to_mid + BEND + 6
+    let from_right: u64 = mid + w + 1
+    MergeCols { w, left: r.x + 2, to_mid, mid, from_right, right: from_right + BEND + 9 }
+}
+
+pub fn merge_room(w: u64) -> u64 {
+    if w < MERGE_COLS { return 0 }
+    let c: MergeCols = merge_cols(Rect { x: 0, y: 0, w, h: 1 })
+    std.num.min<u64>(c.w, w - 2 - c.right)
+}

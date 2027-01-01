@@ -1,0 +1,143 @@
+namespace gitseeker
+
+const MAX_PIECES: u64 = 40
+
+fn is_change(l: DiffLine) -> bool { l.kind == .Add || l.kind == .Del }
+fn is_code_line(l: DiffLine) -> bool { l.kind == .Same || is_change(l) }
+
+pub fn count_lines(v: Vec<DiffLine>, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to { if !v[i].more { n += 1 } }
+    n
+}
+
+fn line_position(v: Vec<DiffLine>, n: u64) -> u64 {
+    let seen: u64 = 0
+    for i in 0..v.len() {
+        if v[i].more { continue }
+        if seen == n { return i }
+        seen += 1
+    }
+    v.len()
+}
+
+fn piece(l: DiffLine, lo: u64, hi: u64) -> DiffLine {
+    let p: DiffLine = l.clone()
+    p.text = l.text[lo..hi].clone()
+    p.spans = []
+    for s in l.spans {
+        if s.start < hi && s.end > lo {
+            p.spans.push(syntax.Span {
+                start: std.num.max<u64>(s.start, lo) - lo,
+                end: std.num.min<u64>(s.end, hi) - lo,
+                tone: s.tone,
+            })
+        }
+    }
+    p.from = std.num.clamp<u64>(l.from, lo, hi) - lo
+    p.to = std.num.clamp<u64>(l.to, lo, hi) - lo
+    p
+}
+
+pub fn wrap_line(l: DiffLine, room: u64) -> Vec<DiffLine> {
+    if fits(l.text, room) { return [l.clone()] }
+    let indent: u64 = if is_code_line(l) { hanging_indent(l.text, room) } else { 0 }
+    let v: Vec<DiffLine> = []
+    for c in wrap_ranges(l.text, room, indent, MAX_PIECES) { v.push(wrapped_piece(l, c, indent)) }
+    v
+}
+
+fn fits(text: str, room: u64) -> bool { room == 0 || text.len() <= room || std.text.str_width(text) <= room }
+
+pub fn hanging_indent(text: str, room: u64) -> u64 {
+    let n: u64 = 0
+    while n + 1 < text.len() && text.byte(n) == ' ' { n += 1 }
+    if n + 2 > room / 2 { 2 } else { n + 2 }
+}
+
+pub fn wrapped_piece(l: DiffLine, c: (u64, u64), indent: u64) -> DiffLine {
+    let p: DiffLine = piece(l, c.0, c.1)
+    p.no_eol = l.no_eol && c.1 == l.text.len()
+    if c.0 > 0 {
+        p.more = true
+        p.no = 0
+        p.other = 0
+        p.indent = indent
+    }
+    p
+}
+
+pub fn wrap_ranges(text: str, room: u64, indent: u64, most: u64) -> Vec<(u64, u64)> {
+    if fits(text, room) { return [(0, text.len())] }
+    let v: Vec<(u64, u64)> = []
+    let lo: u64 = 0
+    while lo < text.len() {
+        let left: u64 = if lo == 0 { room } else { std.num.max<u64>(room - indent, 2) }
+        let hi: u64 = lo
+        let after: u64 = lo
+        while hi < text.len() && v.len() + 1 < most {
+            let next: u64 = hi + 1
+            while !text.is_char_boundary(next) { next += 1 }
+            let w: u64 = std.text.str_width(text[hi..next])
+            if w > left { break }
+            left -= w
+            hi = next
+            match text.byte(hi - 1) { ' ' | ',' | ';' | '(' | '{' | '[' | '/' => { after = hi }, _ => () }
+        }
+        if v.len() + 1 == most { hi = text.len() }
+        else if hi < text.len() && after > lo + (hi - lo) / 2 { hi = after }
+        v.push((lo, hi))
+        lo = hi
+    }
+    v
+}
+
+pub fn unwrap_diff(v: Vec<DiffLine>) -> Vec<DiffLine> {
+    let out: Vec<DiffLine> = []
+    for l in v {
+        if !l.more {
+            out.push(l.clone())
+            continue
+        }
+        let n: u64 = out.len() - 1
+        let at: u64 = out[n].text.len()
+        out[n].text.push(l.text)
+        for s in l.spans { out[n].spans.push(syntax.Span { start: s.start + at, end: s.end + at, tone: s.tone }) }
+        if l.to > l.from {
+            if out[n].to == out[n].from { out[n].from = l.from + at }
+            out[n].to = l.to + at
+        }
+        out[n].no_eol = out[n].no_eol || l.no_eol
+    }
+    out
+}
+
+/// With `aligned`, an old line and its new one get the same number of rows, so the lines below stay level.
+pub fn wrap_diff(v: Vec<DiffLine>, rooms: Vec<u64>, aligned: bool) -> Vec<DiffLine> {
+    let out: Vec<DiffLine> = []
+    let i: u64 = 0
+    let all: Vec<Change> = if aligned { changes(v) } else { [] }
+    for c in all {
+        for k in i..c.from { append(mut out, wrap_line(v[k], rooms[k])) }
+        let pairs: u64 = if c.mid - c.from == c.to - c.mid { c.to - c.mid } else { 0 }
+        for side in [(c.from, c.mid, c.mid), (c.mid, c.to, c.from)] {
+            for k in side.0..side.1 {
+                let own: Vec<DiffLine> = wrap_line(v[k], rooms[k])
+                let n: u64 = own.len()
+                let other: u64 = side.2 + k - side.0
+                let rows: u64 = if k - side.0 < pairs {
+                    std.num.max<u64>(n, wrap_line(v[other], rooms[other]).len())
+                } else {
+                    n
+                }
+                append(mut out, move own)
+                for _ in n..rows {
+                    out.push(DiffLine { kind: v[k].kind, text: "", owner: v[k].owner, staged: v[k].staged, more: true })
+                }
+            }
+        }
+        i = c.to
+    }
+    for k in i..v.len() { append(mut out, wrap_line(v[k], rooms[k])) }
+    out
+}

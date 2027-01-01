@@ -1,0 +1,74 @@
+namespace gitseeker
+
+@derive(Copy)
+struct Rect { x: u64, y: u64, w: u64, h: u64 }
+
+fn Rect.end(r: Rect) -> u64 { r.x + r.w }
+fn Rect.bottom(r: Rect) -> u64 { r.y + r.h }
+
+fn fg(rgb: u32) -> terminal.Style { terminal.style_fg(terminal.hex_color(rgb)) }
+fn fg_bg(rgb: u32, bg: u32) -> terminal.Style { terminal.style_fg_bg(terminal.hex_color(rgb), terminal.hex_color(bg)) }
+fn bold(s: terminal.Style) -> terminal.Style {
+    terminal.Style { attr: terminal.attr_with(s.attr, terminal.ATTR_BOLD), ..s }
+}
+
+fn fill(mut grid: terminal.Grid, r: Rect, bg: u32) {
+    terminal.clear_rect(mut grid, terminal.rect(r.x, r.y, r.w, r.h), fg_bg(bg, bg))
+}
+
+fn put(mut grid: terminal.Grid, x: u64, y: u64, end: u64, s: str, style: terminal.Style) -> u64 {
+    if x >= end || x >= grid.cols || y >= grid.rows { return x }
+    let look: terminal.Style = style
+    if style.bg == terminal.Color.Default { look.bg = terminal.cell_style(grid, x, y).bg }
+    terminal.put_str_fit(mut grid, x, y, end - x, s, look, ui.tokens.Cut.Right)
+}
+
+fn put_right(mut grid: terminal.Grid, end: u64, y: u64, s: str, style: terminal.Style) -> u64 {
+    let x: u64 = std.u64.saturating_sub(end, std.text.str_width(s))
+    let _ = put(mut grid, x, y, end, s, style)
+    x
+}
+
+fn App.put_key(
+    mut app: App,
+    mut grid: terminal.Grid,
+    x: u64,
+    y: u64,
+    end: u64,
+    key: str,
+    label: str,
+    code: u32,
+) -> u64 {
+    if x + std.text.str_width(key) + std.text.str_width(label) + 3 > end { return x }
+    let at: u64 = put(mut grid, x, y, end, " $key ", fg_bg(app.theme.text, app.theme.raised))
+    at = put(mut grid, at + 1, y, end, label, fg(app.theme.muted))
+    app.hits.push(ClickArea { x0: x, x1: at, y, click: .Key { code } })
+    at
+}
+
+fn App.paint_scrollbar(app: App, mut grid: terminal.Grid, r: Rect, from: u64, count: u64) {
+    if count <= r.h || r.h == 0 { return }
+    let size: u64 = std.num.max<u64>(r.h * r.h / count, 1)
+    let at: u64 = from * (r.h - size) / (count - r.h)
+    for i in 0..size { let _ = put(mut grid, r.end() - 1, r.y + at + i, r.end(), "▐", fg(app.theme.faint)) }
+}
+
+struct Hint { key: str, label: str, code: u32 }
+
+fn hint(key: str, label: str, code: u32) -> Hint { Hint { key: key.clone(), label: label.clone(), code } }
+
+fn App.put_hints(mut app: App, mut grid: terminal.Grid, r: Rect, keys: Vec<Hint>) {
+    let x: u64 = r.x
+    for k in keys {
+        let to: u64 = app.put_key(mut grid, x, r.y, r.end(), k.key, k.label, k.code)
+        if to == x { return }
+        x = to + 2
+    }
+}
+
+fn App.put_counts(app: App, mut grid: terminal.Grid, end: u64, y: u64, added: u64, removed: u64) -> u64 {
+    let x: u64 = end
+    if removed > 0 { x = put_right(mut grid, x, y, "-$removed", fg(app.theme.red)) - 1 }
+    if added > 0 { x = put_right(mut grid, x, y, "+$added", fg(app.theme.green)) - 1 }
+    x
+}

@@ -1,0 +1,45 @@
+namespace gitseeker
+
+fn run_in_terminal(root: str, argv: Vec<str>) -> str needs { std.sys.Process } {
+    let words: Vec<std.bytes.Bytes> = []
+    let script: str = "\"$$@\"; s=$$?; if [ $$s -ne 0 ]; then printf '\\n[exit %s] Press enter to return ' $$s; read -r _; fi; exit $$s"
+    for w in ["sh", "-c", script, "sh"] { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
+    for w in argv { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
+    let cmd: std.sys.RawCommand = std.sys.RawCommand.new(move words)
+    cmd.cwd = root.clone()
+    try {
+        let _ = std.sys.run_raw_inherit(
+            cmd,
+            std.sys.SpawnOptions {
+                stdin: .Inherit,
+                stdout: .Inherit,
+                stderr: .Inherit,
+                own_group: false,
+                reset_sigpipe: true,
+            },
+        )?
+        ""
+    } catch { std.sys.IoError { path, kind } => "$path: $kind" }
+}
+
+pub fn vim_quote(s: str) -> str { "'${s.replace("'", "''")}'" }
+
+/// Uses `--remote-expr`: when that nvim is gone, `--remote-tab` starts a hidden one here and never returns.
+fn open_in_parent(server: str, path: str) -> bool needs { std.sys.Process } {
+    let file: str = vim_quote(path)
+    for expr in [
+        "luaeval('require(\"gitseeker\").open(_A)', $file)",
+        "execute('stopinsert | tabedit ' . fnameescape($file))",
+    ] {
+        let cmd: std.sys.Command = std.sys.command("nvim")
+        cmd.args = ["--server", server.clone(), "--remote-expr", expr.clone()]
+        let took: bool = try {
+            let _ = std.sys.Process.run(cmd)?
+            true
+        } catch {
+            std.sys.Nonzero { .. } | std.sys.IoError { .. } => false,
+        }
+        if took { return true }
+    }
+    false
+}

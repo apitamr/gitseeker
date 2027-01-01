@@ -1,0 +1,54 @@
+namespace gitseeker
+
+test "paint fits every size, and hides escape codes in names" {
+    let app: App = app_with([file(' ', 'M', "d/ev\u{1b}[31mil"), file('?', '?', "日本語.txt")])
+    app.modal = .Input {
+        ask: .Branch,
+        text: "日本語".replace("日", "a long message that does not fit in the box at all, not even close to it "),
+    }
+    app.diff = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-const a = \"日本\"\n+const b = 2 // no\n")
+    for size in [(1u64, 1u64), (40u64, 10u64), (89u64, 24u64), (200u64, 60u64)] {
+        for focus in [false, true] {
+            app.in_diff = focus
+            app.theme = if focus { light() } else { dark() }
+            let grid: terminal.Grid = terminal.new_grid(size.0, size.1)
+            app.paint(mut grid)
+        }
+    }
+    let grid: terminal.Grid = terminal.new_grid(100, 24)
+    app.modal = .None
+    app.in_diff = false
+    app.paint(mut grid)
+    let row: str = ""
+    for x in 0..40u64 { row.push(terminal.cell_text(grid, x, 2)) }
+    assert row.contains(" ev") && row.contains("○")
+    assert !row.contains("\u{1b}")
+}
+
+test "the footer starts with the next step, wherever the cursor is" {
+    for cols in [72u64, 200] {
+        for inside in [false, true] {
+            let app: App = app_with([file('M', ' ', "x/a"), file(' ', 'M', "x/b")])
+            app.commits = [commit("h1", "one", false), commit("h2", "two", true)]
+            app.tree_view = true
+            app.rebuild("")
+            app.in_diff = inside
+            let grid: terminal.Grid = terminal.new_grid(cols, 20)
+            for at in [1u64, 3, 6, 8] {
+                app.cursor = at
+                app.paint(mut grid)
+                assert grid_row(grid, 19).trim().starts_with("c  commit")
+                let _ = app.on_event(key('?'))
+                app.modal = .None
+            }
+            app.files = [file(' ', 'M', "x/b")]
+            app.rebuild("")
+            app.paint(mut grid)
+            assert grid_row(grid, 19).trim().starts_with("a  stage all")
+            app.files = []
+            app.rebuild("")
+            app.paint(mut grid)
+            assert grid_row(grid, 19).trim().starts_with("P  p")
+        }
+    }
+}

@@ -1,0 +1,79 @@
+namespace gitseeker
+
+fn key(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
+
+fn file(x: u8, y: u8, path: str) -> File { File { x, y, path: path.clone(), orig: "" } }
+
+fn app_with(move files: Vec<File>) -> App {
+    let app: App = App { root: "/r", files }
+    app.rebuild("")
+    app
+}
+
+fn commit(hash: str, subject: str, pushed: bool) -> Commit {
+    Commit {
+        hash: hash.clone(),
+        short: hash.clone(),
+        author: "Al",
+        age: "9 days ago",
+        subject: subject.clone(),
+        pushed,
+    }
+}
+
+fn drawn(all: Vec<str>) -> Vec<str> {
+    let nodes: Vec<Node> = []
+    for c in all {
+        let w: Vec<str> = c.split(" ")
+        nodes.push(Node { hash: w[0].clone(), parents: w[1..w.len()].to_vec() })
+    }
+    let v: Vec<str> = []
+    for r in graph(nodes) {
+        let text: str = ""
+        for c in r.cells { text.push(c) }
+        assert r.hues.len() == r.cells.len()
+        for x in 2..if r.cells.len() <= 2 * HUES {
+            r.cells.len()
+        } else {
+            0
+        } { if r.cells[x] == "│" && r.cells[x - 2] == "│" { assert r.hues[x] != r.hues[x - 2] } }
+        v.push(text.trim_end())
+    }
+    v
+}
+
+fn grid_text(grid: terminal.Grid) -> str {
+    let all: str = ""
+    for y in 0..grid.rows {
+        for x in 0..grid.cols { all.push(terminal.cell_text(grid, x, y)) }
+        all.push("\n")
+    }
+    all
+}
+
+fn grid_row(grid: terminal.Grid, y: u64) -> str {
+    let text: str = ""
+    for x in 0..grid.cols { text.push(terminal.cell_text(grid, x, y)) }
+    text
+}
+
+fn bg_at(grid: terminal.Grid, x: u64, y: u64) -> terminal.Color {
+    terminal.unpack_bg(grid.next_b.get(y * grid.cols + x))
+}
+
+fn note_in(app: App) -> str {
+    let .Note { n } = app.modal else { return "no note" }
+    if n.in_body {
+        "${n.title}/${n.body[0..n.at]}|${n.body[n.at..n.body.len()]}"
+    } else {
+        "${n.title[0..n.at]}|${n.title[n.at..n.title.len()]}/${n.body}"
+    }
+}
+
+fn type_in(mut app: App, text: str) { for c in text.chars() { let _ = app.on_event(key(c)) } }
+
+fn ran(act: Act) -> str {
+    let out: Vec<str> = []
+    if act is .Run { cmds } { for c in cmds { out.push(std.text.join(c, " ")) } }
+    std.text.join(out, "; ")
+}

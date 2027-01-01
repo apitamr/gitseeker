@@ -1,0 +1,231 @@
+namespace gitseeker
+
+@derive(Copy, Eq)
+pub enum Edit { Reword, Squash, Drop, Fixup, Up, Down }
+pub struct Rewrite { edit: Edit, hash: str, text: str = "" }
+struct OldCommit { hash: str, tree: str, name: str, mail: str, date: str, message: str }
+
+fn title_of(o: OldCommit) -> str { clean(o.message.split("\n")[0]) }
+
+fn load_old(root: str, base: str) -> Result<Vec<OldCommit>, str> needs { std.sys.Process } {
+    let range: str = if base.is_empty() { "HEAD" } else { "$base..HEAD" }
+    let format: str = "--format=%H%x00%T%x00%P%x00%an%x00%ae%x00%ad%x00%B"
+    let out: str = git(
+        root,
+        [
+            "log",
+            "-z",
+            "--reverse",
+            "--topo-order",
+            "--no-show-signature",
+            "--date=raw",
+            "--encoding=UTF-8",
+            format,
+            range,
+        ],
+    )?
+    let v: Vec<OldCommit> = []
+    let f: Vec<str> = out.split(NUL)
+    let i: u64 = 0
+    while i + 6 < f.len() {
+        if f[i + 2].contains(" ") {
+            return .Err("There is a merge among the commits from there on, and those cannot be edited here")
+        }
+        if f[i + 3].contains("\u{fffd}") || f[i + 6].contains("\u{fffd}") {
+            return .Err("A commit from there on has text that is not UTF-8")
+        }
+        v.push(OldCommit {
+            hash: f[i].clone(),
+            tree: f[i + 1].clone(),
+            name: f[i + 3].clone(),
+            mail: f[i + 4].clone(),
+            date: f[i + 5].clone(),
+            message: f[i + 6].clone(),
+        })
+        i += 7
+    }
+    .Ok(v)
+}
+
+struct Chain { root: str, sign: bool, head: str, tree: str }
+
+fn Chain.add(mut c: Chain, old: OldCommit, tree: str, message: str) -> Result<(), str> needs { std.sys.Process } {
+    c.head = make_commit(c, old, tree, message)?
+    c.tree = tree.clone()
+    .Ok(())
+}
+
+fn make_commit(c: Chain, old: OldCommit, tree: str, message: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("env")
+    cmd.cwd = c.root.clone()
+    cmd.args = [
+        "GIT_AUTHOR_NAME=${old.name}",
+        "GIT_AUTHOR_EMAIL=${old.mail}",
+        "GIT_AUTHOR_DATE=@${old.date}",
+        "git",
+        "commit-tree",
+    ]
+    if c.sign { cmd.args.push("-S") }
+    if !c.head.is_empty() {
+        append(mut cmd.args, ["-p", c.head.clone()])
+    }
+    append(mut cmd.args, ["-m", message.clone(), tree.clone()])
+    .Ok(run(cmd)?.trim())
+}
+
+struct RewritePlan { first: str, base: str, head: str, sign: bool, old: Vec<OldCommit> }
+
+fn plan_rewrite(root: str, r: Rewrite) -> Result<RewritePlan, str> needs { std.sys.Process } {
+    // Read first: if the branch moves while this runs, `move_branch` then fails instead of losing a commit.
+    let head: str = head_of(root)
+    let below: bool = r.edit == .Squash || r.edit == .Down
+    let swap: bool = r.edit == .Up || r.edit == .Down
+    let first: str = if below {
+        git_trimmed(root, ["rev-parse", "-q", "--verify", "${r.hash}^"])
+    } else {
+        r.hash.clone()
+    }
+    if first.is_empty() { return .Err("This is the first commit, so there is none below it") }
+    if git_trimmed(root, ["rev-list", "-n", "1", first.clone(), "--not", "--remotes"]) != first {
+        return .Err("${if below { "The commit below it" } else { "This commit" }} is already pushed, so it stays as it is")
+    }
+    let base: str = git_trimmed(root, ["rev-parse", "-q", "--verify", "$first^"])
+    if r.edit == .Drop && base.is_empty() { return .Err("The first commit cannot be dropped") }
+    let old: Vec<OldCommit> = load_old(root, base)?
+    if swap && old.len() == 1 && old[0].hash == first { return .Err("This is the newest commit already") }
+    if swap && base.is_empty() { return .Err("Nothing can go below the first commit") }
+    if old.is_empty() || old[0].hash != first || (below && (old.len() < 2 || old[1].hash != r.hash)) {
+        return .Err("This commit is not part of the branch any more")
+    }
+    let sign: bool = git_trimmed(root, ["config", "--type=bool", "commit.gpgsign"]) == "true"
+    .Ok(RewritePlan { first, base, head, sign, old })
+}
+
+fn swap_commits(mut c: Chain, plan: RewritePlan, base_tree: str) -> Result<(), str> needs { std.sys.Process } {
+    let (older, newer): (OldCommit, OldCommit) = (plan.old[0].clone(), plan.old[1].clone())
+    let sides: Sides = Sides { base: plan.first.clone(), ours: plan.base.clone(), theirs: newer.hash.clone() }
+    let .Some(tree) = merged_tree(c.root, sides)? else {
+        return .Err("\"${title_of(newer)}\" builds on \"${title_of(older)}\", so they cannot change places. Nothing was changed")
+    }
+    if tree == base_tree && newer.tree != older.tree {
+        return .Err("\"${title_of(newer)}\" takes back \"${title_of(older)}\", so they cannot change places. Nothing was changed")
+    }
+    c.add(newer, tree, newer.message)
+}
+
+fn tree_with_staged(c: Chain, plan: RewritePlan, staged: str) -> Result<str, str> needs { std.sys.Process } {
+    let on_head: Chain = Chain { root: c.root.clone(), sign: false, head: plan.head.clone(), tree: "" }
+    let change: str = make_commit(on_head, plan.old[0], staged, "staged")?
+    let sides: Sides = Sides { base: plan.head.clone(), ours: plan.first.clone(), theirs: change }
+    merged_tree(c.root, sides)?.ok_or("What is staged does not fit into \"${title_of(plan.old[0])}\": later commits changed the same lines. Nothing was changed")
+}
+
+fn replay(mut c: Chain, old: Vec<OldCommit>, from: u64) -> Result<(), str> needs { std.sys.Process } {
+    for i in from..old.len() {
+        let (before, after): (str, str) = (old[i - 1].tree.clone(), old[i].tree.clone())
+        let tree: str = c.tree.clone()
+        if c.tree == before {
+            tree = after.clone()
+        } else if after != before {
+            let sides: Sides = Sides {
+                base: old[i - 1].hash.clone(),
+                ours: c.head.clone(),
+                theirs: old[i].hash.clone(),
+            }
+            tree = merged_tree(c.root, sides)?.ok_or("\"${title_of(old[i])}\" builds on that, and would have a conflict. Nothing was changed")?
+            if tree == c.tree { continue }
+        }
+        c.add(old[i], tree, old[i].message)?
+    }
+    .Ok(())
+}
+
+/// `read-tree` stops at files with changes of their own, and leaves what is staged as it is.
+fn move_branch(root: str, from: str, to: str, with_files: bool) -> Result<(), str> needs { std.sys.Process } {
+    if with_files {
+        let _ = git(root, ["update-index", "-q", "--refresh"])
+        if git(root, ["read-tree", "-m", "-u", from.clone(), to.clone()]) is .Err(_) {
+            return .Err("A file that would change has changes of your own. Commit them or shelve them with s first. Nothing was changed")
+        }
+    }
+    if git(root, ["update-ref", "-m", "gitseeker: edit a commit", "HEAD", to.clone(), from.clone()]) is .Err(e) {
+        if with_files { let _ = git(root, ["read-tree", "-m", "-u", to.clone(), from.clone()]) }
+        return .Err(e)
+    }
+    .Ok(())
+}
+
+fn undo_rewrite(root: str, edit: Edit, old: str, new: str) -> Undo needs { std.sys.Process } {
+    let unpushed: Vec<str> = ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"]
+    Undo {
+        question: match edit {
+            .Reword => "Bring back the old message?",
+            .Squash => "Make these two commits again?",
+            .Drop => "Bring back the dropped commit?",
+            .Fixup => "Take the staged changes out of that commit again?",
+            .Up | .Down => "Move the commit back?",
+        },
+        cmds: if edit == .Drop {
+            [["read-tree", "-m", "-u", new.clone(), old.clone()], ["update-ref", "HEAD", old.clone(), new.clone()]]
+        } else { [["reset", "-q", "--soft", old.clone()]] },
+        checks: [
+            Check.head(new),
+            Check.branch(branch_of(root)),
+            Check { args: unpushed.clone(), want: git_trimmed(root, unpushed) },
+        ],
+    }
+}
+
+struct Sides { base: str, ours: str, theirs: str }
+
+/// What `theirs` changed since `base`, on top of `ours`. None if they conflict.
+fn merged_tree(root: str, s: Sides) -> Result<Option<str>, str> needs { std.sys.Process } {
+    try {
+        .Ok(.Some(std.sys.Process.run(git_command(
+            root,
+            ["merge-tree", "--write-tree", "--no-messages", "--merge-base=${s.base}", s.ours.clone(), s.theirs.clone()],
+        ))?.stdout.trim()))
+    } catch {
+        std.sys.Nonzero { output } => if output.status is .Code { code: 1 } {
+            .Ok(.None)
+        } else {
+            .Err("This needs git 2.40 or newer: ${output.stderr.trim()}")
+        },
+        std.sys.IoError { path, kind } => .Err("$path: $kind"),
+    }
+}
+
+/// Makes the new commits beside the old ones, and moves the branch only when all of them are there: an edit that
+/// fails changes nothing. Returns how to undo it, and the new hash of the commit.
+/// shortcut: the window waits, some 20 ms for each later commit; move it to the background if that gets too long.
+fn rewrite(root: str, r: Rewrite) -> Result<(Undo, str), str> needs { std.sys.Process } {
+    let plan: RewritePlan = plan_rewrite(root, r)?
+    let old: Vec<OldCommit> = plan.old.clone()
+    let base_tree: str = if plan.base.is_empty() { "" } else { git_trimmed(root, ["rev-parse", "${plan.base}^{tree}"]) }
+    let chain: Chain = Chain { root: root.clone(), sign: plan.sign, head: plan.base.clone(), tree: base_tree.clone() }
+    let done: u64 = if r.edit == .Squash || r.edit == .Up || r.edit == .Down { 2 } else { 1 }
+    let staged: str = ""
+    let selected: str = ""
+    match r.edit {
+        .Reword => chain.add(old[0], old[0].tree, r.text)?,
+        .Squash => chain.add(old[0], old[1].tree, "${old[0].message.trim_end()}\n\n${old[1].message}")?,
+        .Drop => (),
+        .Fixup => {
+            staged = git(root, ["write-tree"])?.trim()
+            let tree: str = tree_with_staged(chain, plan, staged)?
+            chain.add(old[0], tree, old[0].message)?
+        },
+        .Up | .Down => {
+            swap_commits(mut chain, plan, base_tree)?
+            selected = chain.head.clone()
+            chain.add(old[0], old[1].tree, old[0].message)?
+        },
+    }
+    if r.edit != .Down { selected = if r.edit == .Drop { "" } else { chain.head.clone() } }
+    replay(mut chain, old, done)?
+    if r.edit == .Fixup && chain.tree != staged {
+        return .Err("The files would come out different, so nothing was changed")
+    }
+    move_branch(root, plan.head, chain.head, r.edit == .Drop)?
+    .Ok((undo_rewrite(root, r.edit, plan.head, chain.head), selected))
+}

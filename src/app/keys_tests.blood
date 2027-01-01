@@ -1,0 +1,178 @@
+namespace gitseeker
+
+test "space stages a changed file and unstages a staged one" {
+    let app: App = app_with([file(' ', 'M', "a"), file('M', ' ', "b")])
+    let .Run { cmds: one } = app.on_event(key(' ')) else {
+        assert false
+        return
+    }
+    assert one[0][0] == "add"
+    let _ = app.on_event(key('j'))
+    let .Run { cmds: two } = app.on_event(key(' ')) else {
+        assert false
+        return
+    }
+    assert two[0][0] == "reset"
+}
+
+test "discard runs only after yes" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    assert app.on_event(key('d')) is .None
+    assert app.on_event(key('x')) is .None
+    assert app.modal is .Confirm { .. }
+    assert app.on_event(key('n')) is .None
+    assert app.modal is .None
+    let _ = app.on_event(key('d'))
+    assert app.on_event(key('y')) is .Run { .. }
+}
+
+test "keys in the diff do not touch the selected file" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let _ = app.on_event(key(terminal.KEY_ENTER))
+    assert app.on_event(key('d')) is .None
+    assert app.modal is .None
+}
+
+test "mouse: a click selects, a click on the circle stages, a click outside closes a dialog" {
+    let app: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b")])
+    let grid: terminal.Grid = terminal.new_grid(100, 24)
+    app.paint(mut grid)
+    let click = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 20, row: 3, mods: 0 }
+    assert app.on_event(click) is .None
+    assert app.selected_key() == "fb"
+    assert app.on_event(terminal.Event.Mouse {
+        kind: terminal.MOUSE_PRESS,
+        button: 0,
+        col: 2,
+        row: 2,
+        mods: 0,
+    }) is .Run { .. }
+    assert app.selected_key() == "fa"
+    let _ = app.on_event(key('d'))
+    app.paint(mut grid)
+    assert app.on_event(terminal.Event.Mouse {
+        kind: terminal.MOUSE_PRESS,
+        button: 0,
+        col: 0,
+        row: 0,
+        mods: 0,
+    }) is .None
+    assert app.modal is .None
+}
+
+test "merge: keys take sides, space saves only when all are settled, and quitting asks first" {
+    let app: App = merged()
+    let _ = app.on_event(key('l'))
+    let grid: terminal.Grid = terminal.new_grid(160, 30)
+    app.paint(mut grid)
+    assert app.three_way && app.changes.len() == 2
+    let _ = app.on_event(key('o'))
+    assert app.on_event(key(' ')) is .None
+    assert app.change == 1
+    assert app.on_event(key('q')) is .None
+    assert app.modal is .Confirm { .. }
+    let _ = app.on_event(key('n'))
+    let _ = app.on_event(key('t'))
+    let .Settle { file } = app.on_event(key(' ')) else {
+        assert false
+        return
+    }
+    assert file.text == "top\nours\nend\nadded\nb\n"
+    let small: terminal.Grid = terminal.new_grid(90, 30)
+    app.paint(mut small)
+    let _ = app.on_event(key('x'))
+    assert app.merges[0].picks[1] == "t"
+}
+
+test "fetch: runs in the background, and asks for the terminal after it failed" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    assert app.on_event(key('f')) is .Remote { .. }
+    app.fetch_asked = false
+    app.online = .Fetching
+    assert app.on_event(key('f')) is .None && app.fetch_asked
+    let grid: terminal.Grid = terminal.new_grid(120, 24)
+    let seen: Vec<str> = []
+    for step in 0..6u64 {
+        app.spinner = step
+        app.paint(mut grid)
+        let row: str = ""
+        for x in 0..40u64 { row.push(terminal.cell_text(grid, x, 23)) }
+        assert row.contains(" Fetching ") && row.contains("space")
+        if !seen.contains(row) { seen.push(row) }
+    }
+    assert seen.len() == 6
+    app.online = .Idle
+    app.retry_in_terminal = "fetch"
+    assert app.on_event(key('f')) is .Foreground { .. }
+    assert app.on_event(key('f')) is .Remote { .. }
+}
+
+test "pull and push: in the background, and a pull keeps the rest waiting" {
+    let app: App = app_with([file('M', ' ', "a")])
+    assert app.on_event(key('p')) is .None && app.message.contains("nothing to pull")
+    app.head.upstream = "origin/main"
+    assert app.on_event(key('p')) is .Remote { .. }
+    app.online = .Pulling
+    assert app.on_event(key(' ')) is .None && app.message.starts_with("Pulling.")
+    assert app.on_event(key('j')) is .None && app.message.is_empty()
+    let _ = app.on_event(key('c'))
+    let _ = app.on_event(key('x'))
+    assert app.on_event(key(terminal.KEY_ENTER)) is .None
+    assert note_in(app) == "x|/"
+    app.online = .Idle
+    assert app.on_event(key(terminal.KEY_ENTER)) is .Foreground { .. }
+    app.online = .Pushing
+    assert app.on_event(key('q')) is .None && app.modal is .Confirm { .. }
+    let _ = app.on_event(key('n'))
+    assert app.on_event(key(' ')) is .Run { .. } && app.on_event(key('P')) is .None
+    app.online = .Idle
+    app.retry_in_terminal = "push"
+    assert app.on_event(key('p')) is .Remote { .. } && app.on_event(key('P')) is .Foreground { .. }
+}
+
+test "an unfinished merge: m continues it once nothing is open, X cancels it" {
+    let app: App = app_with([file('U', 'U', "a")])
+    let both: Vec<u32> = ['m', 'X']
+    for k in both { assert app.on_event(key(k)) is .None && app.message.contains("no merge or rebase") }
+    app.head.busy = "merge"
+    assert app.on_event(key('m')) is .None && app.message.contains("1 file with conflicts")
+    assert app.on_event(key('X')) is .None && app.modal is .Confirm { .. }
+    assert if app.on_event(key('y')) is .Run { cmds } {
+        cmds[0][0] == "merge" && cmds[0][1] == "--abort"
+    } else {
+        false
+    }
+    app.files = [file('M', ' ', "a")]
+    assert app.next_step().0 == "m"
+    assert if app.on_event(key('m')) is .Foreground { args } {
+        args[0] == "merge" && args[1] == "--continue"
+    } else {
+        false
+    }
+}
+
+test "undo: asks first, and says why a step stays" {
+    let app: App = app_with([file('M', ' ', "a")])
+    assert app.on_event(key('z')) is .None && app.message.contains("Nothing to undo")
+    app.undos = [Undo { question: "Back?", cmds: [["status"]] }]
+    assert app.on_event(key('z')) is .None && app.modal is .Confirm { .. }
+    assert app.on_event(key('y')) is .Undo
+    app.undos = [Undo { question: "No way back." }]
+    assert app.on_event(key('z')) is .Undo
+    assert paths_of([["rm", "-f", "--", "new"], ["restore", "--", "old"]]) == ["new", "old"]
+}
+
+test "a pushed commit is not edited, a local one is, after a question" {
+    let keys: Vec<u32> = ['r', 'S', 'd']
+    for pushed in [false, true] {
+        for k in keys {
+            let app: App = app_with([])
+            app.commits = [Commit { hash: "abc", short: "a", author: "t", age: "1 day ago", subject: "one", pushed }]
+            app.view = .History
+            app.rebuild("")
+            let act: Act = app.on_event(key(k))
+            assert act is .None || (k == 'r' && act is .Message { .. })
+            assert (app.modal is .None && act is .None) == pushed && app.message.contains("already pushed") == pushed
+        }
+    }
+}

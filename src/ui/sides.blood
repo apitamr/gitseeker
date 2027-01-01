@@ -1,0 +1,216 @@
+namespace gitseeker
+
+fn put_edge(mut grid: terminal.Grid, x: u64, end: u64, at: u64, r: Rect, scroll: u64, tint: u32) {
+    if at < scroll || at >= scroll + r.h { return }
+    let y: u64 = r.y + at - scroll
+    let to: u64 = end
+    while to > x {
+        let from: u64 = to
+        while from > x && terminal.cell_text(grid, from - 1, y) == " " { from -= 1 }
+        if to - from >= 4 {
+            for i in (if from > x { from + 1 } else { from })..(if to < end { to - 1 } else { to }) {
+                let _ = put(mut grid, i, y, i + 1, "▔", fg(tint))
+            }
+            return
+        }
+        to = std.u64.saturating_sub(from, 1)
+    }
+}
+
+fn App.picture_cells(app: App, cells: u64) -> u64 { if app.cell.w > 0 { cells } else { 0 } }
+
+fn App.paint_side_by_side(mut app: App, mut grid: terminal.Grid, r: Rect) {
+    let row: u64 = app.scroll
+    while row < app.scroll + r.h && row < app.pairs.len() {
+        if !app.is_code(row) {
+            let p: Pair = app.pairs[row]
+            app.paint_line(mut grid, p.left ?? p.right ?? 0, r, r.y + row - app.scroll)
+            row += 1
+            continue
+        }
+        let from: u64 = row
+        while from > 0 && app.is_code(from - 1) { from -= 1 }
+        while row < app.pairs.len() && app.is_code(row) { row += 1 }
+        if app.changes.any(
+            { c => c.row == from && c.rows == row - from && (c.from == c.mid || c.mid == c.to) },
+        ) {
+            for k in std.num.max<u64>(from, app.scroll)..std.num.min<u64>(row, app.scroll + r.h) {
+                app.paint_line(mut grid, app.pairs[k].left ?? app.pairs[k].right ?? 0, r, r.y + k - app.scroll)
+            }
+            continue
+        }
+        app.paint_block(mut grid, Range { from, to: row }, r)
+    }
+}
+
+fn App.is_only_removed(app: App, row: u64) -> bool {
+    if app.pairs[row].right is .Some(_) { return false }
+    for c in app.changes {
+        if row >= c.row && row < c.row + c.rows { return c.mid == c.to && app.pairs[c.row].right is .None }
+    }
+    false
+}
+
+fn App.paint_margin_note(mut app: App, mut grid: terminal.Grid, k: u64, row: u64, r: Rect) {
+    let theme: Theme = app.theme.clone()
+    let y: u64 = r.y + row - app.scroll
+    let stop: u64 = r.end() - 1
+    let x: u64 = r.x + code_width(r.w)
+    let pane: Pane = Pane { from: x, to: stop, number: x + 6, code: x + 8, end: stop - 1, mark: x + 1 }
+    let colors: PaneColors = PaneColors { tone: theme.red, band: theme.del, hot: theme.del_hot }
+    app.paint_diff_pane(mut grid, pane, y, k, app.diff[k].no, colors)
+    let .Some(n) = app.change_at(k) else { return }
+    if app.changes[n].mid == app.changes[n].to && app.changes[n].from == k {
+        put_edge(mut grid, r.x, x, row, r, app.scroll, theme.red)
+        app.paint_cursor(mut grid, k, r.x, y)
+        if !app.has_line_marks(n) { app.paint_mark(mut grid, k, r.x + 1, y) }
+    }
+}
+
+fn App.paint_margin(mut app: App, mut grid: terminal.Grid, row: u64, r: Rect) {
+    let p: Pair = app.pairs[row]
+    let y: u64 = r.y + row - app.scroll
+    let margin: u64 = r.x + code_width(r.w)
+    let code: Rect = Rect { x: r.x, y, w: margin + 1 - r.x, h: 1 }
+    let folded: bool = app.diff[p.left ?? 0].kind == .Hunk
+    if !app.is_code(row) && !folded {
+        app.paint_line(mut grid, p.left ?? 0, r, y)
+        return
+    }
+    fill(mut grid, Rect { x: margin, y, w: r.end() - 1 - margin, h: 1 }, app.theme.base)
+    if folded {
+        app.paint_line(mut grid, p.left ?? 0, code, y)
+        return
+    }
+    let alone: bool = app.is_only_removed(row)
+    if (if alone { p.left } else { p.right }) is .Some(k) {
+        app.paint_line(mut grid, k, code, y)
+        if app.change_at(k) is .Some(n) {
+            if !app.has_line_marks(n) && app.changes[n].mid == k { app.paint_mark(mut grid, k, r.x + 1, y) }
+        }
+    }
+    if alone || p.left == p.right { return }
+    if p.left is .Some(k) { app.paint_margin_note(mut grid, k, row, r) }
+}
+
+@derive(Copy)
+struct SideCols { side: u64, link: u64, new: u64, stop: u64 }
+
+fn side_cols(r: Rect) -> SideCols {
+    let side: u64 = side_width(r.w)
+    let link: u64 = r.x + side + 5
+    SideCols { side, link, new: link + BEND, stop: r.end() - 1 }
+}
+
+fn App.paint_old_side(mut app: App, mut grid: terminal.Grid, k: u64, r: Rect, y: u64) {
+    let c: SideCols = side_cols(r)
+    let pane: Pane = Pane {
+        from: r.x,
+        to: c.link,
+        number: c.link - 1,
+        code: r.x + 2,
+        end: r.x + c.side,
+        mark: c.link - 1,
+    }
+    let no: u64 = if app.diff[k].kind == .Same { app.diff[k].other } else { app.diff[k].no }
+    app.paint_diff_pane(mut grid, pane, y, k, no, app.side_colors(k))
+}
+
+fn App.paint_new_side(mut app: App, mut grid: terminal.Grid, k: u64, r: Rect, y: u64) {
+    let c: SideCols = side_cols(r)
+    let pane: Pane = Pane {
+        from: c.new,
+        to: c.stop,
+        number: c.new + 7,
+        code: c.new + 9,
+        end: c.stop - 1,
+        mark: c.new + 1,
+    }
+    app.paint_diff_pane(mut grid, pane, y, k, app.diff[k].no, app.side_colors(k))
+}
+
+fn App.paint_links(
+    mut app: App,
+    mut grid: terminal.Grid,
+    bands: Vec<Band>,
+    ids: Vec<u64>,
+    top: u64,
+    end: u64,
+    r: Rect,
+) {
+    let c: SideCols = side_cols(r)
+    let scroll: u64 = app.scroll
+    let links: Vec<Link> = []
+    for i in 0..bands.len() {
+        let first: u64 = app.changes[ids[i]].from
+        let colors: PaneColors = app.side_colors(first)
+        let color: u32 = link_color(app.theme, colors.band, colors.tone)
+        let old: Range = range_at(side_row(bands, 0, top, bands[i].row), bands[i].lens[0])
+        let new: Range = range_at(side_row(bands, 1, top, bands[i].row), bands[i].lens[1])
+        if old.from >= end && new.from >= end { break }
+        if old.to < scroll && new.to < scroll { continue }
+        links.push(Link { l: old, h: new, tint: color })
+        if old.len() == 0 { put_edge(mut grid, r.x, c.link - app.picture_cells(5), old.from, r, scroll, color) }
+        if new.len() == 0 { put_edge(mut grid, c.new + app.picture_cells(8), c.stop, new.from, r, scroll, color) }
+        if new.from >= scroll && new.from < end && !app.has_line_marks(ids[i]) {
+            app.paint_mark(mut grid, first, c.new + 1, r.y + new.from - scroll)
+        }
+    }
+    app.ribbons(mut grid, c.link, links, r, 5, 8)
+}
+
+fn App.paint_seam(mut app: App, mut grid: terminal.Grid, row: u64, r: Rect) {
+    let p: Pair = app.pairs[row]
+    let y: u64 = r.y + row - app.scroll
+    let edited: bool = app.changes.any(
+        { c => c.from < c.mid && c.mid < c.to && c.row <= row && row < c.row + c.rows },
+    )
+    if !edited {
+        app.paint_line(mut grid, p.left ?? p.right ?? 0, r, y)
+        return
+    }
+    let w: u64 = r.w / 2
+    let right: Rect = Rect { x: r.x + w + 1, y, w: r.w - w - 1, h: 1 }
+    fill(mut grid, Rect { x: r.x, y, w, h: 1 }, app.theme.base)
+    fill(mut grid, Rect { w: right.w - 1, ..right }, app.theme.base)
+    if p.left is .Some(k) { app.paint_line(mut grid, k, Rect { x: r.x, y, w: w + 1, h: 1 }, y) }
+    if p.right is .Some(k) { app.paint_line(mut grid, k, right, y) }
+}
+
+fn App.paint_block(mut app: App, mut grid: terminal.Grid, rows: Range, r: Rect) {
+    let scroll: u64 = app.scroll
+    let end: u64 = std.num.min<u64>(scroll + r.h, rows.to)
+    let bands: Vec<Band> = []
+    let ids: Vec<u64> = []
+    for n in 0..app.changes.len() {
+        let c: Change = app.changes[n]
+        if c.row < rows.from || c.row >= rows.to { continue }
+        bands.push(band_of(c))
+        ids.push(n)
+    }
+    let top: u64 = app.alignment_row(bands, rows.from)
+    for row in first_row(bands, 2, top, rows.from, scroll)..rows.to {
+        let (old, new) = (side_row(bands, 0, top, row), side_row(bands, 1, top, row))
+        if old >= end && new >= end { break }
+        if app.pairs[row].left is .Some(k) && old >= scroll && old < end {
+            app.paint_old_side(mut grid, k, r, r.y + old - scroll)
+        }
+        if app.pairs[row].right is .Some(k) && new >= scroll && new < end {
+            app.paint_new_side(mut grid, k, r, r.y + new - scroll)
+        }
+    }
+    app.paint_links(mut grid, bands, ids, top, end, r)
+}
+
+fn App.side_colors(app: App, i: u64) -> PaneColors {
+    let theme: Theme = app.theme.clone()
+    let .Some(n) = app.change_at(i) else { return PaneColors { tone: theme.faint, band: theme.card, hot: theme.card } }
+    let c: Change = app.changes[n]
+    if c.from == c.mid {
+        PaneColors { tone: theme.green, band: theme.add, hot: theme.add }
+    } else if c.mid == c.to {
+        PaneColors { tone: theme.muted, band: theme.gone, hot: theme.gone }
+    } else {
+        PaneColors { tone: theme.blue, band: theme.edit, hot: theme.edit_hot }
+    }
+}

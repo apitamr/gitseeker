@@ -1,0 +1,45 @@
+namespace gitseeker
+
+fn setting_path(name: str) -> str needs { std.sys.Env } {
+    let state: str = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    if !state.starts_with("/") {
+        let home: str = std.sys.Env.var("HOME") ?? ""
+        if home.is_empty() { return "" }
+        state = std.path.join(home, ".local/state")
+    }
+    std.path.join(state, "gitseeker/$name")
+}
+
+fn read_setting(file: str) -> Option<str> needs { std.sys.Fs } {
+    if file.is_empty() { return .None }
+    try {
+        .Some(std.sys.Fs.read_text_os(std.path.OsPath.from_str(file))?.trim())
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None,
+    }
+}
+
+fn load_settings(mut app: App) needs { std.sys.Fs, std.sys.Env } {
+    let name: str = read_setting(setting_path("style")) ?? ""
+    for s in STYLES { if s.name() == name { app.style = s } }
+    app.tree_view = read_setting(setting_path("list")) == .Some("folders")
+}
+
+fn save_settings(mut app: App) needs { std.sys.Process, std.sys.Env, std.os.Libc } {
+    if write_setting(setting_path("style"), app.style.name()) is .Err(e) { app.message = e }
+    if write_setting(setting_path("list"), if app.tree_view { "folders" } else { "flat" }) is .Err(e) {
+        app.message = e
+    }
+}
+
+fn write_setting(file: str, text: str) -> Result<(), str> needs { std.sys.Process, std.os.Libc } {
+    if file.is_empty() { return .Ok(()) }
+    let failed: str = "Your choice is not remembered: could not write $file"
+    let cmd: std.sys.Command = std.sys.command("mkdir")
+    cmd.args = ["-p", std.path.parent(file) ?? "/"]
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        std.os.save_atomic(file, "$text\n")?
+        .Ok(())
+    } catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } | std.os.Errno { .. } => .Err(failed) }
+}

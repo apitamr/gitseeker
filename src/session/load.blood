@@ -1,0 +1,115 @@
+namespace gitseeker
+
+fn reload(mut app: App) needs { std.sys.Process, std.sys.Fs } {
+    let key: str = if app.select_next.is_empty() { app.selected_key() } else { std.mem.take(mut app.select_next) }
+    match load_status(app.root) {
+        .Ok(s) => {
+            let (head, files) = s
+            app.head = head
+            app.files = files
+            app.head.busy = busy_in(app.git_dir)
+        },
+        .Err(e) => { app.message = e },
+    }
+    app.stashes = load_stashes(app.root)
+    app.commits = load_commits(app.root)
+    app.branches = load_branches(app.root)
+    app.merges.retain({ m => app.files.any({ f => f.path == m.path && f.conflicted() }) })
+    app.merge = .None
+    app.rebuild(key)
+}
+
+/// shortcut: a folder shows only its first files, as each costs a git run; load more on scrolling if that is missed.
+const FOLLOWING: u64 = 8
+
+fn folder_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
+    let v: Vec<DiffLine> = []
+    let files: Vec<u64> = app.files_in_folder(app.cursor)
+    for k in 0..std.num.min<u64>(files.len(), FOLLOWING) {
+        if k > 0 { v.push(note_line(.Text, "")) }
+        append(mut v, file_diff(app.root, app.files[files[k]], files[k], app.fill_lines))
+    }
+    if files.len() > FOLLOWING {
+        v.push(note_line(.Text, ""))
+        v.push(note_line(
+            .Text,
+            "${plural(files.len() - FOLLOWING, "more file")} in this folder. Select one to read it",
+        ))
+    }
+    v
+}
+
+fn App.load_conflict(mut app: App, f: File) -> bool needs { std.sys.Process, std.sys.Fs } {
+    match load_merge(app.root, f) {
+        .Ok(m) => {
+            let is_new: bool = !app.merges.any({ k => k.path == m.path && k.text == m.text })
+            app.add_merge(m)
+            is_new
+        },
+        .Err(e) => {
+            if app.diff.is_empty() { app.diff.push(note_line(.Title, e)) } else { app.diff[0].text = e }
+            false
+        },
+    }
+}
+
+fn App.add_following_files(mut app: App) needs { std.sys.Process } {
+    for k in app.cursor + 1..std.num.min<u64>(app.rows.len(), app.cursor + 1 + FOLLOWING) {
+        if app.rows[k].kind == .Heading || app.diff.len() + 3 > app.page { return }
+        if app.rows[k].kind == .Folder { continue }
+        let n: u64 = app.rows[k].i
+        app.diff.push(note_line(.Text, ""))
+        append(mut app.diff, file_diff(app.root, app.files[n], n, app.fill_lines))
+    }
+}
+
+fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
+    let i: u64 = app.rows[app.cursor].i
+    match app.rows[app.cursor].kind {
+        .File => file_diff(app.root, app.files[i], i, app.fill_lines),
+        .Folder => folder_diff(app),
+        .Stash => stash_diff(app.root, app.stashes[i]),
+        .Commit => commit_diff(app.root, app.commits[i].hash, app.fill_lines),
+        .Branch => branch_log(app.root, app.branches[i].name),
+        .Heading => [],
+    }
+}
+
+fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
+    app.merge = .None
+    app.merge_rows = []
+    app.diff = []
+    app.own_lines = 0
+    let new_conflict: bool = false
+    if app.cursor < app.rows.len() {
+        let row: Row = app.rows[app.cursor].clone()
+        app.diff = app.selected_diff()
+        if row.kind == .File && app.files[row.i].conflicted() {
+            new_conflict = app.load_conflict(app.files[row.i].clone())
+        }
+        app.own_lines = app.diff.len()
+        app.wrapped_width = 0
+        if row.kind == .File && app.merge is .None { app.add_following_files() }
+    }
+    app.three_way = app.three_way && app.merge is .Some(_)
+    let style: Style = app.layout
+    app.lay_out(style)
+    app.resume_cursor()
+    if new_conflict {
+        app.change = 0
+        app.reveal = true
+    }
+}
+
+fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process, std.sys.Fs } {
+    let now: str = app.selected_key()
+    if now == shown && !stale { return }
+    if now != shown {
+        app.scroll = 0
+        app.change = 0
+        app.line = 0
+        app.fill_lines = app.lines_to_fill()
+        shown = now
+    }
+    load_diff(mut app)
+}

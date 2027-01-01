@@ -1,0 +1,106 @@
+namespace gitseeker
+
+pub struct Command { code: u32, key: str, label: str, on: Option<Kind> = Option<Kind>.None }
+
+fn commands() -> Vec<Command> {
+    [
+        Command { code: ' ', key: "space", label: "Stage or unstage this file", on: .Some(.File) },
+        Command { code: ' ', key: "space", label: "Stage or unstage this folder", on: .Some(.Folder) },
+        Command { code: terminal.KEY_ENTER, key: "enter", label: "Fold or unfold this folder", on: .Some(.Folder) },
+        Command { code: 'd', key: "d", label: "Discard all changes in this folder", on: .Some(.Folder) },
+        Command { code: 'e', key: "e", label: "Edit this file", on: .Some(.File) },
+        Command { code: 'd', key: "d", label: "Discard this file's changes", on: .Some(.File) },
+        Command { code: 'u', key: "u", label: "Unshelve: apply and remove", on: .Some(.Stash) },
+        Command { code: ' ', key: "space", label: "Apply this shelf and keep it", on: .Some(.Stash) },
+        Command { code: 'd', key: "d", label: "Drop this shelf", on: .Some(.Stash) },
+        Command { code: ' ', key: "space", label: "Check out this commit", on: .Some(.Commit) },
+        Command { code: 't', key: "t", label: "Revert this commit", on: .Some(.Commit) },
+        Command { code: 'r', key: "r", label: "Change the message of this commit", on: .Some(.Commit) },
+        Command { code: 'i', key: "i", label: "Insert what is staged into this commit", on: .Some(.Commit) },
+        Command { code: 'S', key: "S", label: "Squash this commit into the one below", on: .Some(.Commit) },
+        Command { code: 'd', key: "d", label: "Drop this commit", on: .Some(.Commit) },
+        Command { code: '+', key: "+", label: "Move this commit up, to a newer place", on: .Some(.Commit) },
+        Command { code: '-', key: "-", label: "Move this commit down, to an older place", on: .Some(.Commit) },
+        Command { code: ' ', key: "space", label: "Check out this branch", on: .Some(.Branch) },
+        Command { code: 'M', key: "M", label: "Merge this branch into the current one", on: .Some(.Branch) },
+        Command { code: 'd', key: "d", label: "Delete this branch", on: .Some(.Branch) },
+        Command { code: 'a', key: "a", label: "Stage or unstage everything" },
+        Command { code: 'c', key: "c", label: "Commit" },
+        Command { code: 'C', key: "C", label: "Commit in your editor" },
+        Command { code: 'A', key: "A", label: "Amend the last commit" },
+        Command { code: 's', key: "s", label: "Shelve all changes (stash)" },
+        Command { code: 'n', key: "n", label: "New branch" },
+        Command { code: 'P', key: "P", label: "Push" },
+        Command { code: 'p', key: "p", label: "Pull" },
+        Command { code: 'f', key: "f", label: "Fetch" },
+        Command { code: 'z', key: "z", label: "Undo the last step" },
+        Command { code: 'm', key: "m", label: "Continue a merge or rebase" },
+        Command { code: 'X', key: "X", label: "Cancel a merge or rebase" },
+        Command { code: '/', key: "/", label: "Seek files, commits and authors" },
+        Command { code: 'l', key: "l", label: "Read the diff, or settle conflicts" },
+        Command { code: 'J', key: "J", label: "Scroll the diff down" },
+        Command { code: 'K', key: "K", label: "Scroll the diff up" },
+        Command { code: terminal.KEY_TAB, key: "tab", label: "Next group in the list" },
+        Command { code: ']', key: "]", label: "Next change" },
+        Command { code: '[', key: "[", label: "Previous change" },
+        Command { code: 'v', key: "v", label: "Choose the style of diffs" },
+        Command { code: '`', key: "`", label: "Show changes in folders, or as one list" },
+        Command { code: '1', key: "1", label: "Go to Work" },
+        Command { code: '2', key: "2", label: "Go to History" },
+        Command { code: '3', key: "3", label: "Go to Branches" },
+        Command { code: 'R', key: "R", label: "Refresh" },
+        Command { code: 'q', key: "q", label: "Quit" },
+    ]
+}
+
+pub fn App.palette(app: App, text: str) -> Vec<Command> {
+    let want: str = std.text.ascii_lower_str(text)
+    let v: Vec<Command> = []
+    for c in commands() {
+        let fits: bool = match c.on {
+            .Some(k) => app.cursor < app.rows.len() && app.rows[app.cursor].kind == k,
+            .None => true,
+        }
+        if fits && std.text.ascii_lower_str(c.label).contains(want) {
+            v.push(c.clone())
+        }
+    }
+    v
+}
+
+fn App.run_command(mut app: App, found: Vec<Command>, at: u64) -> Act {
+    app.in_diff = false
+    if at < found.len() { app.on_key(found[at].code, false) } else { .None }
+}
+
+fn palette_step(code: u32, ctrl: bool) -> i64 {
+    if code == terminal.KEY_DOWN || code == terminal.KEY_TAB || (ctrl && code == 'n') { 1 }
+    else if code == terminal.KEY_UP || (ctrl && code == 'p') { -1 }
+    else { 0 }
+}
+
+fn App.on_palette(mut app: App, text: str, at: u64, code: u32, ctrl: bool) -> Act {
+    let found: Vec<Command> = app.palette(text)
+    if code == terminal.KEY_ENTER { return app.run_command(found, at) }
+    if code == terminal.KEY_ESCAPE || (code == 'q' && !ctrl) { return .None }
+    let far: i64 = found.len().to_i64()
+    let by: i64 = palette_step(code, ctrl)
+    if !ctrl { by = match vim_key(code) { 'j' => 1, 'k' => -1, 'g' => -far, 'G' => far, _ => by } }
+    app.modal = .Palette { text: text.clone(), at: step(at, by, found.len()), typing: code == '/' && !ctrl }
+    .None
+}
+
+fn App.on_find(mut app: App, text: str, at: u64, code: u32, ctrl: bool) -> Act {
+    let found: Vec<Command> = app.palette(text)
+    if code == terminal.KEY_ENTER { return app.run_command(found, at) }
+    let by: i64 = palette_step(code, ctrl)
+    let (next, to): (str, u64) = if code == terminal.KEY_ESCAPE {
+        (text.clone(), at)
+    } else if by != 0 {
+        (text.clone(), step(at, by, found.len()))
+    } else {
+        (edit_text(text, code, ctrl), 0)
+    }
+    app.modal = .Palette { text: next, at: to, typing: code != terminal.KEY_ESCAPE }
+    .None
+}

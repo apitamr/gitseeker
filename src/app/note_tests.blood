@@ -1,0 +1,117 @@
+namespace gitseeker
+
+test "a commit message is typed, not run as keys" {
+    let app: App = app_with([file('M', ' ', "a")])
+    let _ = app.on_event(key('c'))
+    let typed: Vec<u32> = ['q', 0xE9, 'x', terminal.KEY_BACKSPACE, terminal.KEY_BACKSPACE, 'd']
+    for c in typed { assert app.on_event(key(c)) is .None }
+    let .Foreground { args } = app.on_event(key(terminal.KEY_ENTER)) else {
+        assert false
+        return
+    }
+    assert args == ["commit", "-m", "qd"]
+}
+
+test "messages: the title is the first paragraph, and nothing else changes" {
+    for m in ["title", "title\n\nbody\n\nmore\n  in", "title\n\n\u{1F600}"] {
+        assert note_of(m).message() == m && note_of("$m\n").was == m
+    }
+    let n: Note = note_of("one\ntwo\n\n\nbody\n\n")
+    assert n.title == "one two" && n.body == "body" && n.at == 7
+}
+
+test "messages: an empty line is one row" {
+    assert text_rows("", 20).len() == 1 && text_rows("a\n\nb\n", 20).len() == 4
+    assert row_at(text_rows("a\n\nb", 20), 2) == 1 && row_at(text_rows("a\n\nb", 20), 3) == 2
+}
+
+test "messages: a title, a description, and all keys to edit them" {
+    let app: App = app_with([file('M', ' ', "a")])
+    app.cols = 100
+    assert app.on_event(key('c')) is .None
+    type_in(mut app, "Fix it")
+    for k in [terminal.KEY_LEFT, terminal.KEY_LEFT, terminal.KEY_BACKSPACE] { let _ = app.on_event(key(k)) }
+    assert note_in(app) == "Fix|it/"
+    let _ = app.on_event(key(terminal.KEY_HOME))
+    let _ = app.on_event(key(terminal.KEY_DELETE))
+    type_in(mut app, "é")
+    assert note_in(app) == "é|ixit/"
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    type_in(mut app, "one two")
+    let _ = app.on_event(key(terminal.KEY_ENTER))
+    type_in(mut app, "日本")
+    assert note_in(app) == "éixit/one two\n日本|"
+    let _ = app.on_event(key(terminal.KEY_UP))
+    assert note_in(app) == "éixit/one |two\n日本"
+    let _ = app.on_event(key(terminal.KEY_DOWN))
+    assert note_in(app) == "éixit/one two\n日本|"
+    let _ = app.on_event(terminal.Event.Key { code: 'w', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS })
+    let _ = app.on_event(key(terminal.KEY_BACKSPACE))
+    assert note_in(app) == "éixit/one two|"
+    let _ = app.on_event(key(terminal.KEY_UP))
+    assert note_in(app) == "éixit|/one two"
+    let act: Act = app.on_event(key(terminal.KEY_ENTER))
+    let .Foreground { args } = act else {
+        assert false
+        return
+    }
+    assert std.text.join(args, "|") == "commit|-m|éixit|-m|one two"
+    app.draft = Note {}
+    let _ = app.on_event(key('c'))
+    type_in(mut app, "t")
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    let .Foreground { args: short } = app.on_event(terminal.Event.Key {
+        code: 's',
+        mods: terminal.MOD_CTRL,
+        kind: terminal.KEY_PRESS,
+    }) else {
+        assert false
+        return
+    }
+    assert std.text.join(short, "|") == "commit|-m|t"
+}
+
+test "messages: what was typed is never lost" {
+    let app: App = app_with([file('M', ' ', "a")])
+    app.cols = 100
+    let _ = app.on_event(key('c'))
+    app.paste("Title\r\n\r\nline\tone\r\nline two\u{1b}[31m")
+    assert note_in(app) == "Title/line    one\nline two[31m|"
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    assert app.modal is .None
+    let _ = app.on_event(key('c'))
+    assert note_in(app) == "Title|/line    one\nline two[31m"
+    let _ = app.on_event(terminal.Event.Key { code: 'u', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS })
+    assert app.on_event(key(terminal.KEY_ENTER)) is .None && note_in(app).starts_with("|/line") &&
+        app.message.contains("title")
+    type_in(mut app, "T")
+    app.online = .Pulling
+    assert app.on_event(key(terminal.KEY_ENTER)) is .None && note_in(app).starts_with("T|/line")
+    app.modal = .Input { ask: .Branch, text: "a" }
+    app.paste("b\n")
+    assert app.modal is .Input { text: "ab", .. }
+}
+
+test "messages: the cursor is where the next key goes, in any window" {
+    let words: str = "some words that go on "
+    for cols in [60u64, 78, 200] {
+        for rows in [10u64, 30] {
+            let app: App = app_with([file('M', ' ', "a")])
+            let grid: terminal.Grid = terminal.new_grid(cols, rows)
+            app.paint(mut grid)
+            let _ = app.on_event(key('c'))
+            type_in(mut app, words.repeat(4))
+            let _ = app.on_event(key(terminal.KEY_TAB))
+            for _ in 0..3u64 {
+                type_in(mut app, words.repeat(9))
+                let _ = app.on_event(key(terminal.KEY_ENTER))
+            }
+            type_in(mut app, "ab")
+            let _ = app.on_event(key(terminal.KEY_LEFT))
+            app.paint(mut grid)
+            let (x, y): (u64, u64) = (grid.cursor_col, grid.cursor_row)
+            assert terminal.cell_text(grid, x - 1, y) == "a" && terminal.cell_text(grid, x, y) == "b"
+            for c in text_rows(words.repeat(9), app.note_room()) { assert c.1 - c.0 <= app.note_room() }
+        }
+    }
+}

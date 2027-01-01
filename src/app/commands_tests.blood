@@ -1,0 +1,61 @@
+namespace gitseeker
+
+test "palette: only what works on the selection, found by typing, run by enter" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let _ = app.on_event(key('?'))
+    let _ = app.on_event(key('/'))
+    assert app.palette("revert").is_empty()
+    let typed: Vec<u32> = ['e', 'd', 'i', 't', ' ', 't']
+    for c in typed { let _ = app.on_event(key(c)) }
+    assert app.on_event(key(terminal.KEY_ENTER)) is .Edit { .. }
+    assert app.modal is .None
+}
+
+test "commands: keys move in the list, and / puts them in the field" {
+    let app: App = app_with([file('M', ' ', "a")])
+    let moves: Vec<u32> = ['?', 'j', 'j', 'k', 'x']
+    for c in moves { let _ = app.on_event(key(c)) }
+    assert if app.modal is .Palette { text, at, typing } { text.is_empty() && at == 1 && !typing } else { false }
+    let more: Vec<u32> = ['/', 'k', 'j', 'q', '/']
+    for c in more { let _ = app.on_event(key(c)) }
+    assert if app.modal is .Palette { text, typing, .. } { text == "kjq/" && typing } else { false }
+    let all: Vec<u32> = [terminal.KEY_ESCAPE, terminal.KEY_ESCAPE]
+    for c in all { let _ = app.on_event(key(c)) }
+    assert app.modal is .None
+    let go: Vec<u32> = ['?', '/', 'g', 'o', ' ', 't', 'o', terminal.KEY_ESCAPE, 'j', terminal.KEY_ENTER]
+    for c in go { let _ = app.on_event(key(c)) }
+    assert app.modal is .None && app.view == .History
+    let out: Vec<u32> = ['?', 'q']
+    for c in out { assert app.on_event(key(c)) is .None }
+    assert app.modal is .None
+}
+
+test "commands: the wheel goes through all of them in a low window" {
+    let app: App = app_with([file('M', ' ', "a")])
+    let _ = app.on_event(key('?'))
+    let grid: terminal.Grid = terminal.new_grid(100, 20)
+    let count: u64 = app.palette("").len()
+    for i in 0..count + 5 {
+        app.paint(mut grid)
+        let text: str = grid_text(grid)
+        let at: u64 = std.num.min<u64>(i, count - 1)
+        assert text.contains(app.palette("")[at].label) && text.contains("${at + 1} of $count")
+        assert app.on_event(terminal.Event.Mouse {
+            kind: terminal.MOUSE_SCROLL_DOWN,
+            button: 0,
+            col: 50,
+            row: 8,
+            mods: 0,
+        }) is .None
+    }
+    let _ = app.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_UP, button: 0, col: 50, row: 8, mods: 0 })
+    assert if app.modal is .Palette { at, .. } { at == count - 2 } else { false }
+}
+
+test "no two commands that work on the same item share a key" {
+    let all: Vec<Command> = commands()
+    for i in 0..all.len() { for j in i + 1..all.len() {
+        let apart: bool = all[i].on is .Some(_) && all[j].on is .Some(_) && all[i].on != all[j].on
+        assert apart || all[i].code != all[j].code
+    } }
+}

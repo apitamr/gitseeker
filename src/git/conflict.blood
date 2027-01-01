@@ -1,0 +1,47 @@
+namespace gitseeker
+
+fn load_merge(root: str, f: File) -> Result<Merge, str> needs { std.sys.Process, std.sys.Fs } {
+    if !(f.x == 'U' && f.y == 'U') && !(f.x == 'A' && f.y == 'A') {
+        return .Err("One side deleted or moved this file. Press e to edit it, or space in the list to keep it as it is")
+    }
+    try {
+        let text: str = std.sys.Fs.read_text_os(std.path.OsPath.from_str(std.path.join(root, f.path)))?
+        if find_blocks(raw_lines(text)) is .None {
+            return .Err("No conflict markers left. Press h, then space to mark it as resolved")
+        }
+        let ours: std.sys.BytesOutput = std.sys.run_bytes(
+            git_command(root, ["cat-file", "--filters", ":2:${f.path}"]),
+            0,
+        )?
+        let theirs: std.sys.BytesOutput = std.sys.run_bytes(
+            git_command(root, ["cat-file", "--filters", ":3:${f.path}"]),
+            0,
+        )?
+        match merge_of(
+            f.path,
+            Versions { text, ours: std.text.from_utf8(ours.stdout)?, theirs: std.text.from_utf8(theirs.stdout)? },
+        ) {
+            .Some(m) => .Ok(m),
+            .None => .Err("This conflict was edited by hand or is too large to show side by side. Press e to edit it"),
+        }
+    } catch {
+        std.sys.IoError { path, kind } => .Err("$path: $kind"),
+        std.Malformed { .. } => .Err("This file is not UTF-8 text. Press e to edit it"),
+    }
+}
+
+/// Writes a settled file and stages it, unless it changed on disk since it was read.
+fn save_merge(root: str, s: Settled) -> Result<str, str> needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let full: str = std.path.join(root, s.path)
+    try {
+        if std.sys.Fs.read_text_os(std.path.OsPath.from_str(full))? != s.old {
+            return .Err("${s.path} changed on disk, so nothing was written. These are its conflicts now")
+        }
+        std.os.save_atomic(full, s.text)?
+    } catch {
+        std.sys.IoError { path: at, kind } => return .Err("$at: $kind"),
+        std.Malformed { .. } => return .Err("${s.path} is not UTF-8 text any more"),
+        std.os.Errno { .. } => return .Err("Could not write ${s.path}"),
+    }
+    git(root, ["add", "--", s.path.clone()])
+}

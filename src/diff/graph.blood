@@ -1,0 +1,123 @@
+namespace gitseeker
+
+pub const HUES: u64 = 5
+
+pub struct Node { hash: str, parents: Vec<str> }
+struct Lane { hash: str, hue: u64 }
+pub struct GraphRow { cells: Vec<str>, hues: Vec<u64> }
+struct Turn { to: u64, end: str, through: str }
+
+pub const GRAPH_LIMIT: u64 = 24
+
+fn new_hue(lanes: Vec<Lane>, born: u64) -> u64 {
+    if born == 0 { return 0 }
+    for k in 0..HUES - 1 {
+        let hue: u64 = 1 + (born - 1 + k) % (HUES - 1)
+        if !lanes.any({ l => l.hue == hue && !l.hash.is_empty() }) { return hue }
+    }
+    1 + (born - 1) % (HUES - 1)
+}
+
+struct LaneSet { lanes: Vec<Lane> = [], born: u64 = 0 }
+
+fn LaneSet.is_free(s: LaneSet, i: u64) -> bool { i >= s.lanes.len() || s.lanes[i].hash.is_empty() }
+
+fn LaneSet.open(mut s: LaneSet, at: u64, hash: str) {
+    if at == s.lanes.len() { s.lanes.push(Lane { hash: "", hue: 0 }) }
+    s.lanes[at] = Lane { hash: hash.clone(), hue: new_hue(s.lanes, s.born) }
+    s.born += 1
+}
+
+fn LaneSet.close(mut s: LaneSet, hash: str) {
+    for l in mut s.lanes { if l.hash == hash { l.hash = "" } }
+    while s.lanes.len() > 0 && s.lanes[s.lanes.len() - 1].hash.is_empty() { s.lanes.truncate(s.lanes.len() - 1) }
+}
+
+fn LaneSet.place(mut s: LaneSet, hash: str) -> u64 {
+    if s.lanes.find_index({ l => l.hash == hash }) is .Some(i) { return i }
+    let at: u64 = s.lanes.find_index({ l => l.hash.is_empty() }) ?? s.lanes.len()
+    s.open(at, "")
+    at
+}
+
+fn LaneSet.branch_off(mut s: LaneSet, here: u64, parent: str) -> Option<Turn> {
+    if s.lanes.find_index({ l => l.hash == parent }) is .Some(i) {
+        if i == here { return .None }
+        return .Some(Turn { to: i, end: if i > here { "┤" } else { "├" }, through: "┼" })
+    }
+    let to: u64 = here + 1
+    while !s.is_free(to) { to += 1 }
+    s.open(to, parent)
+    .Some(Turn { to, end: "╮", through: "┬" })
+}
+
+fn LaneSet.draw(s: LaneSet, here: u64, passing: Vec<u64>, mut turns: Vec<Turn>) -> GraphRow {
+    let row: GraphRow = GraphRow { cells: [], hues: [] }
+    for _ in 0..2 * s.lanes.len() {
+        row.cells.push(" ")
+        row.hues.push(0)
+    }
+    for i in passing {
+        row.cells[2 * i] = "│"
+        row.hues[2 * i] = s.lanes[i].hue
+    }
+    turns.sort_by_key({ t => 1_000_000 - if t.to > here { t.to - here } else { here - t.to } })
+    for t in turns {
+        let hue: u64 = s.lanes[t.to].hue
+        let (from, to): (u64, u64) = if t.to > here { (2 * here + 1, 2 * t.to) } else { (2 * t.to + 1, 2 * here) }
+        for x in from..to {
+            if row.cells[x] == "│" { continue }
+            row.cells[x] = "─"
+            row.hues[x] = hue
+        }
+        let x: u64 = 2 * t.to
+        let beyond: u64 = if t.to > here { x + 1 } else { std.u64.saturating_sub(x, 1) }
+        let crossed: bool = beyond != x && beyond < row.cells.len() && row.cells[beyond] == "─"
+        row.cells[x] = if crossed { t.through.clone() } else { t.end.clone() }
+        row.hues[x] = hue
+    }
+    row.cells[2 * here] = "●"
+    row.hues[2 * here] = s.lanes[here].hue
+    row
+}
+
+fn same_width(mut rows: Vec<GraphRow>) {
+    let wide: u64 = 0
+    for r in rows { wide = std.num.max<u64>(wide, r.cells.len()) }
+    wide = std.num.min<u64>(wide, GRAPH_LIMIT)
+    for r in mut rows {
+        if r.cells.len() > wide {
+            r.cells.truncate(wide)
+            r.hues.truncate(wide)
+            r.cells[wide - 1] = "…"
+        }
+        while r.cells.len() < wide {
+            r.cells.push(" ")
+            r.hues.push(0)
+        }
+    }
+}
+
+pub fn graph(nodes: Vec<Node>) -> Vec<GraphRow> {
+    let rows: Vec<GraphRow> = []
+    let set: LaneSet = LaneSet {}
+    for n in nodes {
+        let here: u64 = set.place(n.hash)
+        let turns: Vec<Turn> = []
+        let passing: Vec<u64> = []
+        for i in 0..set.lanes.len() {
+            if i == here || set.is_free(i) { continue }
+            if set.lanes[i].hash == n.hash {
+                turns.push(Turn { to: i, end: "╯", through: "┴" })
+            } else {
+                passing.push(i)
+            }
+        }
+        set.lanes[here].hash = if n.parents.is_empty() { "" } else { n.parents[0].clone() }
+        for k in 1..n.parents.len() { if set.branch_off(here, n.parents[k]) is .Some(t) { turns.push(t) } }
+        rows.push(set.draw(here, passing, mut turns))
+        set.close(n.hash)
+    }
+    same_width(mut rows)
+    rows
+}

@@ -1,0 +1,300 @@
+namespace gitseeker
+
+const TABS_COLS: u64 = 34
+const MIN_COLS: u64 = 40
+const MIN_ROWS: u64 = 10
+const GAP_ROWS: u64 = 20
+const SPLIT_COLS: u64 = 90
+
+fn App.paint_next_step(mut app: App, mut grid: terminal.Grid, end: u64, y: u64) -> u64 {
+    let theme: Theme = app.theme.clone()
+    let (key, what) = app.next_step()
+    if key.is_empty() {
+        let (sign, color) = if app.files.is_empty() { ("✓", theme.green) } else { ("!", theme.red) }
+        return put_right(mut grid, end, y, " $sign $what ", fg_bg(color, theme.raised))
+    }
+    let x: u64 = put_right(mut grid, end, y, " $what ", fg_bg(theme.text, theme.raised))
+    x = put_right(mut grid, x, y, " $key ", bold(fg_bg(theme.base, theme.accent)))
+    app.hits.push(ClickArea { x0: x, x1: end, y, click: .Key { code: key.byte(0).to_u32() } })
+    x
+}
+
+fn App.paint_tabs(mut app: App, mut grid: terminal.Grid, x: u64, end: u64, y: u64) {
+    let theme: Theme = app.theme.clone()
+    let tabs: [(u32, str, View); 3] = [('1', "Work", .Work), ('2', "History", .History), ('3', "Branches", .Branches)]
+    let at: u64 = x
+    for tab in tabs {
+        let from: u64 = at
+        let style: terminal.Style = if app.view == tab.2 {
+            bold(fg_bg(theme.base, theme.accent))
+        } else {
+            fg(theme.muted)
+        }
+        at = put(mut grid, at, y, end, " ${tab.1} ", style)
+        app.hits.push(ClickArea { x0: from, x1: at, y, click: .Key { code: tab.0 } })
+        at += 1
+    }
+}
+
+fn App.paint_header(mut app: App, mut grid: terminal.Grid, r: Rect) {
+    let theme: Theme = app.theme.clone()
+    let y: u64 = r.y
+    let end: u64 = std.u64.saturating_sub(app.paint_next_step(mut grid, r.end(), y), 2)
+    let dirs: Vec<str> = app.root.split("/")
+    let x: u64 = put(mut grid, r.x, y, end, "◉ ", fg(theme.accent))
+    x = put(mut grid, x, y, end, clean(dirs[dirs.len() - 1]), bold(fg(theme.text)))
+    x = put(mut grid, x + 1, y, end, " ${clean(app.head.branch)} ", fg_bg(theme.accent, theme.raised))
+    if !app.head.busy.is_empty() {
+        x = put(mut grid, x + 1, y, end, " ${app.head.busy} not finished ", fg_bg(theme.base, theme.yellow))
+    }
+    if app.head.ahead > 0 { x = put(mut grid, x + 1, y, end, "↑${app.head.ahead}", fg(theme.yellow)) }
+    if app.head.behind > 0 { x = put(mut grid, x + 1, y, end, "↓${app.head.behind}", fg(theme.yellow)) }
+    let tabs: u64 = std.num.max<u64>(x + 3, app.diff_x)
+    if tabs + TABS_COLS <= end { app.paint_tabs(mut grid, tabs, end, y) }
+}
+
+fn App.diff_hints(app: App) -> Vec<Hint> {
+    if app.three_way {
+        let open: u64 = if app.merge is .Some(n) { app.merges[n].open() } else { 0 }
+        let keys: Vec<Hint> = if open == 0 { [hint("space", "save and stage", ' ')] } else { [] }
+        append(
+            mut keys,
+            [
+                hint("o", "ours", 'o'),
+                hint("t", "theirs", 't'),
+                hint("x", "neither", 'x'),
+                hint("]", "next", ']'),
+                hint("[", "previous", '['),
+                hint("e", "edit", 'e'),
+                hint("h", "back", 'h'),
+            ],
+        )
+        return keys
+    }
+    if app.in_line_mode() {
+        let what: str = if has_unstaged(app.diff, app.cursor_lines) { "stage line" } else { "unstage line" }
+        return [hint("space", what, ' '), hint("j", "next line", 'j'), hint("h", "whole changes", 'h')]
+    }
+    if app.change >= app.own_changes() { return [hint("h", "back", 'h')] }
+    let keys: Vec<Hint> = []
+    let c: Change = app.changes[app.change]
+    if app.diff[c.from].owner is .Some(_) {
+        keys.push(hint(
+            "space",
+            if c.mixed {
+                "stage the rest"
+            } else if app.diff[c.from].staged {
+                "unstage change"
+            } else {
+                "stage change"
+            },
+            ' ',
+        ))
+        keys.push(hint("enter", "lines", terminal.KEY_ENTER))
+    }
+    append(mut keys, [hint("]", "next", ']'), hint("[", "previous", '['), hint("h", "back", 'h')])
+    keys
+}
+
+fn App.item_hints(app: App) -> Vec<Hint> {
+    if app.cursor >= app.rows.len() { return [] }
+    let row: Row = app.rows[app.cursor].clone()
+    match row.kind {
+        .File => [
+            hint("space", if app.files[row.i].unstaged() { "stage" } else { "unstage" }, ' '),
+            hint("e", "edit", 'e'), hint("d", "discard", 'd'), hint("s", "shelve", 's'),
+            hint("`", if app.tree_view { "one list" } else { "folders" }, '`'),
+        ],
+        .Folder => {
+            let open: bool = app.has_unstaged_in(app.cursor)
+            [
+                hint("space", if open { "stage folder" } else { "unstage folder" }, ' '),
+                hint("enter", if app.is_folded(row.path) { "unfold" } else { "fold" }, terminal.KEY_ENTER),
+                hint("l", "read", 'l'), hint("d", "discard", 'd'), hint("`", "one list", '`'),
+            ]
+        },
+        .Stash => [hint("u", "unshelve", 'u'), hint("space", "apply", ' '), hint("d", "drop", 'd')],
+        .Commit if app.commits[row.i].pushed => [
+            hint("l", "read", 'l'),
+            hint("t", "revert", 't'),
+            hint("space", "check out", ' '),
+        ],
+        .Commit => [
+            hint("l", "read", 'l'), hint("r", "message", 'r'), hint("S", "squash", 'S'), hint(
+                "i",
+                "insert staged",
+                'i',
+            ),
+            hint("d", "drop", 'd'), hint("+", "up", '+'), hint("-", "down", '-'),
+        ],
+        .Branch => [
+            hint("space", "check out", ' '),
+            hint("M", "merge", 'M'),
+            hint("d", "delete", 'd'),
+            hint("n", "new", 'n'),
+        ],
+        .Heading => [],
+    }
+}
+
+fn App.footer_hints(app: App) -> Vec<Hint> {
+    let keys: Vec<Hint> = if app.in_diff {
+        app.diff_hints()
+    } else if app.merge is .Some(_) {
+        [hint("l", "settle", 'l'), hint("e", "edit", 'e')]
+    } else {
+        app.item_hints()
+    }
+    if !app.in_diff && !app.head.busy.is_empty() { keys.push(hint("X", "cancel ${app.head.busy}", 'X')) }
+    if app.view != .Branches && app.merge is .None { keys.push(hint("v", "style", 'v')) }
+    if !app.in_diff { keys.push(hint("/", "seek", '/')) }
+    keys
+}
+
+fn App.paint_spinner(app: App, mut grid: terminal.Grid, r: Rect) -> u64 {
+    if app.online == .Idle { return r.x }
+    let wheel: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    put(mut grid, r.x + 1, r.y, r.end(), "${wheel[app.spinner % 10]} ${app.online.name()}", fg(app.theme.cyan)) + 2
+}
+
+fn App.paint_footer_step(mut app: App, mut grid: terminal.Grid, x: u64, end: u64, y: u64) -> u64 {
+    let (key, what) = app.next_step()
+    if key.is_empty() || app.online == .Pulling || app.online == .Pushing { return x }
+    let label: str = if key == "a" { "stage all" } else { what.split(" ")[0].clone() }
+    let at: u64 = put(mut grid, x, y, end, " $key ", bold(fg_bg(app.theme.base, app.theme.accent)))
+    at = put(mut grid, at + 1, y, end, label, bold(fg(app.theme.text)))
+    app.hits.push(ClickArea { x0: x, x1: at, y, click: .Key { code: key.byte(0).to_u32() } })
+    at + 2
+}
+
+fn App.paint_diff(mut app: App, mut grid: terminal.Grid, r: Rect) {
+    fill(mut grid, r, app.theme.card)
+    if app.three_way {
+        if app.merge is .Some(n) {
+            app.paint_merge(mut grid, n, r)
+            return
+        }
+    }
+    if app.layout == .Sides { app.paint_side_by_side(mut grid, r) } else {
+        for k in app.scroll..std.num.min<u64>(app.scroll + r.h, app.diff_rows()) {
+            match app.layout {
+                .Margin => app.paint_margin(mut grid, k, r),
+                .Seam => app.paint_seam(mut grid, k, r),
+                _ => app.paint_line(mut grid, k, r, r.y + k - app.scroll),
+            }
+        }
+    }
+    app.paint_scrollbar(mut grid, r, app.scroll, app.diff_rows())
+}
+
+fn App.paint_footer(mut app: App, mut grid: terminal.Grid, r: Rect) {
+    let x: u64 = app.paint_spinner(mut grid, r)
+    if app.modal is .Input { ask, .. } {
+        let keys: Vec<Hint> = match ask {
+            .Seek => [
+                hint("enter", "keep", terminal.KEY_ENTER),
+                hint("↓", "next", terminal.KEY_DOWN),
+                hint("esc", "clear", terminal.KEY_ESCAPE),
+            ],
+            _ => if app.in_diff { app.diff_hints() } else { app.item_hints() },
+        }
+        app.put_hints(mut grid, Rect { x, w: r.end() - x, ..r }, keys)
+        return
+    }
+    let help: u64 = r.end() - 12
+    let _ = app.put_key(mut grid, help, r.y, r.end(), "?", "commands", '?')
+    let end: u64 = help - 2
+    x = app.paint_footer_step(mut grid, x, end, r.y)
+    let keys: Vec<Hint> = app.footer_hints()
+    app.put_hints(mut grid, Rect { x, w: std.u64.saturating_sub(end, x), ..r }, keys)
+}
+
+fn App.paint_confirm(mut app: App, mut grid: terminal.Grid, question: str) {
+    let r: Rect = app.open_dialog(mut grid, "Are you sure?", std.num.max<u64>(std.text.str_width(question), 40), 4)
+    let _ = put(mut grid, r.x, r.y, r.end(), question, fg(app.theme.muted))
+    app.put_hints(mut grid, Rect { y: r.y + 2, ..r }, [hint("y", "yes", 'y'), hint("n", "no", 'n')])
+}
+
+fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
+    match app.modal.clone() {
+        .None | .Input { ask: .Seek, .. } => (),
+        .Palette { text, at, typing } => app.paint_palette(mut grid, text, at, typing),
+        .Styles { .. } => app.paint_styles(mut grid),
+        .Confirm { question, .. } => app.paint_confirm(mut grid, clean(question)),
+        .Note { n } => app.paint_note(mut grid, n),
+        .Input { ask: .Branch, text } => app.paint_input(
+            mut grid,
+            "New branch from ${clean(app.head.branch)}",
+            text,
+            "feature/name",
+        ),
+        .Input { text, .. } => app.paint_input(
+            mut grid,
+            "Shelve ${plural(app.files.len(), "file")}",
+            text,
+            "A note to find it by (optional)",
+        ),
+    }
+}
+
+fn App.shows_only_diff(app: App, width: u64) -> bool {
+    if !app.in_diff { return false }
+    width < SPLIT_COLS || (app.style != .One && width >= app.style.needs()) ||
+        (app.merge is .Some(_) && width >= MERGE_COLS)
+}
+
+fn App.fit_diff(mut app: App, width: u64, height: u64) {
+    app.diff_width = width
+    let three_way: bool = app.merge is .Some(_) && width >= MERGE_COLS
+    if three_way != app.three_way {
+        app.scroll = 0
+        app.reveal = true
+    }
+    app.three_way = three_way
+    if app.merge is .Some(_) && !three_way && !app.diff.is_empty() {
+        app.diff[0].text = if app.cols >= MERGE_COLS {
+            "Conflict: press l to settle it, or e to edit"
+        } else {
+            "Conflict: e edits it, l needs ${MERGE_COLS} columns"
+        }
+    }
+    app.page = if three_way { height - 1 } else { height }
+    app.lay_out(if !three_way && width >= app.style.needs() { app.style } else { .One })
+}
+
+pub fn App.paint(mut app: App, mut grid: terminal.Grid) {
+    let theme: Theme = app.theme.clone()
+    terminal.clear(mut grid)
+    terminal.hide_cursor(mut grid)
+    app.hits.clear()
+    app.strips.clear()
+    app.covered.clear()
+    fill(mut grid, Rect { x: 0, y: 0, w: grid.cols, h: grid.rows }, theme.base)
+    if grid.cols < MIN_COLS || grid.rows < MIN_ROWS {
+        let _ = put(mut grid, 0, 0, grid.cols, "gitseeker needs a ${MIN_COLS}x${MIN_ROWS} window", fg(theme.text))
+        return
+    }
+    let split: bool = grid.cols >= SPLIT_COLS
+    let gap: u64 = if grid.rows >= GAP_ROWS { 1 } else { 0 }
+    let body: Rect = Rect { x: 0, y: 1, w: grid.cols, h: grid.rows - 2 - gap }
+    let list: u64 = if split { list_width(grid.cols) } else { body.w }
+    let only_diff: bool = app.shows_only_diff(body.w)
+    app.cols = grid.cols
+    app.fit_diff(if only_diff || !split { body.w } else { body.w - list - 1 }, body.h)
+    app.diff_x = if split { list + 1 } else { body.end() }
+    app.paint_header(mut grid, Rect { x: 2, y: 0, w: body.w - 3, h: 1 })
+    if only_diff { app.paint_diff(mut grid, body) } else {
+        app.paint_list(mut grid, Rect { w: list, ..body })
+        if split { app.paint_diff(mut grid, Rect { x: app.diff_x, w: body.end() - app.diff_x, ..body }) }
+    }
+    if gap > 0 {
+        for x in 0..grid.cols {
+            if only_diff || !split || x != list {
+                let _ = put(mut grid, x, body.bottom(), grid.cols, "▀", fg(theme.card))
+            }
+        }
+    }
+    app.paint_footer(mut grid, Rect { x: 1, y: body.bottom() + gap, w: body.w - 2, h: 1 })
+    if !app.message.is_empty() { app.paint_toast(mut grid, body) }
+    app.paint_modal(mut grid)
+}

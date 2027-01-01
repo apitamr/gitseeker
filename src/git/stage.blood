@@ -1,0 +1,44 @@
+namespace gitseeker
+
+/// The patch travels as one argument, and Linux allows those 128 KB.
+const PATCH_LIMIT: u64 = 100_000
+
+/// Stages lines, or takes them out again. Writes only the index, never the files.
+fn stage_change(root: str, p: Pick) -> Result<str, str> needs { std.sys.Process } {
+    let more: Vec<str> = ["-U0", "--inter-hunk-context=0", "--no-textconv"]
+    if p.staged { more.push("--cached") }
+    if p.fresh { more.push("--no-index") }
+    more.push("--")
+    if p.fresh { more.push("/dev/null") }
+    more.push(p.path.clone())
+    if p.staged && !p.orig.is_empty() { more.push(p.orig.clone()) }
+    let diff: str = try {
+        let o: std.sys.BytesOutput = std.sys.run_bytes(git_command(root, plain_diff(["diff"], more)), DIFF_LIMIT)?
+        if o.truncated {
+            return .Err("This diff is too large to stage in parts. Press h, then space to stage the whole file")
+        }
+        std.text.from_utf8(o.stdout)?
+    } catch {
+        std.sys.IoError { path, kind } => return .Err("$path: $kind"),
+        std.Malformed { .. } => return .Err("This file is not UTF-8 text. Press h, then space to stage the whole file"),
+    }
+    let .Some(patch) = pick_patch(diff, p) else {
+        return .Err("That change is different now, so nothing was staged. This is the current diff")
+    }
+    if patch.len() > PATCH_LIMIT {
+        return .Err("This change is too large to stage alone. Press h, then space to stage the whole file")
+    }
+    let script: str = "patch=$$1; shift; printf %s \"$$patch\" | git -c apply.ignoreWhitespace=no apply --cached --unidiff-zero --whitespace=nowarn \"$$@\" -"
+    shell(root, script, if p.staged { [patch, "--reverse"] } else { [patch] })
+}
+
+pub fn discard_commands(f: File) -> Option<Vec<Vec<str>>> {
+    if f.conflicted() { return .None }
+    if f.untracked() { return .Some([["clean", "-f", "-d", "--", f.path.clone()]]) }
+    let restore: str = if f.orig.is_empty() { f.path.clone() } else { f.orig.clone() }
+    let cmds: Vec<Vec<str>> = []
+    let renamed: bool = f.x == 'R' || f.y == 'R'
+    if f.x == 'A' || f.y == 'A' || !f.orig.is_empty() { cmds.push(["rm", "-f", "-q", "--", f.path.clone()]) }
+    if renamed || cmds.is_empty() { cmds.push(["restore", "--source=HEAD", "--staged", "--worktree", "--", restore]) }
+    .Some(cmds)
+}

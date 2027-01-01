@@ -1,0 +1,502 @@
+namespace gitseeker
+
+fn edit_text(text: str, code: u32, ctrl: bool) -> str {
+    if ctrl { return if code == 'u' { "" } else { text.clone() } }
+    if code == terminal.KEY_BACKSPACE {
+        return if text.is_empty() { "" } else { text[0..text.floor_char_boundary(text.len() - 1)].clone() }
+    }
+    let next: str = text.clone()
+    if std.text.Char.check(code) is .Some(c) {
+        if !terminal.is_term_hazard(code) { std.text.push_char(mut next, c) }
+    }
+    next
+}
+
+const SEND: u32 = 0x10FFFF
+
+fn key_event(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
+
+fn App.on_wheel(mut app: App, by: i64, x: u64) -> Act {
+    if app.modal is .Palette { .. } || app.modal is .Styles { .. } {
+        return app.on_event(key_event(if by < 0 { terminal.KEY_UP } else { terminal.KEY_DOWN }))
+    }
+    if app.modal is .None { if app.in_diff || x >= app.diff_x { app.scroll_by(by * 3) } else { app.move_by(by) } }
+    .None
+}
+
+fn App.on_mouse(mut app: App, kind: u8, x: u64, y: u64) -> Act {
+    if kind == terminal.MOUSE_SCROLL_UP { return app.on_wheel(-1, x) }
+    if kind == terminal.MOUSE_SCROLL_DOWN { return app.on_wheel(1, x) }
+    if kind != terminal.MOUSE_PRESS { return .None }
+    if app.hits.find_index({ h => h.y == y && h.x0 <= x && x < h.x1 }) is .Some(n) {
+        let area: ClickArea = app.hits[n]
+        return app.on_click(area.click)
+    }
+    if app.modal is .None { .None } else { app.on_event(key_event(terminal.KEY_ESCAPE)) }
+}
+
+fn App.select_row(mut app: App, i: u64) {
+    app.cursor = i
+    app.in_diff = false
+}
+
+fn App.on_click(mut app: App, click: Click) -> Act {
+    match click {
+        .Key { code } => app.on_event(key_event(code)),
+        .Row { i } => {
+            if app.modal is .Palette { text, .. } {
+                app.modal = .Palette { text: text.clone(), at: i, typing: false }
+                return app.on_event(key_event(terminal.KEY_ENTER))
+            }
+            app.select_row(i)
+            .None
+        },
+        .Toggle { i } => {
+            app.select_row(i)
+            app.on_event(key_event(' '))
+        },
+        .Fold { i } => {
+            app.in_diff = false
+            app.fold(i)
+            .None
+        },
+        .Change { i } => {
+            if i < app.own_changes() { app.change = i }
+            app.toggle_change(i)
+        },
+        .Line { i } => app.on_line_click(i),
+        .Pick { i, ours } => {
+            app.change = i
+            app.pick_side(i, if ours { "o" } else { "t" })
+        },
+    }
+}
+
+fn App.on_line_click(mut app: App, i: u64) -> Act {
+    let .Some(n) = app.change_at(i) else { return .None }
+    let groups: Vec<Vec<u64>> = line_groups(app.diff, app.changes[n])
+    let .Some(k) = groups.find_index({ g => g.contains(i) }) else { return .None }
+    if n < app.own_changes() {
+        app.change = n
+        app.line = k
+    }
+    app.toggle_lines(groups[k])
+}
+
+fn App.key_for(app: App, code: u32, shift: bool) -> Option<u32> {
+    if code == terminal.KEY_F1 + 6 { return .Some(if shift { '[' } else { ']' }) }
+    let on_commit: bool = !app.in_diff && app.cursor < app.rows.len() && app.rows[app.cursor].kind == .Commit
+    if !shift || !on_commit { return .None }
+    if code == terminal.KEY_UP { .Some('+') } else if code == terminal.KEY_DOWN { .Some('-') } else { .None }
+}
+
+fn App.waits(app: App, act: Act) -> bool {
+    match app.online {
+        .Pulling => act is .Run { .. } || act is .Stage { .. } || act is .Settle { .. } ||
+            act is .Foreground { .. } || act is .Remote { .. } || act is .Rewrite { .. } || act is .Undo,
+        .Pushing => act is .Undo || act is .Rewrite { .. } || act is .Remote { .. },
+        _ => false,
+    }
+}
+
+pub fn App.on_event(mut app: App, ev: terminal.Event) -> Act {
+    let typing: Option<(Ask, str)> = if app.modal is .Input { ask, text } { .Some((ask, text.clone())) } else { .None }
+    let note: Option<Note> = if app.modal is .Note { n } { .Some(n.clone()) } else { .None }
+    let act: Act = app.handle(ev)
+    if !app.waits(act) { return act }
+    app.resume = .None
+    if note is .Some(n) { app.modal = .Note { n: n.clone() } }
+    if typing is .Some(t) { app.modal = .Input { ask: t.0, text: t.1.clone() } }
+    app.say("${app.online.name()}. Try again when that is done")
+}
+
+fn App.handle(mut app: App, ev: terminal.Event) -> Act {
+    if ev is terminal.Event.Mouse { kind, button, col, row, .. } {
+        return if button == 0 || kind != terminal.MOUSE_PRESS {
+            app.on_mouse(kind, col.to_u64(), row.to_u64())
+        } else {
+            .None
+        }
+    }
+    let terminal.Event.Key { code, mods, kind, .. } = ev else { return .None }
+    if kind == terminal.KEY_RELEASE { return .None }
+    let ctrl: bool = (mods & terminal.MOD_CTRL) != 0
+    let shift: bool = (mods & terminal.MOD_SHIFT) != 0
+    if ctrl && code == 'c' { return .Quit }
+    if (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0 { return .None }
+    app.message = ""
+    match std.mem.replace(mut app.modal, Modal.None) {
+        .None => match app.key_for(code, shift) {
+            .Some(key) => app.on_key(key, false),
+            .None => app.on_key(code, ctrl),
+        },
+        .Palette { text, at, typing } => if typing {
+            app.on_find(text, at, code, ctrl)
+        } else {
+            app.on_palette(text, at, code, ctrl)
+        },
+        .Confirm { question, act } => {
+            if code == 'y' || code == terminal.KEY_ENTER { return act }
+            if code != 'n' && code != 'q' && code != terminal.KEY_ESCAPE { app.modal = .Confirm { question, act } }
+            .None
+        },
+        .Input { ask, text } => app.on_input(ask, text, code, ctrl),
+        .Note { n } => app.on_note(n, if code == SEND { terminal.KEY_ENTER } else { code }, ctrl || code == SEND),
+        .Styles { was } => app.on_styles(was, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
+    }
+}
+
+fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
+    match ask {
+        .Seek => .None,
+        .Stash if text.is_empty() => .Run { cmds: [["stash", "push", "-u"]] },
+        .Stash => .Run { cmds: [["stash", "push", "-u", "-m", text.clone()]] },
+        .Branch if text.is_empty() => app.say("Cancelled: nothing typed"),
+        .Branch => .Run { cmds: [["switch", "-c", text.clone()]] },
+    }
+}
+
+fn App.on_styles(mut app: App, was: Style, code: u32) -> Act {
+    let at: u64 = STYLES.find_index({ s => s == app.style }) ?? 0
+    let by: u64 = match code {
+        'j' | 'v' => 1,
+        'k' => STYLES.len() - 1,
+        k if k == terminal.KEY_ENTER || k == ' ' => return .Keep,
+        k if k == terminal.KEY_ESCAPE || k == 'q' => {
+            app.style = was
+            return .None
+        },
+        _ => 0,
+    }
+    if code >= '1' && code < '1' + STYLES.len().to_u32() {
+        app.style = STYLES[(code - '1').to_u64()]
+        return .Keep
+    }
+    app.style = STYLES[(at + by) % STYLES.len()]
+    app.modal = .Styles { was }
+    .None
+}
+
+fn App.on_input(mut app: App, ask: Ask, text: str, code: u32, ctrl: bool) -> Act {
+    if code == terminal.KEY_ENTER { return app.submit_input(ask, text.trim()) }
+    if code == terminal.KEY_ESCAPE {
+        if ask == .Seek { app.seek("") }
+        return .None
+    }
+    let next: str = text.clone()
+    if ask == .Seek && code == terminal.KEY_DOWN { app.move_by(1) }
+    else if ask == .Seek && code == terminal.KEY_UP { app.move_by(-1) }
+    else { next = edit_text(text, code, ctrl) }
+    if ask == .Seek && next != text { app.seek(next) }
+    app.modal = .Input { ask, text: next }
+    .None
+}
+
+fn App.step_back(mut app: App) {
+    if app.in_line_mode() { app.by_line = false }
+    else if app.in_diff { app.in_diff = false }
+    else if !app.filter.is_empty() { app.seek("") }
+    else if app.view != .Work { app.open_view(.Work) }
+}
+
+fn App.on_navigation_key(mut app: App, code: u32, ctrl: bool) -> bool {
+    let half: i64 = std.num.max<u64>(app.page / 2, 1).to_i64()
+    if code == terminal.KEY_PAGE_DOWN || (ctrl && code == 'd') {
+        app.scroll_by(half)
+    } else if code == terminal.KEY_PAGE_UP || (ctrl && code == 'u') {
+        app.scroll_by(-half)
+    } else if code == terminal.KEY_TAB {
+        if !app.in_diff { app.next_section() }
+    } else if code == terminal.KEY_ESCAPE {
+        app.step_back()
+    } else if code == terminal.KEY_ENTER && !app.in_diff && app.cursor < app.rows.len() &&
+        app.rows[app.cursor].kind == .Folder {
+        let n: u64 = app.cursor
+        app.fold(n)
+    } else {
+        return false
+    }
+    true
+}
+
+fn App.on_move_key(mut app: App, code: u32) -> bool {
+    let far: i64 = 1_000_000_000
+    let by: i64 = match code { 'j' => 1, 'k' => -1, 'G' => far, 'g' => -far, _ => return false }
+    if app.in_line_mode() { app.move_line(by) }
+    else if app.in_diff { app.scroll_by(by) }
+    else if code == 'j' || code == 'k' { app.move_in_group(by) }
+    else { app.move_by(by) }
+    true
+}
+
+fn App.ask_to_quit(mut app: App) -> Act {
+    if app.online == .Pulling || app.online == .Pushing {
+        return app.confirm(
+            "${app.online.name()}. Quit anyway? It may not finish, and you would not see if it fails.",
+            .Quit,
+        )
+    }
+    if app.unsaved() { return app.confirm("Quit? What you picked in a conflicted file is not saved yet.", .Quit) }
+    .Quit
+}
+
+fn App.toggle_tree(mut app: App) {
+    if app.view != .Work { app.open_view(.Work) }
+    app.in_diff = false
+    app.tree_view = !app.tree_view
+    let key: str = app.selected_key()
+    app.rebuild(key)
+}
+
+fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
+    match code {
+        'q' => return .Some(app.ask_to_quit()),
+        'R' => return .Some(.Refresh),
+        ']' => return .Some(app.go_to_change(true)),
+        '[' => return .Some(app.go_to_change(false)),
+        '`' => {
+            app.toggle_tree()
+            return .Some(.Keep)
+        },
+        '?' | ':' => { app.modal = .Palette { text: "", at: 0, typing: false } },
+        'v' => { app.modal = .Styles { was: app.style } },
+        '/' => {
+            app.in_diff = false
+            app.modal = .Input { ask: .Seek, text: app.filter.clone() }
+        },
+        'J' => app.scroll_by(3),
+        'K' => app.scroll_by(-3),
+        'l' if app.in_diff => if !app.in_line_mode() { app.enter_line_mode() },
+        'l' => {
+            app.in_diff = true
+            app.by_line = false
+        },
+        'h' if app.in_line_mode() => { app.by_line = false },
+        'h' => { app.in_diff = false },
+        '1' => app.open_view(.Work),
+        '2' => app.open_view(.History),
+        '3' => app.open_view(.Branches),
+        _ => return .None,
+    }
+    .Some(.None)
+}
+
+fn App.has_staged(app: App) -> bool { app.files.any({ f => f.staged() }) }
+
+fn App.has_conflicts(app: App) -> bool { app.files.any({ f => f.conflicted() }) }
+
+fn App.open_commit_dialog(mut app: App) -> Act {
+    if !app.has_staged() { return app.say("Nothing staged. Press space to stage a file, a for all") }
+    app.modal = .Note { n: Note { in_body: false, at: app.draft.title.len(), ..app.draft.clone() } }
+    .None
+}
+
+fn App.toggle_all(mut app: App) -> Act {
+    if app.has_conflicts() {
+        return app.confirm(
+            "Stage everything? Files with conflicts are then marked as resolved.",
+            .Run { cmds: [["add", "-A"]] },
+        )
+    }
+    let any: bool = app.files.any({ f => f.unstaged() })
+    // With a path, `reset` keeps a merge in progress.
+    .Run { cmds: [if any { ["add", "-A"] } else { ["reset", "-q", "--", "."] }] }
+}
+
+fn App.push(mut app: App) -> Act {
+    if !app.head.upstream.is_empty() { return app.go_online(["push"]) }
+    let act: Act = app.go_online(["push", "-u", "origin", "HEAD"])
+    app.confirm("Publish this branch to origin and track it?", act)
+}
+
+fn App.ask_to_undo(mut app: App) -> Act {
+    if app.undos.is_empty() {
+        return app.say("Nothing to undo. z takes back what you did here since you opened gitseeker")
+    }
+    let last: Undo = app.undos[app.undos.len() - 1].clone()
+    if last.cmds.is_empty() { .Undo } else { app.confirm(last.question, .Undo) }
+}
+
+fn App.continue_merge(mut app: App) -> Act {
+    let busy: str = app.head.busy.clone()
+    if busy.is_empty() { return app.say("There is no merge or rebase to continue") }
+    let left: u64 = app.files.count({ f => f.conflicted() })
+    if left > 0 {
+        return app.say("${plural(left, "file")} with conflicts left. Settle and stage them first, or press X to cancel the $busy")
+    }
+    .Foreground { args: [busy, "--continue"] }
+}
+
+fn App.cancel_merge(mut app: App) -> Act {
+    let busy: str = app.head.busy.clone()
+    if busy.is_empty() { return app.say("There is no merge or rebase to cancel") }
+    app.confirm(
+        "Cancel the $busy? Everything goes back to before it, and what you settled is lost.",
+        .Run { cmds: [[busy, "--abort"]] },
+    )
+}
+
+fn App.on_repo_key(mut app: App, code: u32) -> Option<Act> {
+    .Some(match code {
+        'c' => app.open_commit_dialog(),
+        'C' => .Foreground { args: ["commit"] },
+        'A' => app.confirm(
+            "Amend the last commit with the staged changes?",
+            .Foreground { args: ["commit", "--amend", "--no-edit"] },
+        ),
+        'a' => app.toggle_all(),
+        's' if app.files.is_empty() => app.say("Nothing to shelve"),
+        's' => app.ask(.Stash),
+        'n' => app.ask(.Branch),
+        'p' if app.head.upstream.is_empty() => app.say("This branch does not follow a remote one yet, so there is nothing to pull"),
+        'p' => app.go_online(["pull"]),
+        'P' => app.push(),
+        'f' => {
+            app.fetch_asked = true
+            if app.online == .Fetching { .None } else { app.go_online(["fetch", "--all", "--prune"]) }
+        },
+        'z' => app.ask_to_undo(),
+        'm' => app.continue_merge(),
+        'X' => app.cancel_merge(),
+        _ => return .None,
+    })
+}
+
+fn App.on_diff_key(mut app: App, code: u32) -> Act {
+    match code {
+        ' ' => if app.in_line_mode() { app.toggle_line() } else { app.toggle_change(app.change) },
+        'o' => app.pick_side(app.change, "o"),
+        't' => app.pick_side(app.change, "t"),
+        'x' => app.pick_side(app.change, "x"),
+        'e' if app.merge is .Some(_) => app.on_file_key(code, app.rows[app.cursor].i),
+        _ => .None,
+    }
+}
+
+fn App.on_item_key(mut app: App, code: u32) -> Act {
+    let i: u64 = app.rows[app.cursor].i
+    match app.rows[app.cursor].kind {
+        .File => app.on_file_key(code, i),
+        .Folder => app.on_folder_key(code),
+        .Stash => app.on_stash_key(code, app.stashes[i].name.clone()),
+        .Commit => app.on_commit_key(code, app.commits[i].clone()),
+        .Branch => app.on_branch_key(code, app.branches[i].name.clone()),
+        .Heading => .None,
+    }
+}
+
+fn vim_key(code: u32) -> u32 {
+    if code == terminal.KEY_DOWN { 'j' }
+    else if code == terminal.KEY_UP { 'k' }
+    else if code == terminal.KEY_LEFT { 'h' }
+    else if code == terminal.KEY_RIGHT || code == terminal.KEY_ENTER { 'l' }
+    else if code == terminal.KEY_HOME { 'g' }
+    else if code == terminal.KEY_END { 'G' }
+    else { code }
+}
+
+fn App.go_online(mut app: App, args: Vec<str>) -> Act {
+    if app.retry_in_terminal != args[0] { return .Remote { args: args.clone() } }
+    app.retry_in_terminal = ""
+    .Foreground { args: args.clone() }
+}
+
+fn App.on_key(mut app: App, typed: u32, ctrl: bool) -> Act {
+    if app.on_navigation_key(typed, ctrl) || (ctrl && typed != 'p') { return .None }
+    let code: u32 = if ctrl { '?' } else { vim_key(typed) }
+    if app.on_move_key(code) { return .None }
+    if app.on_view_key(code) is .Some(act) { return act }
+    if app.on_repo_key(code) is .Some(act) { return act }
+    if app.cursor >= app.rows.len() { return .None }
+    if app.in_diff { app.on_diff_key(code) } else { app.on_item_key(code) }
+}
+
+fn App.edit_commit(mut app: App, code: u32, c: Commit) -> Act {
+    if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }
+    if c.pushed { return app.say("This commit is already pushed, so it stays as it is. t reverts it with a new one") }
+    let title: str = clean(c.subject)
+    let (edit, question): (Edit, str) = match code {
+        'r' => return .Message { hash: c.hash.clone(), short: c.short.clone() },
+        '+' | '-' => {
+            if !app.filter.is_empty() { return app.say("Press esc first: the commits between these are not shown") }
+            return .Rewrite { how: Rewrite { edit: if code == '+' { .Up } else { .Down }, hash: c.hash.clone() } }
+        },
+        'i' if !app.has_staged() => return app.say("Nothing staged. Stage what belongs into this commit first"),
+        'i' => (.Fixup, "Insert what is staged into \"$title\"?"),
+        'S' => (.Squash, "Put \"$title\" into the commit below it? Both messages are kept."),
+        _ => (.Drop, "Drop \"$title\" and its changes? Until you quit, z brings it back."),
+    }
+    app.confirm(question, .Rewrite { how: Rewrite { edit, hash: c.hash.clone() } })
+}
+
+fn App.on_file_key(mut app: App, code: u32, i: u64) -> Act {
+    let path: str = app.files[i].path.clone()
+    match code {
+        ' ' => {
+            if app.merge is .Some(n) {
+                if app.merges[n].open() == 0 { return app.settle() }
+                let left: str = plural(app.merges[n].open(), "conflict")
+                return app.confirm(
+                    "$path still has $left. Mark it as resolved as it is on disk?",
+                    app.stage_file(i, true),
+                )
+            }
+            app.stage_file(i, app.files[i].unstaged())
+        },
+        'd' => match discard_commands(app.files[i]) {
+            .Some(cmds) => app.confirm("Discard ALL changes to $path? ${app.discard_warning()}", .Run { cmds }),
+            .None => app.say("Resolve the conflict first: press e to edit, then space to stage"),
+        },
+        'e' => if app.unsaved() {
+            app.confirm(
+                "Edit $path? What you picked in a conflicted file is not saved yet and can be lost.",
+                .Edit { path },
+            )
+        } else {
+            .Edit { path }
+        },
+        _ => .None,
+    }
+}
+
+fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
+    match code {
+        ' ' => .Run { cmds: [["switch", name.clone()]] },
+        'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
+        'M' => app.confirm(
+            "Merge $name into the current branch?",
+            .Foreground { args: ["merge", "--no-edit", name.clone()] },
+        ),
+        _ => .None,
+    }
+}
+
+fn App.on_commit_key(mut app: App, code: u32, c: Commit) -> Act {
+    match code {
+        ' ' => app.confirm(
+            "Check out ${c.short}? You will not be on a branch.",
+            .Run { cmds: [["switch", "--detach", c.hash.clone()]] },
+        ),
+        't' => app.confirm(
+            "Revert ${c.short} with a new commit?",
+            .Foreground { args: ["revert", "--no-edit", c.hash.clone()] },
+        ),
+        'r' | 'S' | 'i' | 'd' | '+' | '-' => app.edit_commit(code, c),
+        _ => .None,
+    }
+}
+
+fn App.on_stash_key(mut app: App, code: u32, name: str) -> Act {
+    match code {
+        ' ' => .Run { cmds: [["stash", "apply", name.clone()]] },
+        'u' => app.confirm(
+            "Unshelve $name? It is applied, then removed from the shelf.",
+            .Run { cmds: [["stash", "pop", name.clone()]] },
+        ),
+        'd' => app.confirm(
+            "Drop $name? Until you quit, z brings it back.",
+            .Run { cmds: [["stash", "drop", name.clone()]] },
+        ),
+        _ => .None,
+    }
+}

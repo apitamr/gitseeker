@@ -1,0 +1,12 @@
+namespace gitseeker
+
+fn first(f: File) -> str { match discard_commands(f) { .Some(c) => c[0][0].clone(), .None => "refused" } }
+
+test "discard: each kind of change gets the command that undoes it" {
+    assert first(file('?', '?', "a")) == "clean"
+    assert first(file('A', 'M', "a")) == "rm"
+    assert first(file(' ', 'M', "a")) == "restore"
+    assert first(file('U', 'U', "a")) == "refused"
+    let .Some(renamed) = discard_commands(File { x: 'R', y: ' ', path: "new", orig: "old" }) else { return }
+    assert renamed.len() == 2 && renamed[0][0] == "rm" && renamed[1].contains("old")
+}

@@ -1,0 +1,36 @@
+namespace gitseeker
+
+test "long lines: split into rows, and joined again without a difference" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1,2 +1,2 @@\n-    const a = call('日本語', first, second, third)\n+    const a = call('日本語', first, changed, third, fourth) // 'x'\n b\n")
+    for room in 10..80u64 {
+        for aligned in [false, true] {
+            let rooms: Vec<u64> = []
+            for l in v { rooms.push(if is_code_line(l) { room } else { 0 }) }
+            let rows: Vec<DiffLine> = wrap_diff(v, rooms, aligned)
+            for l in rows { if is_code_line(l) { assert std.text.str_width(l.text) + l.indent <= room } }
+            let c: Change = changes(rows)[0]
+            if aligned { assert c.mid - c.from == c.to - c.mid }
+            let back: Vec<DiffLine> = unwrap_diff(rows)
+            assert back.len() == v.len()
+            for k in 0..v.len() {
+                assert back[k].text == v[k].text && back[k].from == v[k].from && back[k].to == v[k].to &&
+                    back[k].no == v[k].no
+                for s in v[k].spans {
+                    for at in s.start..s.end {
+                        assert back[k].spans.any(
+                            { q => q.start <= at && at < q.end && q.tone == s.tone },
+                        )
+                    }
+                }
+            }
+            let whole: Change = changes(v)[0]
+            let f: File = file(' ', 'M', "x.ts")
+            let (split, full): (Vec<PickLine>, Vec<PickLine>) = (
+                pick_lines(rows, heads_of(rows, c), f).lines,
+                pick_lines(v, heads_of(v, whole), f).lines,
+            )
+            assert split.len() == full.len() && full.len() == whole.to - whole.from
+            for k in 0..full.len() { assert split[k].text == full[k].text && split[k].at == full[k].at }
+        }
+    }
+}

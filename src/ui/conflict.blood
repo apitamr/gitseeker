@@ -1,0 +1,198 @@
+namespace gitseeker
+
+fn App.merge_colors(app: App, n: u64, i: u64) -> ([u32; 3], [u32; 3]) {
+    let theme: Theme = app.theme.clone()
+    let p: Part = app.merges[n].parts[i].clone()
+    if p.block is .Some(b) {
+        let pick: str = app.merges[n].picks[b].clone()
+        if pick.is_empty() { return ([theme.del, theme.del, theme.del], [theme.red, theme.red, theme.red]) }
+        let (ours, theirs) = (pick.contains("o"), pick.contains("t"))
+        return ([if ours { theme.edit } else { theme.gone }, theme.edit, if theirs { theme.edit } else { theme.gone }],
+            [if ours { theme.blue } else { theme.faint }, theme.blue, if theirs { theme.blue } else { theme.faint }])
+    }
+    if !p.from_ours && !p.from_theirs {
+        return ([theme.card, theme.card, theme.card], [theme.faint, theme.faint, theme.faint])
+    }
+    let was: Range = if p.from_ours { p.right } else { p.left }
+    let (band, tone) = if p.from_ours && p.from_theirs {
+        (theme.edit, theme.blue)
+    } else if was.len() == 0 {
+        (theme.add, theme.green)
+    } else if p.mid.len() == 0 {
+        (theme.gone, theme.muted)
+    } else {
+        (theme.edit, theme.blue)
+    }
+    ([if p.from_ours { band } else { theme.card }, band, if p.from_theirs { band } else { theme.card }],
+        [if p.from_ours { tone } else { theme.faint }, tone, if p.from_theirs { tone } else { theme.faint }])
+}
+
+struct MergeView { n: u64, cols: MergeCols, area: Rect, scroll: u64, end: u64, bands: Vec<Band>, top: u64 }
+
+fn MergeView.shows(v: MergeView, row: u64) -> bool { row >= v.scroll && row < v.end }
+
+fn MergeView.y(v: MergeView, row: u64) -> u64 { v.area.y + row - v.scroll }
+
+fn MergeView.rows_at(v: MergeView, row: u64) -> [u64; 3] {
+    [side_row(v.bands, 0, v.top, row), side_row(v.bands, 1, v.top, row), side_row(v.bands, 2, v.top, row)]
+}
+
+fn MergeView.is_below(v: MergeView, rows: [u64; 3]) -> bool { rows[0] >= v.end && rows[1] >= v.end && rows[2] >= v.end }
+
+fn App.merge_view(app: App, n: u64, r: Rect) -> MergeView {
+    let bands: Vec<Band> = app.merge_bands(n)
+    let top: u64 = app.alignment_row(bands, 0)
+    MergeView { n, cols: merge_cols(r), area: r, scroll: app.scroll, end: app.scroll + r.h, bands, top }
+}
+
+fn App.merge_pane_colors(app: App, n: u64, part: u64, side: u64) -> PaneColors {
+    let (surface, tone) = app.merge_colors(n, part)
+    PaneColors { tone: tone[side], band: surface[side], hot: app.theme.card }
+}
+
+fn App.paint_ours(app: App, mut grid: terminal.Grid, v: MergeView, q: u64, y: u64) {
+    let m: MergeRow = app.merge_rows[q].clone()
+    let .Some(piece) = m.left else { return }
+    let c: MergeCols = v.cols
+    let pane: Pane = Pane { from: v.area.x, to: c.to_mid, number: c.to_mid - 3, code: c.left, end: c.left + c.w }
+    let line: DiffLine = piece.show(app.merges[v.n].left)
+    app.paint_pane(mut grid, pane, y, line, line.no, app.merge_pane_colors(v.n, m.part, 0))
+    if app.merges[v.n].parts[m.part].block is .Some(b) { app.paint_cursor(mut grid, b, v.area.x, y) }
+}
+
+fn App.paint_theirs(app: App, mut grid: terminal.Grid, v: MergeView, q: u64, y: u64) {
+    let m: MergeRow = app.merge_rows[q].clone()
+    let .Some(piece) = m.right else { return }
+    let c: MergeCols = v.cols
+    let stop: u64 = v.area.end() - 1
+    let pane: Pane = Pane { from: c.from_right + BEND, to: stop, number: c.right - 2, code: c.right, end: stop - 1 }
+    let line: DiffLine = piece.show(app.merges[v.n].right)
+    app.paint_pane(mut grid, pane, y, line, line.no, app.merge_pane_colors(v.n, m.part, 2))
+}
+
+fn App.paint_result(app: App, mut grid: terminal.Grid, v: MergeView, q: u64, y: u64) {
+    let m: MergeRow = app.merge_rows[q].clone()
+    let block: Option<u64> = app.merges[v.n].parts[m.part].block
+    let c: MergeCols = v.cols
+    let pane: Pane = Pane { from: c.to_mid + BEND, to: c.from_right, number: c.mid - 2, code: c.mid, end: c.mid + c.w }
+    let colors: PaneColors = app.merge_pane_colors(v.n, m.part, 1)
+    if m.mid is .Some(piece) {
+        let line: DiffLine = piece.show(app.merges[v.n].mid)
+        app.paint_pane(mut grid, pane, y, line, if line.more { 0 } else { m.no }, colors)
+    }
+    let .Some(b) = block else { return }
+    if m.mid is .None {
+        if m.k > 0 { return }
+        let (what, color) = match app.merges[v.n].picks[b] {
+            "" => ("conflict ${b + 1}: take a side", app.theme.red),
+            "x" => ("neither side", app.theme.muted),
+            _ => ("nothing: that side has no lines", app.theme.muted),
+        }
+        fill(mut grid, Rect { x: pane.from, y, w: pane.to - pane.from, h: 1 }, colors.band)
+        let _ = put(mut grid, pane.code, y, pane.end, what, fg(color))
+    }
+    app.paint_cursor(mut grid, b, pane.from, y)
+}
+
+fn App.paint_pick_buttons(mut app: App, mut grid: terminal.Grid, v: MergeView, block: u64, rows: [u64; 3]) {
+    let pick: str = app.merges[v.n].picks[block].clone()
+    let buttons: [(bool, u64, str, str, u64); 2] = [
+        (true, v.cols.to_mid - 2, "»", "o", rows[0]),
+        (false, v.cols.from_right + BEND + 1, "«", "t", rows[2]),
+    ]
+    for (ours, x, arrow, side, row) in buttons {
+        if !v.shows(row) { continue }
+        let y: u64 = v.y(row)
+        let taken: bool = pick.contains(side)
+        let _ = put(
+            mut grid,
+            x,
+            y,
+            x + 1,
+            if taken { "●" } else { arrow },
+            bold(fg(if taken { app.theme.green } else { app.theme.text })),
+        )
+        app.hits.push(ClickArea { x0: x - 1, x1: x + 2, y, click: .Pick { i: block, ours } })
+    }
+}
+
+fn App.paint_merge_links(mut app: App, mut grid: terminal.Grid, v: MergeView) {
+    let (ours, theirs): (Vec<Link>, Vec<Link>) = ([], [])
+    let (r, c): (Rect, MergeCols) = (v.area, v.cols)
+    for i in 0..v.bands.len() {
+        let b: Band = v.bands[i]
+        let p: Part = app.merges[v.n].parts[i].clone()
+        if p.block is .None && !p.from_ours && !p.from_theirs { continue }
+        let rows: [u64; 3] = v.rows_at(b.row)
+        if v.is_below(rows) { break }
+        let (surface, tone) = app.merge_colors(v.n, i)
+        let color: u32 = link_color(app.theme, surface[1], tone[1])
+        let (left, mid, right) = (
+            range_at(rows[0], b.lens[0]),
+            range_at(rows[1], b.lens[1]),
+            range_at(rows[2], b.lens[2]),
+        )
+        if surface[0] == surface[1] {
+            ours.push(Link { l: left, h: mid, tint: color })
+            if left.len() == 0 {
+                put_edge(mut grid, r.x, c.to_mid - app.picture_cells(7), left.from, r, v.scroll, color)
+            }
+        }
+        if surface[2] == surface[1] {
+            theirs.push(Link { l: mid, h: right, tint: color })
+            if right.len() == 0 {
+                put_edge(
+                    mut grid,
+                    c.from_right + BEND + app.picture_cells(8),
+                    r.end() - 1,
+                    right.from,
+                    r,
+                    v.scroll,
+                    color,
+                )
+            }
+        }
+        if mid.len() == 0 {
+            put_edge(mut grid, c.to_mid + BEND + app.picture_cells(5), c.from_right, mid.from, r, v.scroll, color)
+        }
+        if p.block is .Some(block) { app.paint_pick_buttons(mut grid, v, block, rows) }
+    }
+    app.ribbons(mut grid, c.to_mid, ours, r, 7, 5)
+    app.ribbons(mut grid, c.from_right, theirs, r, 0, 8)
+}
+
+fn App.paint_merge_rows(mut app: App, mut grid: terminal.Grid, n: u64, r: Rect) {
+    let v: MergeView = app.merge_view(n, r)
+    for q in first_row(v.bands, 3, v.top, 0, v.scroll)..app.merge_rows.len() {
+        let rows: [u64; 3] = v.rows_at(q)
+        if v.is_below(rows) { break }
+        if v.shows(rows[0]) { app.paint_ours(mut grid, v, q, v.y(rows[0])) }
+        if v.shows(rows[1]) { app.paint_result(mut grid, v, q, v.y(rows[1])) }
+        if v.shows(rows[2]) { app.paint_theirs(mut grid, v, q, v.y(rows[2])) }
+    }
+    app.paint_merge_links(mut grid, v)
+}
+
+fn App.paint_merge(mut app: App, mut grid: terminal.Grid, n: u64, r: Rect) {
+    let theme: Theme = app.theme.clone()
+    let c: MergeCols = merge_cols(r)
+    let all: u64 = app.merges[n].picks.len()
+    let open: u64 = app.merges[n].open()
+    fill(mut grid, Rect { x: r.x, y: r.y, w: r.w - 1, h: 1 }, theme.raised)
+    let x: u64 = put(mut grid, c.left, r.y, c.to_mid, "Ours ", bold(fg(theme.text)))
+    let _ = put(mut grid, x, r.y, c.to_mid, app.merges[n].ours, fg(theme.muted))
+    x = put(mut grid, c.mid, r.y, c.from_right, "Result ", bold(fg(theme.text)))
+    let _ = put(
+        mut grid,
+        x,
+        r.y,
+        c.from_right,
+        if open == 0 { "ready: space saves it" } else { "${all - open} of $all settled" },
+        fg(if open == 0 { theme.green } else { theme.muted }),
+    )
+    x = put(mut grid, c.right, r.y, r.end() - 2, "Theirs ", bold(fg(theme.text)))
+    let _ = put(mut grid, x, r.y, r.end() - 2, app.merges[n].theirs, fg(theme.muted))
+    let rows: Rect = Rect { y: r.y + 1, h: r.h - 1, ..r }
+    app.paint_merge_rows(mut grid, n, rows)
+    app.paint_scrollbar(mut grid, rows, app.scroll, app.merge_rows.len())
+}

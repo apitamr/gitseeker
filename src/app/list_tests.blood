@@ -1,0 +1,126 @@
+namespace gitseeker
+
+test "the wheel goes through all groups and skips their headings" {
+    let app: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b")])
+    app.commits = [commit("1", "new", false), commit("2", "old", true)]
+    app.rebuild("")
+    app.move_by(-1)
+    assert app.selected_key() == "fa"
+    app.move_by(1)
+    app.move_by(1)
+    assert app.selected_key() == "c1"
+    app.move_by(1)
+    app.move_by(1)
+    assert app.selected_key() == "c2"
+    app.move_by(-1)
+    app.move_by(-1)
+    assert app.selected_key() == "fb"
+}
+
+test "seek narrows every group, keeps the selection, and esc clears it" {
+    let app: App = app_with([file(' ', 'M', "src/app.c"), file(' ', 'M', "b")])
+    app.commits = [commit("1", "Fix APP start", true), commit("2", "docs", true)]
+    app.rebuild("")
+    let _ = app.on_event(key('/'))
+    let typed: Vec<u32> = ['a', 'p', 'p']
+    for c in typed { let _ = app.on_event(key(c)) }
+    assert app.rows.len() == 4
+    let _ = app.on_event(key(terminal.KEY_DOWN))
+    assert app.selected_key() == "c1"
+    let _ = app.on_event(key(terminal.KEY_ENTER))
+    assert app.filter == "app"
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    assert app.filter == "" && app.selected_key() == "c1"
+    let _ = app.on_event(key('/'))
+    let _ = app.on_event(key('~'))
+    assert app.rows.is_empty() && app.on_event(key(terminal.KEY_ENTER)) is .None
+    assert app.on_event(key('d')) is .None
+}
+
+test "next step follows the work: conflict, commit, stage, pull, push, clear" {
+    let app: App = app_with([file('U', 'U', "a"), file('M', ' ', "b")])
+    assert app.next_step().0 == "" && app.next_step().1 == "1 conflict to fix"
+    app.files = [file('M', ' ', "b"), file(' ', 'M', "c")]
+    assert app.next_step().0 == "c" && app.next_step().1 == "commit 1 file"
+    app.files = [file(' ', 'M', "c")]
+    assert app.next_step().0 == "a"
+    app.files = []
+    app.head = Head { branch: "m", upstream: "o/m", ahead: 2, behind: 1 }
+    assert app.next_step().0 == "p"
+    app.head.behind = 0
+    assert app.next_step().1 == "push 2 commits"
+    app.head.ahead = 0
+    assert app.next_step().0 == ""
+}
+
+test "the cursor follows its file when staging reorders the list" {
+    let app: App = app_with([file(' ', 'M', "a"), file('?', '?', "*")])
+    let _ = app.on_event(key('j'))
+    let before: str = app.selected_key()
+    app.files = [file('A', ' ', "*"), file(' ', 'M', "a")]
+    app.rebuild(before)
+    assert app.selected_key() == "f*"
+    app.files = []
+    app.rebuild("f*")
+    assert app.selected_key() == "" && app.on_event(key('j')) is .None
+}
+
+test "work shows the latest pushed commits, history all of them by day, and seek finds the rest" {
+    let app: App = app_with([])
+    app.commits.push(commit("new", "mine", false))
+    for i in 0..20u64 { app.commits.push(commit("$i", "subject $i", true)) }
+    app.commits[20].age = "3 weeks ago"
+    app.rebuild("")
+    assert app.rows.len() == 2 + 1 + LATEST
+    let _ = app.on_event(key('/'))
+    let typed: Vec<u32> = ['t', ' ', '1', '9']
+    for c in typed { let _ = app.on_event(key(c)) }
+    assert app.selected_key() == "c19"
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    let _ = app.on_event(key('2'))
+    assert app.rows.len() == 21 + 2
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    assert app.selected_key() == "c19"
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    assert app.view == .Work
+}
+
+test "groups: j and k stay in one, tab goes on and comes back to the same item" {
+    let keys: Vec<u32> = ['j', 'j', 'k', 'k']
+    let app: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b"), file(' ', 'M', "c")])
+    app.commits = [commit("h1", "one", false), commit("h2", "two", true)]
+    app.rebuild("")
+    for _ in 0..9u64 { let _ = app.on_event(key('j')) }
+    assert app.selected_key() == "fc"
+    let _ = app.on_event(key('k'))
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    assert app.selected_key() == "ch1"
+    for k in keys {
+        let _ = app.on_event(key(k))
+        assert app.selected_key() == "ch1"
+    }
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    assert app.selected_key() == "ch2"
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    assert app.selected_key() == "fb"
+    let _ = app.on_event(key('G'))
+    assert app.selected_key() == "ch2"
+    let _ = app.on_event(key('g'))
+    assert app.selected_key() == "fa"
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    app.files = [file(' ', 'M', "a")]
+    app.rebuild(app.selected_key())
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    let _ = app.on_event(key(terminal.KEY_TAB))
+    assert app.selected_key() == "fa"
+    app.seek("o")
+    let _ = app.on_event(key('j'))
+    assert app.selected_key() == "ch2"
+    app.open_view(.History)
+    let _ = app.on_event(key('G'))
+    assert app.selected_key() == "ch2"
+    let b: App = app_with([])
+    for k in keys { let _ = b.on_event(key(k)) }
+    let _ = b.on_event(key(terminal.KEY_TAB))
+    assert b.cursor == 0
+}

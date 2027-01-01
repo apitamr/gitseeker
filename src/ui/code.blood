@@ -1,0 +1,185 @@
+namespace gitseeker
+
+fn App.syntax_color(app: App, t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword | .Operator => app.theme.accent,
+        .StringLit => app.theme.cyan,
+        .Number | .Constant | .Type => app.theme.yellow,
+        .Function | .Property => app.theme.blue,
+        .Comment => app.theme.muted,
+        _ => app.theme.text,
+    }
+}
+
+fn App.paint_stat(app: App, mut grid: terminal.Grid, text: str, x: u64, y: u64, end: u64) {
+    let at: u64 = text.find(" | ") ?? 0
+    let to: u64 = put(mut grid, x, y, end, text[0..at], fg(app.theme.muted))
+    for c in text[at..text.len()].clone().chars() {
+        to = put(
+            mut grid,
+            to,
+            y,
+            end,
+            std.text.from_scalar(c),
+            fg(if c == '+' { app.theme.green } else if c == '-' { app.theme.red } else { app.theme.faint }),
+        )
+    }
+}
+
+fn App.paint_graph(app: App, mut grid: terminal.Grid, text: str, x: u64, y: u64, end: u64) {
+    let theme: Theme = app.theme.clone()
+    let hues: [u32; 5] = [theme.accent, theme.blue, theme.green, theme.yellow, theme.cyan]
+    let parts: Vec<str> = text.split("\u{1f}")
+    if parts.len() < 6 { return }
+    let at: u64 = x
+    for c in parts[0].clone().chars() {
+        at = put(mut grid, at, y, end, std.text.from_scalar(c), fg(hues[(parts[1].byte(at - x) - '0').to_u64()]))
+    }
+    at += 1
+    let stop: u64 = put_right(mut grid, end, y, short_age(parts[5]), fg(theme.faint)) - 1
+    at = put(mut grid, at, y, stop, parts[2], fg(theme.faint)) + 1
+    for r in parts[3].split(", ") {
+        if r.is_empty() { continue }
+        let here: bool = r.starts_with("HEAD -> ")
+        let name: str = if here { r[8..r.len()].clone() } else { r.clone() }
+        at = put(
+            mut grid,
+            at,
+            y,
+            stop,
+            " ${clean(name)} ",
+            if here { bold(fg_bg(theme.base, theme.accent)) } else { fg_bg(theme.accent, theme.raised) },
+        ) + 1
+    }
+    app.put_title(mut grid, at, y, stop, parts[4], fg(theme.text))
+}
+
+fn App.paint_mark(mut app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64) {
+    let l: DiffLine = app.diff[i].clone()
+    let .Some(n) = app.change_at(i) else { return }
+    if l.owner is .None || l.more { return }
+    let _ = put(
+        mut grid,
+        x,
+        y,
+        x + 1,
+        if l.staged { "●" } else { "○" },
+        bold(fg(if l.staged { app.theme.green } else { app.theme.text })),
+    )
+    app.hits.push(ClickArea {
+        x0: std.u64.saturating_sub(x, 1),
+        x1: x + 2,
+        y,
+        click: if app.has_line_marks(n) { .Line { i } } else { .Change { i: n } },
+    })
+}
+
+fn App.paint_cursor(app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64) {
+    let .Some(n) = app.change_at(i) else { return }
+    if app.in_diff && n == app.change && (app.cursor_lines.is_empty() || app.is_under_cursor(i)) &&
+            n < app.own_changes() {
+        let _ = put(mut grid, x, y, x + 1, "▌", fg(app.theme.accent))
+    }
+}
+
+fn App.paint_file_line(app: App, mut grid: terminal.Grid, l: DiffLine, r: Rect, y: u64, own: bool) {
+    let theme: Theme = app.theme.clone()
+    let (x, end) = (r.x + 2, r.end() - 2)
+    fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, theme.raised)
+    if own { let _ = put(mut grid, r.x, y, end, "▌", fg(theme.accent)) }
+    let (tag, color) = badge(theme, l.text)
+    let _ = put(mut grid, x, y, end, tag, bold(fg(color)))
+    let stop: u64 = app.put_counts(mut grid, end, y, l.no, l.removed)
+    app.put_path(mut grid, x + 4, y, stop, l.text, bold(fg(if own { theme.text } else { theme.muted })))
+}
+
+fn App.paint_code_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64) {
+    let theme: Theme = app.theme.clone()
+    let l: DiffLine = app.diff[i].clone()
+    let (x, end) = (r.x + 2, r.end() - 2)
+    let (sign, tone, band, hot) = match l.kind {
+        .Add => ("+", theme.green, theme.add, theme.add_hot),
+        .Del if app.layout == .Sides => ("-", theme.muted, theme.gone, theme.gone),
+        .Del => ("-", theme.red, theme.del, theme.del_hot),
+        _ => (" ", theme.faint, theme.card, theme.card),
+    }
+    if l.kind != .Same {
+        fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, if app.is_under_cursor(i) { theme.select } else { band })
+    }
+    app.put_number(mut grid, l, l.no, x + 5, y, tone)
+    if !l.more { let _ = put(mut grid, x + 6, y, end, sign, bold(fg(tone))) }
+    app.paint_code(mut grid, l, x + 8, y, end, hot)
+    let .Some(n) = app.change_at(i) else { return }
+    app.paint_cursor(mut grid, i, r.x, y)
+    if app.has_line_marks(n) || app.changes[n].from == i { app.paint_mark(mut grid, i, r.x + 1, y) }
+}
+
+fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64) {
+    let theme: Theme = app.theme.clone()
+    let l: DiffLine = app.diff[i].clone()
+    let own: bool = i < app.own_lines
+    let (x, end) = (r.x + 2, r.end() - 2)
+    match l.kind {
+        .Title => { let _ = put(mut grid, x, y, end, l.text, bold(fg(if own { theme.text } else { theme.muted }))) },
+        .Text => { let _ = put(mut grid, x, y, end, l.text, fg(theme.muted)) },
+        .Hunk => { let _ = put(mut grid, x + 3, y, end, "⋯ ${l.text}", fg(theme.faint)) },
+        .Graph => app.paint_graph(mut grid, l.text, x, y, end),
+        .Stat => app.paint_stat(mut grid, l.text, x, y, end),
+        .File => app.paint_file_line(mut grid, l, r, y, own),
+        .Same | .Add | .Del => app.paint_code_line(mut grid, i, r, y),
+    }
+}
+
+fn App.put_number(app: App, mut grid: terminal.Grid, l: DiffLine, no: u64, end: u64, y: u64, tone: u32) {
+    if no > 0 { let _ = put_right(mut grid, end, y, "$no", fg(tone)) }
+    else if l.more && !l.text.is_empty() { let _ = put_right(mut grid, end, y, "↳", fg(app.theme.faint)) }
+}
+
+fn App.paint_code(app: App, mut grid: terminal.Grid, l: DiffLine, x: u64, y: u64, end: u64, hot: u32) {
+    let at: u64 = x + l.indent
+    let spans: Vec<syntax.Span> = if l.spans.is_empty() {
+        [syntax.Span { start: 0, end: l.text.len(), tone: .Plain }]
+    } else {
+        l.spans.clone()
+    }
+    for s in spans {
+        for part in [(0u64, l.from, false), (l.from, l.to, true), (l.to, l.text.len(), false)] {
+            let lo: u64 = std.num.max<u64>(s.start, part.0)
+            let hi: u64 = std.num.min<u64>(s.end, part.1)
+            if lo >= hi { continue }
+            if at >= end {
+                let _ = put(mut grid, end - 1, y, end, "…", fg(app.theme.muted))
+                return
+            }
+            at = put(
+                mut grid,
+                at,
+                y,
+                end,
+                l.text[lo..hi],
+                if part.2 { fg_bg(app.syntax_color(s.tone), hot) } else { fg(app.syntax_color(s.tone)) },
+            )
+        }
+    }
+    if l.no_eol { let _ = put(mut grid, at + 1, y, end, "no newline at the end", fg(app.theme.muted)) }
+}
+
+@derive(Copy)
+struct Pane { from: u64, to: u64, number: u64, code: u64, end: u64, mark: u64 = 0 }
+
+@derive(Copy)
+struct PaneColors { tone: u32, band: u32, hot: u32 }
+
+fn App.paint_pane(app: App, mut grid: terminal.Grid, p: Pane, y: u64, l: DiffLine, no: u64, c: PaneColors) {
+    fill(mut grid, Rect { x: p.from, y, w: p.to - p.from, h: 1 }, c.band)
+    app.put_number(mut grid, l, no, p.number, y, c.tone)
+    app.paint_code(mut grid, l, p.code, y, p.end, c.hot)
+}
+
+fn App.paint_diff_pane(mut app: App, mut grid: terminal.Grid, p: Pane, y: u64, k: u64, no: u64, colors: PaneColors) {
+    let band: u32 = if app.is_under_cursor(k) { app.theme.select } else { colors.band }
+    app.paint_pane(mut grid, p, y, app.diff[k].clone(), no, PaneColors { band, ..colors })
+    app.paint_cursor(mut grid, k, p.from, y)
+    let .Some(n) = app.change_at(k) else { return }
+    if app.has_line_marks(n) { app.paint_mark(mut grid, k, p.mark, y) }
+}

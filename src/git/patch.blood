@@ -1,0 +1,201 @@
+namespace gitseeker
+
+fn lines_of_kind(v: Vec<DiffLine>, kind: LineKind) -> Vec<DiffLine> { v.filter({ l => l.kind == kind }) }
+
+/// Marks the staged lines of `all`, the diff from HEAD to the files. False when one diff cannot show it,
+/// such as for a line that was staged and then edited again.
+pub fn mark_staged(mut all: Vec<DiffLine>, staged: Vec<DiffLine>, unstaged: Vec<DiffLine>) -> bool {
+    let staged_old: Vec<DiffLine> = lines_of_kind(staged, .Del)
+    let staged_new: Vec<DiffLine> = lines_of_kind(staged, .Add)
+    let unstaged_old: Vec<DiffLine> = lines_of_kind(unstaged, .Del)
+    let unstaged_new: Vec<DiffLine> = lines_of_kind(unstaged, .Add)
+    let (so, sn, uo, un) = (0u64, 0u64, 0u64, 0u64)
+    for n in 0..all.len() {
+        if all[n].kind == .Del {
+            if so < staged_old.len() && staged_old[so].no == all[n].no {
+                all[n].staged = true
+                so += 1
+            } else if uo < unstaged_old.len() && unstaged_old[uo].text == all[n].text {
+                all[n].at = unstaged_old[uo].no
+                uo += 1
+            } else { return false }
+        } else if all[n].kind == .Add {
+            if un < unstaged_new.len() && unstaged_new[un].no == all[n].no {
+                un += 1
+            } else if sn < staged_new.len() && staged_new[sn].text == all[n].text {
+                all[n].staged = true
+                all[n].at = staged_new[sn].no
+                sn += 1
+            } else { return false }
+        }
+    }
+    so == staged_old.len() && sn == staged_new.len() && uo == unstaged_old.len() && un == unstaged_new.len()
+}
+
+pub struct PickLine { at: u64, text: str }
+
+pub struct Pick { path: str, orig: str = "", staged: bool, fresh: bool = false, lines: Vec<PickLine> }
+
+pub fn pick_lines(v: Vec<DiffLine>, chosen: Vec<u64>, f: File) -> Pick {
+    let lines: Vec<PickLine> = []
+    for first in chosen {
+        let kind: LineKind = v[first].kind
+        let text: str = "${if kind == .Del { "-" } else { "+" }}${v[first].text}"
+        let k: u64 = first + 1
+        while k < v.len() && v[k].more && v[k].kind == kind {
+            text.push(v[k].text)
+            k += 1
+        }
+        lines.push(PickLine { at: if v[first].at > 0 { v[first].at } else { v[first].no }, text })
+    }
+    Pick { path: f.path.clone(), orig: f.orig.clone(), staged: v[chosen[0]].staged, fresh: f.untracked(), lines }
+}
+
+struct PatchLine { sign: str, text: str, no_eol: bool }
+
+struct PatchHunk { old: u64, old_len: u64, new: u64, new_len: u64, lines: Vec<PatchLine> }
+
+fn read_hunk(diff: Vec<str>, mut i: u64) -> Option<PatchHunk> {
+    let ranges: Vec<str> = diff[i].split(" ")
+    if ranges.len() < 4 { return .None }
+    let (old, old_len) = hunk_range(ranges[1])
+    let (new, new_len) = hunk_range(ranges[2])
+    i += 1
+    let lines: Vec<PatchLine> = []
+    while i < diff.len() && (lines.len() < old_len + new_len || diff[i].starts_with("\\")) {
+        let line: str = diff[i].clone()
+        i += 1
+        if line.is_empty() { return .None }
+        if line.starts_with("\\") {
+            let count: u64 = lines.len()
+            if count > 0 { lines[count - 1].no_eol = true }
+            continue
+        }
+        lines.push(PatchLine { sign: line[0..1].clone(), text: line[1..line.len()].clone(), no_eol: false })
+    }
+    if lines.len() != old_len + new_len { return .None }
+    .Some(PatchHunk { old, old_len, new, new_len, lines })
+}
+
+struct Matcher { old: Vec<PickLine> = [], new: Vec<PickLine> = [], old_done: u64 = 0, new_done: u64 = 0 }
+
+fn Matcher.of(p: Pick) -> Matcher {
+    let m: Matcher = Matcher {}
+    for l in p.lines { if l.text.starts_with("-") { m.old.push(l.clone()) } else { m.new.push(l.clone()) } }
+    m
+}
+
+fn Matcher.is_done(m: Matcher) -> bool { m.old_done == m.old.len() && m.new_done == m.new.len() }
+
+fn Matcher.select(mut m: Matcher, h: PatchHunk, unstage: bool) -> Option<Vec<PatchLine>> {
+    let out: Vec<PatchLine> = []
+    let any: bool = false
+    for k in 0..std.num.max<u64>(h.old_len, h.new_len) {
+        if k < h.old_len {
+            let l: PatchLine = h.lines[k].clone()
+            if matches_next(m.old, m.old_done, h.old + k, "-${l.text}")? {
+                m.old_done += 1
+                any = true
+                out.push(l)
+            } else if !unstage { out.push(PatchLine { sign: " ", ..l }) }
+        }
+        if k < h.new_len {
+            let l: PatchLine = h.lines[h.old_len + k].clone()
+            if matches_next(m.new, m.new_done, h.new + k, "+${l.text}")? {
+                m.new_done += 1
+                any = true
+                out.push(l)
+            } else if unstage { out.push(PatchLine { sign: " ", ..l }) }
+        }
+    }
+    .Some(if any { out } else { [] })
+}
+
+fn matches_next(want: Vec<PickLine>, next: u64, at: u64, raw: str) -> Option<bool> {
+    if next >= want.len() || want[next].at != at { return .Some(false) }
+    let shown: str = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+    if clean(shown) == want[next].text { .Some(true) } else { .None }
+}
+
+/// `git apply` needs a newline on every line but the last one of a side, and `kept` is the sign of that side.
+fn fix_line_ends(lines: Vec<PatchLine>, kept: str) -> Vec<PatchLine> {
+    let last: u64 = 0
+    for k in 0..lines.len() { if lines[k].sign == " " || lines[k].sign == kept { last = k } }
+    let out: Vec<PatchLine> = []
+    for k in 0..lines.len() {
+        let l: PatchLine = lines[k].clone()
+        if l.no_eol && k < last && l.sign == " " {
+            out.push(PatchLine { sign: if kept == "+" { "-" } else { "+" }, ..l.clone() })
+            l.sign = kept.clone()
+        }
+        if l.sign == kept && k < last { l.no_eol = false }
+        out.push(l)
+    }
+    out
+}
+
+struct PatchNames { old: str = "", new: str = "", mode: str = "" }
+
+fn PatchNames.read(mut n: PatchNames, line: str) {
+    if line.starts_with("--- ") { n.old = line[4..line.len()].clone() }
+    if line.starts_with("+++ ") { n.new = line[4..line.len()].clone() }
+    if line.starts_with("new file mode ") || line.starts_with("deleted file mode ") { n.mode = line.clone() }
+}
+
+fn PatchNames.header(n: PatchNames, unstage: bool) -> Option<str> {
+    let name: str = if n.new == "/dev/null" { n.old.clone() } else { n.new.clone() }
+    let quoted: bool = name.starts_with("\"a/") || name.starts_with("\"b/")
+    if !quoted && !name.starts_with("a/") && !name.starts_with("b/") { return .None }
+    let path: str = name[if quoted { 3 } else { 2 }..name.len()].clone()
+    let quote: str = if quoted { "\"" } else { "" }
+    let (old, new): (str, str) = ("${quote}a/$path", "${quote}b/$path")
+    let head: str = "diff --git ${old.replace("\t", "")} ${new.replace("\t", "")}\n"
+    if unstage && n.new == "/dev/null" {
+        head.push("${n.mode}\n")
+        new = "/dev/null"
+    }
+    if !unstage && n.old == "/dev/null" {
+        head.push("${n.mode}\n")
+        old = "/dev/null"
+    }
+    .Some("$head--- $old\n+++ $new\n")
+}
+
+/// Cuts the patch for `git apply --unidiff-zero` that holds only `p` out of `diff`, which has no context lines.
+/// None if those lines are not in `diff` any more, so that something else is never staged.
+pub fn pick_patch(diff: str, p: Pick) -> Option<str> {
+    // Not `lines()`: a patch has to keep each carriage return.
+    let lines: Vec<str> = diff.split("\n")
+    let names: PatchNames = PatchNames {}
+    let matcher: Matcher = Matcher.of(p)
+    let hunks: str = ""
+    let (taken, made) = (0u64, 0u64)
+    let i: u64 = 0
+    while i < lines.len() {
+        if !lines[i].starts_with("@@ ") {
+            names.read(lines[i])
+            i += 1
+            continue
+        }
+        let h: PatchHunk = read_hunk(lines, mut i)?
+        let chosen: Vec<PatchLine> = matcher.select(h, p.staged)?
+        if chosen.is_empty() { continue }
+        let (old, new) = (0u64, 0u64)
+        let body: str = ""
+        for l in move fix_line_ends(chosen, if p.staged { "-" } else { "+" }) {
+            if l.sign != "+" { old += 1 }
+            if l.sign != "-" { new += 1 }
+            body.push("${l.sign}${l.text}\n")
+            if l.no_eol { body.push("\\ No newline at end of file\n") }
+        }
+        // Git searches nearby for equal lines, so the line numbers have to be exact.
+        let old_first: u64 = if h.old_len == 0 { h.old + 1 } else { h.old }
+        let new_first: u64 = if h.new_len == 0 { h.new + 1 } else { h.new }
+        let (from, to) = if p.staged { (new_first + made - taken, h.new) } else { (h.old, old_first + made - taken) }
+        taken += if p.staged { new } else { old }
+        made += if p.staged { old } else { new }
+        hunks.push("@@ -$from,$old +$to,$new @@\n$body")
+    }
+    if hunks.is_empty() || !matcher.is_done() { return .None }
+    .Some("${names.header(p.staged)?}$hunks")
+}

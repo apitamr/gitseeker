@@ -1,0 +1,164 @@
+namespace gitseeker
+
+const LATEST: u64 = 5
+
+fn App.searchable_text(app: App, kind: Kind, i: u64) -> str {
+    match kind {
+        .File => "${app.files[i].path} ${app.files[i].orig}",
+        .Stash => app.stashes[i].subject.clone(),
+        .Commit => "${app.commits[i].subject} ${app.commits[i].author} ${app.commits[i].hash}",
+        .Branch => app.branches[i].name.clone(),
+        .Heading | .Folder => "",
+    }
+}
+
+pub fn App.selected_key(app: App) -> str {
+    if app.cursor >= app.rows.len() { return "" }
+    let i: u64 = app.rows[app.cursor].i
+    match app.rows[app.cursor].kind {
+        .File => "f${app.files[i].path}",
+        .Stash => "s${app.stashes[i].name}",
+        .Commit => "c${app.commits[i].hash}",
+        .Branch => "b${app.branches[i].name}",
+        .Folder => "d${app.rows[app.cursor].path}",
+        .Heading => "",
+    }
+}
+
+fn App.matches(app: App, kind: Kind, i: u64) -> bool {
+    std.text.ascii_lower_str(app.searchable_text(kind, i)).contains(std.text.ascii_lower_str(app.filter))
+}
+
+fn App.add_group(mut app: App, kind: Kind, label: str, from: u64, to: u64) {
+    let hits: Vec<u64> = []
+    for i in from..to { if app.matches(kind, i) { hits.push(i) } }
+    if hits.is_empty() { return }
+    app.rows.push(Row { kind: .Heading, i: if label == "Latest" { 0 } else { hits.len() }, label: label.clone() })
+    if kind == .File && app.tree_view { app.add_folder("", "/", hits, 0) }
+    else { append(mut app.rows, hits.map({ i => Row { kind, i } })) }
+}
+
+pub fn App.rebuild(mut app: App, key: str) {
+    app.rows = []
+    let n: u64 = app.commits.len()
+    match app.view {
+        .Work => {
+            app.add_group(.File, "Changes", 0, app.files.len())
+            app.add_group(.Stash, "Shelved", 0, app.stashes.len())
+            let local: u64 = if app.unpushed() == n { 0 } else { app.unpushed() }
+            app.add_group(.Commit, "Not pushed", 0, local)
+            if app.filter.is_empty() { app.add_group(.Commit, "Latest", local, std.num.min<u64>(n, local + LATEST)) }
+            else { app.add_group(.Commit, "History", local, n) }
+        },
+        .History => {
+            let group: str = ""
+            for i in 0..n {
+                if !app.matches(.Commit, i) { continue }
+                let g: str = age_group(app.commits[i].age)
+                if g != group {
+                    app.rows.push(Row { kind: .Heading, label: g.clone() })
+                    group = g
+                }
+                app.rows.push(Row { kind: .Commit, i })
+            }
+        },
+        .Branches => app.add_group(.Branch, "Branches", 0, app.branches.len()),
+    }
+    let keep: u64 = app.cursor
+    for i in 0..app.rows.len() {
+        app.cursor = i
+        if app.selected_key() == key && !key.is_empty() { return }
+    }
+    app.cursor = keep
+    app.move_by(0)
+}
+
+pub fn App.unpushed(app: App) -> u64 {
+    app.commits.find_index({ c => c.pushed }) ?? app.commits.len()
+}
+
+fn step(at: u64, by: i64, count: u64) -> u64 {
+    let to: u64 = if by < 0 { std.u64.saturating_sub(at, (-by).to_u64()) } else { at + by.to_u64() }
+    std.num.min<u64>(to, std.u64.saturating_sub(count, 1))
+}
+
+pub fn App.in_groups(app: App) -> bool { app.view == .Work && app.filter.is_empty() }
+
+pub fn App.heading_of(app: App, i: u64) -> u64 {
+    let n: u64 = i
+    while n > 0 && app.rows[n].kind != .Heading { n -= 1 }
+    n
+}
+
+pub fn App.next_heading(app: App) -> u64 {
+    for i in app.cursor + 1..app.rows.len() { if app.rows[i].kind == .Heading { return i } }
+    0
+}
+
+fn App.move_in_group(mut app: App, by: i64) {
+    if app.rows.is_empty() || !app.in_groups() {
+        app.move_by(by)
+        return
+    }
+    let first: u64 = app.heading_of(app.cursor) + 1
+    let next: u64 = app.next_heading()
+    let last: u64 = (if next > app.cursor { next } else { app.rows.len() }) - 1
+    app.cursor = std.num.clamp<u64>(step(app.cursor, by, app.rows.len()), first, last)
+}
+
+fn App.move_by(mut app: App, by: i64) {
+    let to: u64 = step(app.cursor, by, app.rows.len())
+    if to < app.rows.len() && app.rows[to].kind == .Heading { to = if by < 0 && to > 0 { to - 1 } else { to + 1 } }
+    app.cursor = to
+}
+
+fn App.next_section(mut app: App) {
+    if app.rows.is_empty() { return }
+    let to: u64 = app.next_heading()
+    let from: str = app.rows[app.heading_of(app.cursor)].label.clone()
+    let label: str = app.rows[to].label.clone()
+    let was: str = app.selected_key()
+    app.group_cursors.retain({ p => p.0 != from })
+    app.group_cursors.push((from, was))
+    app.cursor = to + 1
+    if !app.in_groups() { return }
+    let .Some(n) = app.group_cursors.find_index({ p => p.0 == label }) else { return }
+    let key: str = app.group_cursors[n].1.clone()
+    while app.cursor < app.rows.len() && app.rows[app.cursor].kind != .Heading {
+        if app.selected_key() == key { return }
+        app.cursor += 1
+    }
+    app.cursor = to + 1
+}
+
+pub fn App.next_step(app: App) -> (str, str) {
+    let conflicts: u64 = 0
+    let staged: u64 = 0
+    for f in app.files {
+        if f.conflicted() { conflicts += 1 }
+        if f.staged() { staged += 1 }
+    }
+    let local: u64 = app.unpushed()
+    if conflicts == 0 && !app.head.busy.is_empty() { ("m", "continue the ${app.head.busy}") }
+    else if conflicts > 0 { ("", "${plural(conflicts, "conflict")} to fix") }
+    else if staged > 0 { ("c", "commit ${plural(staged, "file")}") }
+    else if !app.files.is_empty() { ("a", "stage ${plural(app.files.len(), "file")}") }
+    else if app.head.behind > 0 { ("p", "pull ${plural(app.head.behind, "commit")}") }
+    else if app.head.ahead > 0 { ("P", "push ${plural(app.head.ahead, "commit")}") }
+    else if app.head.upstream.is_empty() && local > 0 && local < app.commits.len() { ("P", "publish this branch") }
+    else { ("", "all clear") }
+}
+
+fn App.seek(mut app: App, text: str) {
+    let key: str = app.selected_key()
+    app.filter = text.clone()
+    app.rebuild(key)
+}
+
+fn App.open_view(mut app: App, view: View) {
+    app.view = view
+    app.in_diff = false
+    app.filter = ""
+    app.cursor = 0
+    app.rebuild("")
+}

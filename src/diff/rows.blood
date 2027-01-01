@@ -1,0 +1,83 @@
+namespace gitseeker
+
+/// Rows where the sides differ: side `i` has `lens[i]` lines, and gaps in the rest of `rows`.
+@derive(Copy)
+pub struct Band { row: u64, rows: u64, lens: [u64; 3] }
+
+fn gaps_before(bands: Vec<Band>, side: u64, at: u64) -> u64 {
+    let n: u64 = 0
+    for b in bands {
+        if b.row >= at { break }
+        n += std.num.min<u64>(std.u64.saturating_sub(at, b.row + b.lens[side]), b.rows - b.lens[side])
+    }
+    n
+}
+
+fn band_of(c: Change) -> Band { Band { row: c.row, rows: c.rows, lens: [c.mid - c.from, c.to - c.mid, c.to - c.mid] } }
+
+/// Where `row` goes on `side` when its lines follow each other without gaps and the sides line up at row `top`.
+/// A side without lines waits while the other one scrolls through its own.
+pub fn side_row(bands: Vec<Band>, side: u64, top: u64, row: u64) -> u64 {
+    row + gaps_before(bands, side, top) - gaps_before(bands, side, row)
+}
+
+fn first_row(bands: Vec<Band>, sides: u64, top: u64, start: u64, scroll: u64) -> u64 {
+    let first: u64 = top
+    while first > start {
+        let shown: bool = false
+        for side in 0..sides { shown = shown || side_row(bands, side, top, first - 1) >= scroll }
+        if !shown { return first }
+        first -= 1
+    }
+    first
+}
+
+@derive(Copy)
+pub struct Pair { left: Option<u64>, right: Option<u64> }
+
+pub fn side_by_side(v: Vec<DiffLine>) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    let i: u64 = 0
+    for c in changes(v) {
+        add_shared(mut out, i, c.from)
+        for k in 0..std.num.max<u64>(c.mid - c.from, c.to - c.mid) {
+            out.push(Pair {
+                left: if c.from + k < c.mid { .Some(c.from + k) } else { .None },
+                right: if c.mid + k < c.to { .Some(c.mid + k) } else { .None },
+            })
+        }
+        i = c.to
+    }
+    add_shared(mut out, i, v.len())
+    out
+}
+
+/// Old lines that do not fit beside the new ones go on beside the unchanged lines below.
+pub fn with_margin(v: Vec<DiffLine>, mut all: Vec<Change>) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    let i: u64 = 0
+    for n in 0..all.len() {
+        let c: Change = all[n]
+        add_shared(mut out, i, c.from)
+        let (old, new) = (c.mid - c.from, c.to - c.mid)
+        let room: u64 = 0
+        while c.to + room < v.len() && v[c.to + room].kind == .Same { room += 1 }
+        if new == 0 && count_lines(v, c.from, c.mid) > count_lines(v, c.to, c.to + room) { room = 0 }
+        let rows: u64 = std.num.max<u64>(old, new)
+        all[n].row = out.len()
+        all[n].rows = rows
+        for k in 0..rows {
+            out.push(Pair {
+                left: if k < old { .Some(c.from + k) } else { .None },
+                right: if k < new + room { .Some(c.mid + k) } else { .None },
+            })
+        }
+        i = c.to + std.num.min<u64>(rows - new, room)
+    }
+    add_shared(mut out, i, v.len())
+    out
+}
+
+fn add_shared(mut out: Vec<Pair>, from: u64, to: u64) {
+    for k in from..to { out.push(Pair { left: .Some(k), right: .Some(k) }) }
+}

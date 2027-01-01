@@ -1,0 +1,24 @@
+namespace gitseeker
+
+/// Other terminals take these characters from the font, and most fonts have none.
+fn draws_slants(program: str, term: str) -> bool {
+    match program { "rex" | "ghostty" | "WezTerm" | "kitty" => return true, _ => () }
+    term == "xterm-kitty" || term == "xterm-ghostty" || term.starts_with("foot")
+}
+
+fn draws_pictures(program: str) -> bool needs { std.sys.Env } {
+    for name in ["VIM_TERMINAL", "TMUX", "STY", "ZELLIJ"] { if std.sys.Env.var(name) is .Some(_) { return false } }
+    match program { "rex" | "ghostty" | "WezTerm" | "kitty" => true, _ => false }
+}
+
+fn cell_size(s: terminal.Winsize) -> Cell {
+    if s.ws_col == 0 || s.ws_row == 0 || s.ws_xpixel < s.ws_col || s.ws_ypixel < s.ws_row { return Cell {} }
+    Cell { w: s.ws_xpixel.to_u64() / s.ws_col.to_u64(), h: s.ws_ypixel.to_u64() / s.ws_row.to_u64() }
+}
+
+fn cell_in_nvim(said: str) -> Cell {
+    let p: Vec<str> = said.split("x")
+    if p.len() != 2 { return Cell {} }
+    let (w, h): (u64, u64) = (std.num.parse_u64(p[0]) ?? 0, std.num.parse_u64(p[1]) ?? 0)
+    if w > 0 && h > 0 && w < 200 && h < 200 { Cell { w, h } } else { Cell {} }
+}

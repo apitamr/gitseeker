@@ -1,0 +1,40 @@
+namespace gitseeker
+
+test "status: branch, spaces in names, renames, conflicts" {
+    let (head, files) = parse_status("## main...origin/main [ahead 1]\u{0} M a b.txt\u{0}R  new\u{0}old\u{0}?? x\u{0}UU c\u{0}")
+    assert head.branch == "main" && head.upstream == "origin/main" && head.ahead == 1 && head.behind == 0
+    assert files.len() == 4
+    assert files[0].path == "a b.txt" && files[0].unstaged() && !files[0].staged()
+    assert files[1].path == "new" && files[1].orig == "old" && files[1].staged()
+    assert files[2].untracked() && !files[2].staged()
+    assert files[3].conflicted() && !files[3].staged()
+}
+
+test "commits: an empty subject stays, a broken line is dropped" {
+    let v: Vec<Commit> = parse_commits("H\u{0}h\u{0}Al\u{0}now\u{0}\nbad\n")
+    assert v.len() == 1
+    assert v[0].hash == "H" && v[0].subject == ""
+}
+
+test "head: behind, gone upstream, no commits, detached" {
+    let h: Head = parse_head("a...o/a [ahead 12, behind 3]")
+    assert h.ahead == 12 && h.behind == 3
+    assert parse_head("a...o/a [gone]").upstream == "o/a"
+    assert parse_head("No commits yet on main").branch == "main"
+    assert parse_head("HEAD (no branch)").upstream == ""
+}
+
+test "stats: plain, renamed and binary files" {
+    let files: Vec<File> = [file(' ', 'M', "a"), file('R', ' ', "new"), file(' ', 'M', "b.png")]
+    add_stats(mut files, "3\t1\ta\u{0}2\t0\t\u{0}old\u{0}new\u{0}-\t-\tb.png\u{0}")
+    assert files[0].added == 3 && files[0].removed == 1
+    assert files[1].added == 2
+    assert files[2].added == 0
+}
+
+test "stashes: the note first, the branch apart" {
+    let v: Vec<Stash> = parse_stashes("stash@{0}\u{0}On a/b: try: this\nstash@{1}\u{0}WIP on main: 12ab fix\nstash@{2}\u{0}odd\n")
+    assert v[0].subject == "try: this" && v[0].branch == "a/b"
+    assert v[1].subject == "12ab fix" && v[1].branch == "main"
+    assert v[2].subject == "odd" && v[2].branch == ""
+}

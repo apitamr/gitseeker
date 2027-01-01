@@ -1,0 +1,212 @@
+namespace gitseeker
+
+fn App.lines_to_fill(app: App) -> u64 { if app.style == .Sides && app.cols >= SIDE_COLS { app.page } else { 0 } }
+
+pub fn App.diff_rows(app: App) -> u64 {
+    if app.three_way { app.merge_rows.len() } else if app.layout != .One { app.pairs.len() } else { app.diff.len() }
+}
+
+pub fn App.own_changes(app: App) -> u64 {
+    app.changes.find_index({ c => c.from >= app.own_lines }) ?? app.changes.len()
+}
+
+fn App.top_line(app: App) -> u64 {
+    if app.layout == .One || app.scroll >= app.pairs.len() { return app.scroll }
+    let p: Pair = app.pairs[app.scroll]
+    if app.layout == .Margin { p.right ?? p.left ?? 0 } else { p.left ?? p.right ?? 0 }
+}
+
+fn App.rewrap(mut app: App, style: Style, top: u64) -> u64 {
+    let own: u64 = count_lines(app.diff, 0, std.num.min<u64>(app.own_lines, app.diff.len()))
+    let above: u64 = count_lines(app.diff, 0, std.num.min<u64>(top + 1, app.diff.len()))
+    let whole: Vec<DiffLine> = unwrap_diff(app.diff)
+    app.diff = wrap_diff(whole, app.text_widths(whole, style), style == .Seam || style == .Margin)
+    app.own_lines = line_position(app.diff, own)
+    app.wrapped_width = app.diff_width
+    line_position(app.diff, std.u64.saturating_sub(above, 1))
+}
+
+fn App.place_changes(mut app: App, style: Style) {
+    let saved: u64 = 0
+    for i in 0..app.changes.len() {
+        let c: Change = app.changes[i]
+        let staged: bool = app.diff[c.from].staged
+        app.changes[i].mixed = app.diff[c.from..c.to].any({ l => l.staged != staged })
+        if style == .Margin { continue }
+        let rows: u64 = if style == .One { c.to - c.from } else { std.num.max<u64>(c.mid - c.from, c.to - c.mid) }
+        app.changes[i].row = c.from - saved
+        app.changes[i].rows = rows
+        saved += c.to - c.from - rows
+    }
+}
+
+fn App.lay_out_merge(mut app: App, n: u64) {
+    let picks: str = std.text.join(app.merges[n].picks, ",")
+    let width: u64 = merge_room(app.diff_width)
+    if app.merge_rows.is_empty() || picks != app.merge_picks || width != app.merge_cells {
+        let keep_top: bool = width != app.merge_cells && app.scroll > 0 && app.scroll < app.merge_rows.len()
+        let part: u64 = if keep_top { app.merge_rows[app.scroll].part } else { 0 }
+        app.merge_rows = app.merges[n].rows(width)
+        app.merge_picks = picks
+        app.merge_cells = width
+        if keep_top { app.scroll = app.merge_rows.find_index({ m => m.part == part }) ?? 0 }
+    }
+    app.changes = []
+    for i in 0..app.merge_rows.len() {
+        if app.merges[n].parts[app.merge_rows[i].part].block is .None { continue }
+        if app.merge_rows[i].k == 0 { app.changes.push(Change { from: 0, mid: 0, to: 0, row: i }) }
+        let last: u64 = app.changes.len() - 1
+        app.changes[last].rows += 1
+    }
+}
+
+fn App.is_below_hole(app: App, n: u64) -> bool {
+    if app.layout != .Sides { return false }
+    for c in app.changes[0..n] { if c.row + c.rows > app.scroll && leaves_hole(c, app.page) { return true } }
+    false
+}
+
+fn App.reveal_change(mut app: App) {
+    let last: u64 = std.u64.saturating_sub(app.own_changes(), 1)
+    app.change = if app.from_last { last } else { std.num.min<u64>(app.change, last) }
+    if app.reveal && app.own_changes() > 0 {
+        let c: Change = app.changes[app.change]
+        let hidden: bool = c.row < app.scroll || c.row + std.num.min<u64>(c.rows, app.page) > app.scroll + app.page
+        if app.three_way || hidden || app.is_below_hole(app.change) { app.scroll_to(c.row) }
+    }
+    app.reveal = false
+    app.from_last = false
+    app.clamp_scroll()
+}
+
+fn App.place_line_cursor(mut app: App) {
+    app.cursor_lines = []
+    if app.in_line_mode() {
+        let groups: Vec<Vec<u64>> = line_groups(app.diff, app.changes[app.change])
+        app.line = std.num.min<u64>(app.line, groups.len() - 1)
+        app.cursor_lines = groups[app.line].clone()
+        if app.show_cursor { app.show_line() }
+    }
+    app.show_cursor = false
+}
+
+/// Lays the diff out in `style` and keeps the line at the top in place.
+pub fn App.lay_out(mut app: App, style: Style) {
+    let moved: bool = style != app.layout || (app.wrapped_width > 0 && app.wrapped_width != app.diff_width)
+    let top: u64 = app.top_line()
+    if app.diff_width > 0 && (moved || app.wrapped_width == 0) { top = app.rewrap(style, top) }
+    app.changes = changes(app.diff)
+    app.pairs = match style {
+        .One => [],
+        .Margin => with_margin(app.diff, mut app.changes),
+        _ => side_by_side(app.diff),
+    }
+    if moved {
+        app.scroll = if style == .One {
+            top
+        } else {
+            app.pairs.find_index({ p => p.left == .Some(top) || p.right == .Some(top) }) ?? 0
+        }
+    }
+    app.layout = style
+    if app.three_way {
+        let .Some(n) = app.merge else { return }
+        app.lay_out_merge(n)
+    } else {
+        app.merge_rows = []
+        app.place_changes(style)
+    }
+    app.reveal_change()
+    app.place_line_cursor()
+}
+
+fn App.clamp_scroll(mut app: App) {
+    app.scroll = std.num.min<u64>(app.scroll, std.u64.saturating_sub(app.diff_rows(), app.page))
+}
+
+pub fn App.scroll_by(mut app: App, by: i64) {
+    app.scroll = step(app.scroll, by, app.diff_rows())
+    app.clamp_scroll()
+    let end: u64 = app.scroll + app.page
+    let own: u64 = app.own_changes()
+    if own == 0 { return }
+    let c: Change = app.changes[app.change]
+    if c.row >= end || c.row + c.rows <= app.scroll {
+        for i in 0..own {
+            if app.changes[i].row >= app.scroll && app.changes[i].row < end {
+                app.change = i
+                app.line = 0
+                break
+            }
+        }
+    }
+    app.line_in_view()
+}
+
+pub struct Stretch { from: u64, to: u64, bands: Vec<Band> }
+
+fn App.change_at(app: App, i: u64) -> Option<u64> { app.changes.find_index({ c => c.from <= i && i < c.to }) }
+
+fn App.is_code(app: App, row: u64) -> bool {
+    let p: Pair = app.pairs[row]
+    match app.diff[p.left ?? p.right ?? 0].kind { .Same | .Add | .Del => true, _ => false }
+}
+
+/// The row where the sides of a block line up: a quarter down the screen, and nearer to the edge at either end.
+/// It depends on the scroll position only, so a place looks the same from both directions.
+fn App.alignment_row(app: App, bands: Vec<Band>, from: u64) -> u64 {
+    if app.scroll <= from { return from }
+    let bottom: u64 = app.scroll + app.page
+    let left: u64 = std.u64.saturating_sub(app.diff_rows(), bottom)
+    let waits: Vec<Band> = []
+    for b in bands {
+        let n: u64 = std.num.min<u64>(b.lens[0], std.num.min<u64>(b.lens[1], b.lens[2]))
+        waits.push(Band { lens: [n, n, n], ..b })
+    }
+    let all: u64 = gaps_before(waits, 0, app.diff_rows())
+    let top: u64 = app.scroll + app.page / 4
+    while top < bottom && bottom - top + all - gaps_before(waits, 0, top) > left { top += 1 }
+    while top > app.scroll && top - app.scroll + gaps_before(waits, 0, top) > app.scroll - from { top -= 1 }
+    top
+}
+
+fn App.stretch_at(app: App, row: u64) -> Stretch {
+    let s: Stretch = Stretch { from: 0, to: app.diff_rows(), bands: [] }
+    if app.three_way {
+        if app.merge is .Some(n) { s.bands = app.merge_bands(n) }
+        return s
+    }
+    if app.layout != .Sides { return s }
+    s.from = row
+    s.to = row
+    while s.from > 0 && app.is_code(s.from - 1) { s.from -= 1 }
+    while s.to < app.pairs.len() && app.is_code(s.to) { s.to += 1 }
+    for c in app.changes { if c.row >= s.from && c.row < s.to { s.bands.push(band_of(c)) } }
+    s
+}
+
+fn App.scroll_to(mut app: App, row: u64) {
+    let b: Stretch = app.stretch_at(row)
+    app.scroll = std.u64.saturating_sub(row, app.page / 4)
+    while app.scroll < row && (app.three_way || app.layout == .Sides) {
+        let top: u64 = app.alignment_row(b.bands, b.from)
+        let at: u64 = side_row(b.bands, 0, top, row)
+        if at == side_row(b.bands, 1, top, row) && at == side_row(b.bands, 2, top, row) { return }
+        app.scroll += 1
+    }
+}
+
+fn App.merge_bands(app: App, n: u64) -> Vec<Band> {
+    let bands: Vec<Band> = []
+    for i in 0..app.merge_rows.len() {
+        let m: MergeRow = app.merge_rows[i].clone()
+        let p: Part = app.merges[n].parts[m.part].clone()
+        if m.k == 0 { bands.push(Band { row: i, rows: 0, lens: [0, if p.block is .Some(_) { 1 } else { 0 }, 0] }) }
+        let last: u64 = bands.len() - 1
+        bands[last].rows += 1
+        if m.left is .Some(_) { bands[last].lens[0] = m.k + 1 }
+        if m.mid is .Some(_) { bands[last].lens[1] = m.k + 1 }
+        if m.right is .Some(_) { bands[last].lens[2] = m.k + 1 }
+    }
+    bands
+}

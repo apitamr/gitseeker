@@ -1,0 +1,195 @@
+namespace gitseeker
+
+/// `at` is the line number that staging does not change.
+pub struct LineRef { path: str, text: str, kind: LineKind, staged: bool, on: bool, at: u64 }
+
+fn stable_line_no(l: DiffLine, on: bool) -> u64 { if (l.kind == .Add) == on { l.no } else { l.other } }
+
+/// The lines that are staged together: an old line and the new one in its place, if each has one.
+pub fn line_groups(v: Vec<DiffLine>, c: Change) -> Vec<Vec<u64>> {
+    let (old, new): (Vec<u64>, Vec<u64>) = ([], [])
+    for k in c.from..c.to { if !v[k].more { if k < c.mid { old.push(k) } else { new.push(k) } } }
+    let out: Vec<Vec<u64>> = []
+    if old.len() == new.len() {
+        for k in 0..old.len() { out.push([old[k], new[k]]) }
+        return out
+    }
+    for k in old { out.push([k]) }
+    for k in new { out.push([k]) }
+    out
+}
+
+fn has_unstaged(v: Vec<DiffLine>, heads: Vec<u64>) -> bool { heads.any({ k => !v[k].staged }) }
+
+pub fn App.in_line_mode(app: App) -> bool {
+    app.in_diff && app.by_line && app.merge is .None && app.change < app.own_changes() &&
+        app.diff[app.changes[app.change].from].owner is .Some(_)
+}
+
+pub fn App.has_line_marks(app: App, n: u64) -> bool {
+    app.changes[n].mixed || (n == app.change && !app.cursor_lines.is_empty())
+}
+
+pub fn App.is_under_cursor(app: App, i: u64) -> bool {
+    if app.cursor_lines.is_empty() { return false }
+    let head: u64 = i
+    while head > 0 && app.diff[head].more && app.diff[head - 1].kind == app.diff[head].kind { head -= 1 }
+    app.cursor_lines.contains(head)
+}
+
+fn App.enter_line_mode(mut app: App) {
+    app.by_line = true
+    app.by_line = app.in_line_mode()
+    app.line = 0
+    app.show_cursor = true
+    app.line_in_view()
+}
+
+fn App.move_line(mut app: App, by: i64) {
+    app.show_cursor = true
+    let last: u64 = app.own_changes() - 1
+    let n: u64 = line_groups(app.diff, app.changes[app.change]).len()
+    if by == 1 {
+        if app.line + 1 < n {
+            app.line += 1
+        } else if app.change < last {
+            app.change += 1
+            app.line = 0
+        }
+    } else if by == -1 {
+        if app.line > 0 {
+            app.line -= 1
+        } else if app.change > 0 {
+            app.change -= 1
+            app.line = line_groups(app.diff, app.changes[app.change]).len() - 1
+        }
+    } else {
+        app.change = if by > 0 { last } else { 0 }
+        app.line = if by > 0 { line_groups(app.diff, app.changes[app.change]).len() - 1 } else { 0 }
+    }
+}
+
+fn App.rows_of_sides(app: App, c: Change, b: Stretch) -> (u64, u64) {
+    if app.layout != .Sides { return (c.row, if app.layout == .One { c.row + c.mid - c.from } else { c.row }) }
+    let top: u64 = app.alignment_row(b.bands, b.from)
+    (side_row(b.bands, 0, top, c.row), side_row(b.bands, 1, top, c.row))
+}
+
+fn row_of(c: Change, sides: (u64, u64), i: u64) -> u64 {
+    if i < c.mid { sides.0 + i - c.from } else { sides.1 + i - c.mid }
+}
+
+fn App.show_line(mut app: App) {
+    let c: Change = app.changes[app.change]
+    let b: Stretch = app.stretch_at(c.row)
+    let i: u64 = app.cursor_lines[0]
+    let row: u64 = row_of(c, app.rows_of_sides(c, b), i)
+    if row + 2 * app.page < app.scroll || row > app.scroll + 3 * app.page {
+        app.scroll = std.u64.saturating_sub(row, app.page / 2)
+        app.clamp_scroll()
+    }
+    for _ in 0..8 * app.page {
+        let at: u64 = row_of(c, app.rows_of_sides(c, b), i)
+        let was: u64 = app.scroll
+        if at < app.scroll {
+            app.scroll -= 1
+        } else if at >= app.scroll + app.page {
+            app.scroll += 1
+            app.clamp_scroll()
+        }
+        if app.scroll == was { return }
+    }
+}
+
+fn App.line_in_view(mut app: App) {
+    if !app.in_line_mode() { return }
+    let b: Stretch = Stretch { from: 0, to: 0, bands: [] }
+    let order: Vec<u64> = [app.change]
+    for n in 0..app.own_changes() { order.push(n) }
+    for k in 0..order.len() {
+        let c: Change = app.changes[order[k]]
+        if k < 2 || c.row >= b.to { b = app.stretch_at(c.row) }
+        let sides: (u64, u64) = app.rows_of_sides(c, b)
+        let end: u64 = app.scroll + app.page
+        if (sides.0 >= end || sides.0 + c.mid - c.from <= app.scroll) &&
+                (sides.1 >= end || sides.1 + c.to - c.mid <= app.scroll) {
+            continue
+        }
+        let all: Vec<Vec<u64>> = line_groups(app.diff, c)
+        for n in 0..all.len() {
+            if k == 0 && n != app.line { continue }
+            let row: u64 = row_of(c, sides, all[n][0])
+            if row >= app.scroll && row < app.scroll + app.page {
+                app.change = order[k]
+                app.line = n
+                return
+            }
+        }
+    }
+}
+
+fn App.next_open_line(app: App, after: u64, on: bool) -> Option<u64> {
+    for n in app.change..app.own_changes() {
+        for g in line_groups(app.diff, app.changes[n]) {
+            if g[0] > after && has_unstaged(app.diff, g) == on {
+                return .Some(if app.diff[g[0]].staged != on { g[0] } else { g[g.len() - 1] })
+            }
+        }
+    }
+    .None
+}
+
+fn App.toggle_line(mut app: App) -> Act {
+    let groups: Vec<Vec<u64>> = line_groups(app.diff, app.changes[app.change])
+    let chosen: Vec<u64> = groups[std.num.min<u64>(app.line, groups.len() - 1)].clone()
+    let on: bool = has_unstaged(app.diff, chosen)
+    let next: Option<u64> = app.next_open_line(chosen[0], on)
+    let l: DiffLine = app.diff[next ?? chosen[0]].clone()
+    if l.owner is .Some(f) {
+        let staged: bool = if next is .Some(_) { l.staged } else { on }
+        app.resume = .Some(LineRef {
+            path: app.files[f].path.clone(),
+            text: l.text.clone(),
+            kind: l.kind,
+            staged,
+            on,
+            at: stable_line_no(l, on),
+        })
+    }
+    app.toggle_lines(chosen)
+}
+
+fn App.is_line(app: App, i: u64, r: LineRef) -> bool {
+    let l: DiffLine = app.diff[i].clone()
+    let .Some(f) = l.owner else { return false }
+    l.kind == r.kind && l.staged == r.staged && stable_line_no(l, r.on) == r.at && l.text == r.text &&
+        app.files[f].path == r.path
+}
+
+pub fn App.resume_cursor(mut app: App) {
+    let .Some(wanted) = std.mem.replace(mut app.resume, Option<LineRef>.None) else { return }
+    for n in 0..app.own_changes() {
+        let groups: Vec<Vec<u64>> = line_groups(app.diff, app.changes[n])
+        let .Some(k) = groups.find_index({ g => g.any({ i => app.is_line(i, wanted) }) }) else {
+            continue
+        }
+        app.change = n
+        app.line = k
+        app.show_cursor = true
+        return
+    }
+}
+
+fn App.toggle_lines(mut app: App, heads: Vec<u64>) -> Act {
+    let .Some(i) = app.diff[heads[0]].owner else { return app.say("Only changes in your files can be staged") }
+    if i >= app.files.len() { return .None }
+    let on: bool = has_unstaged(app.diff, heads)
+    let chosen: Vec<u64> = heads.filter({ k => app.diff[k].staged != on })
+    let state: u8 = if on { app.files[i].y } else { app.files[i].x }
+    if state == 'T' { return app.stage_file(i, on) }
+    if state == '?' || state == 'A' || state == 'D' {
+        let all: u64 = app.diff.count({ l => is_change(l) && !l.more && l.owner == .Some(i) && l.staged != on })
+        if all == chosen.len() { return app.stage_file(i, on) }
+    }
+    .Stage { pick: pick_lines(app.diff, chosen, app.files[i]) }
+}

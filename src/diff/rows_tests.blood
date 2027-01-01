@@ -1,0 +1,33 @@
+namespace gitseeker
+
+test "the margin: old code is beside its change, and never beside the next one" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,20 +1,20 @@\n a\n-d1\n-d2\n b\n c\n-o1\n-o2\n-o3\n+n1\n e\n-g1\n-g2\n f\n")
+    let all: Vec<Change> = changes(v)
+    let rows: str = ""
+    for p in with_margin(v, mut all) {
+        let text: str = ""
+        if p.right is .Some(k) { text.push(v[k].text) }
+        if p.left != p.right { if p.left is .Some(k) { text.push("|${v[k].text}") } }
+        rows.push("$text,")
+    }
+    assert rows == "x,a,b|d1,c|d2,n1|o1,e|o2,|o3,|g1,|g2,f,"
+    assert all[0].row == 2 && all[0].rows == 2 && all[1].row == 4 && all[1].rows == 3 && all[2].row == 7 &&
+        all[2].rows == 2
+}
+
+test "slide: no side has gaps, and both line up at the top of the screen" {
+    let bands: Vec<Band> = [Band { row: 2, rows: 3, lens: [0, 3, 0] }, Band { row: 7, rows: 4, lens: [4, 1, 0] }]
+    let has: [Vec<u64>; 2] = [[0, 1, 5, 6, 7, 8, 9, 10, 11, 12], [0, 1, 2, 3, 4, 5, 6, 7, 11, 12]]
+    for top in 0..13u64 {
+        for side in 0..2u64 {
+            let before: Option<u64> = .None
+            for row in has[side] {
+                let at: u64 = side_row(bands, side, top, row)
+                if before is .Some(b) { assert at == b + 1 }
+                if row == top { assert at == top }
+                assert (row < top) == (at < top)
+                before = .Some(at)
+            }
+        }
+    }
+}

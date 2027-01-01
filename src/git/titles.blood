@@ -1,0 +1,51 @@
+namespace gitseeker
+
+pub fn short_age(age: str) -> str {
+    let w: Vec<str> = age.split(" ")
+    if w.len() < 3 { return age.clone() }
+    let unit: str = match w[1].replace(",", "") {
+        "second" | "seconds" => "s",
+        "minute" | "minutes" => "m",
+        "hour" | "hours" => "h",
+        "day" | "days" => "d",
+        "week" | "weeks" => "w",
+        "month" | "months" => "mo",
+        "year" | "years" => "y",
+        _ => return age.clone(),
+    }
+    "${w[0]}$unit"
+}
+
+pub struct Title { kind: str = "", scope: str = "", text: str }
+
+pub fn parse_title(subject: str) -> Title {
+    if subject.starts_with("Merge ") {
+        let q: Vec<str> = subject.split("'")
+        if q.len() < 3 { return Title { kind: "merge", text: subject.replace("Merge ", "") } }
+        let into: Vec<str> = subject.split(" into ")
+        let to: str = if into.len() > 1 { " → ${into[1].replace("'", "")}" } else { "" }
+        return Title { kind: "merge", text: "${q[1]}$to" }
+    }
+    let at: u64 = subject.find(": ") ?? 0
+    let head: str = subject[0..at].clone()
+    let parts: Vec<str> = head.replace("!", "").replace(")", "").split("(")
+    let known: bool = match parts[0] {
+        "feat" | "fix" | "chore" | "refactor" | "docs" | "test" | "perf" | "build" | "ci" | "style" | "revert" => true,
+        _ => false,
+    }
+    if !known { return Title { text: subject.clone() } }
+    Title {
+        kind: parts[0].clone(),
+        scope: if parts.len() > 1 { parts[1].clone() } else { "" },
+        text: subject[at + 2..subject.len()].clone(),
+    }
+}
+
+pub fn age_group(age: str) -> str {
+    let w: Vec<str> = age.split(" ")
+    if w.len() == 3 && (w[1].starts_with("second") || w[1].starts_with("minute") || w[1].starts_with("hour")) {
+        "Last 24 hours"
+    } else {
+        age.clone()
+    }
+}

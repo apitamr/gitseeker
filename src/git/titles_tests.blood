@@ -1,0 +1,17 @@
+namespace gitseeker
+
+test "ages are short, and unknown ones are left alone" {
+    assert short_age("3 hours ago") == "3h"
+    assert short_age("1 year, 2 months ago") == "1y"
+    assert short_age("vor 3 Stunden") == "vor 3 Stunden"
+}
+
+test "titles: the type and scope come apart, and other titles stay whole" {
+    let t: Title = parse_title("fix(map)!: use a: b")
+    assert t.kind == "fix" && t.scope == "map" && t.text == "use a: b"
+    assert parse_title("chore: x").scope == ""
+    assert parse_title("Note: x").text == "Note: x" && parse_title("Note: x").kind == ""
+    assert parse_title("Merge branch 'fix/a' into 'dev'").text == "fix/a → dev"
+    assert parse_title("Merge remote-tracking branch 'origin/dev' into b").text == "origin/dev → b"
+    assert parse_title("Merge pull request #1 from a/b").text == "pull request #1 from a/b"
+}

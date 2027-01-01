@@ -1,0 +1,214 @@
+namespace gitseeker
+
+fn link_color(theme: Theme, band: u32, tone: u32) -> u32 { if band == theme.card { tone } else { band } }
+
+@derive(Copy)
+enum Path { Straight, Early, Late }
+
+/// How far an edge that moves by `d` rows has come after `n` eighths of a column, in 48ths of a row. It only uses
+/// slopes that `block_shapes` has, and crosses rows between columns, so the curve has no steps.
+fn edge_rise(d: u64, n: u64, path: Path) -> u64 {
+    let k: u64 = n / 8
+    let i: u64 = 2 * (n % 8) + 1
+    let stops: [u64; 6] = match d {
+        0 => [0, 0, 0, 0, 0, 0],
+        1 => [0, 1, 2, 3, 3, 3],
+        2 => [0, 1, 3, 5, 6, 6],
+        3 => [0, 1, 3, 6, 8, 9],
+        _ => match path {
+            .Straight => match d {
+                4 => [0, 1, 3, 6, 9, 12],
+                5 => [0, 3, 6, 9, 12, 15],
+                6 => [0, 3, 6, 12, 15, 18],
+                7 => [0, 3, 9, 15, 18, 21],
+                8 => [0, 3, 9, 15, 21, 24],
+                9 => [0, 3, 9, 15, 21, 27],
+                _ => [0, 6, 12, 18, 24, 30],
+            },
+            .Early | .Late => {
+                if k == 2 { return 48 * (if path is .Late { 1 } else { d - 2 }) + 3 * i }
+                [0, 1, 3, 3 * d - 3, 3 * d - 1, 3 * d]
+            },
+        },
+    }
+    16 * stops[k] + (stops[k + 1] - stops[k]) * i
+}
+
+fn bend(a: u64, b: u64, n: u64, path: Path, back: bool) -> u64 {
+    if back {
+        return bend(b, a, 8 * BEND - 1 - n, match path { .Early => .Late, .Late => .Early, _ => .Straight }, false)
+    }
+    if b >= a { 48 * a + edge_rise(b - a, n, path) } else { 48 * a - edge_rise(a - b, n, path) }
+}
+
+fn Link.edges(k: Link, n: u64) -> (u64, u64) {
+    if k.l.len() == 0 && (k.h.to < k.l.from || k.h.from > k.l.from) {
+        let up: bool = k.h.to < k.l.from
+        let row: Range = if up {
+            Range { from: k.l.from - 1, to: k.l.from }
+        } else {
+            Range { from: k.l.from, to: k.l.from + 1 }
+        }
+        let (a, b): (u64, u64) = Link { l: row, ..k }.edges(n)
+        if n >= 8 { return (a, b) }
+        let point: u64 = 48 * k.l.from
+        return if up {
+            (std.num.min<u64>(point - (point - a) * (2 * n + 1) / 16, b - 6), b)
+        } else {
+            (a, std.num.max<u64>(point + (b - point) * (2 * n + 1) / 16, a + 6))
+        }
+    }
+    if k.h.len() == 0 && (k.l.to < k.h.from || k.l.from > k.h.from) {
+        return Link { l: k.h, h: k.l, tint: k.tint }.edges(8 * BEND - 1 - n)
+    }
+    let far: u64 = std.num.max<u64>(
+        std.num.max<u64>(k.l.from, k.h.from) - std.num.min<u64>(k.l.from, k.h.from),
+        std.num.max<u64>(k.l.to, k.h.to) - std.num.min<u64>(k.l.to, k.h.to),
+    )
+    let least: u64 = std.num.min<u64>(k.l.len(), k.h.len())
+    let straight: bool = far <= (if least == 0 { 3 } else if least == 1 { 5 } else { 10 })
+    let down: bool = k.h.from + k.h.to >= k.l.from + k.l.to
+    let (upper, lower): (Path, Path) = if straight {
+        (.Straight, .Straight)
+    } else if down {
+        (.Late, .Early)
+    } else {
+        (.Early, .Late)
+    }
+    let back: bool = k.h.len() == 0
+    let a: u64 = bend(k.l.from, k.h.from, n, upper, back)
+    (a, std.num.max<u64>(bend(k.l.to, k.h.to, n, lower, back), a + 6))
+}
+
+fn dots_below(l: u64, r: u64) -> u64 {
+    let dots: u64 = 0
+    for n in 0..8u64 {
+        let i: u64 = 2 * n + 1
+        let y: u64 = std.u64.saturating_sub(if r >= l { 16 * l + (r - l) * i } else { 16 * l - (l - r) * i }, 48)
+        for d in 0..8u64 { if 3 * (2 * d + 1) >= y { dots |= 1u64 << (8 * d + n) } }
+    }
+    dots
+}
+
+/// Characters and the part of the cell they fill: one bit for each of 8 by 8 dots, from the top left.
+fn block_shapes(slants: bool) -> Vec<(str, u64)> {
+    let lower: [str; 7] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇"]
+    let left: [str; 7] = ["▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+    let v: Vec<(str, u64)> = [
+        (" ", 0u64),
+        ("▘", 0x0F0F0F0Fu64),
+        ("▝", 0xF0F0F0F0u64),
+        ("▖", 0x0F0F0F0F00000000u64),
+        ("▗", 0xF0F0F0F000000000u64),
+        ("▚", 0xF0F0F0F00F0F0F0Fu64),
+        ("│", 0x1818181818181818u64),
+        ("─", 0x000000FFFF000000u64),
+    ]
+    let rows: u64 = 0
+    let columns: u64 = 0
+    for n in 0..7u64 {
+        rows |= 0xFFu64 << (56 - 8 * n)
+        columns |= 0x0101010101010101u64 << n
+        v.push((lower[n].clone(), rows))
+        v.push((left[n].clone(), columns))
+    }
+    if !slants { return v }
+    let lines: [(u64, u64); 22] = [
+        (5, 7), (5, 6), (4, 8), (4, 6), (3, 9), (4, 2), (4, 3), (5, 1),
+        (5, 3), (6, 0), (5, 4), (7, 5), (6, 5), (8, 4), (6, 4), (9, 3),
+        (2, 4), (3, 4), (1, 5), (3, 5), (0, 6), (4, 5),
+    ]
+    for i in 0..22u64 { v.push((std.text.from_scalar(0x1FB3Cu32 + i.to_u32()), dots_below(lines[i].0, lines[i].1))) }
+    v.push(("◣", dots_below(3, 6)))
+    v.push(("◢", dots_below(6, 3)))
+    v
+}
+
+fn closest_shape(shapes: Vec<(str, u64)>, dots: u64) -> (u64, bool, u64) {
+    let best: (u64, bool, u64) = (0, false, 65)
+    for i in 0..shapes.len() {
+        let n: u64 = (dots ^ shapes[i].1).popcount()
+        if n < best.2 { best = (i, false, n) }
+        if 64 - n < best.2 { best = (i, true, 64 - n) }
+    }
+    best
+}
+
+/// Links rows `l` on the left to rows `h` on the right.
+@derive(Copy)
+struct Link { l: Range, h: Range, tint: u32 }
+
+fn App.ribbons(mut app: App, mut grid: terminal.Grid, x: u64, links: Vec<Link>, r: Rect, before: u64, after: u64) {
+    if app.cell.w == 0 {
+        ribbons(mut grid, x, links, r, app.scroll, app.theme.card, app.has_slants)
+        return
+    }
+    if links.is_empty() { return }
+    let i: u64 = app.strips.find_index({ s => s.x + before == x }) ?? app.strips.len()
+    if i == app.strips.len() {
+        app.strips.push(Strip { x: x - before, y: r.y, rows: r.h, scroll: app.scroll, links: [], before, after })
+    }
+    for l in links { app.strips[i].links.push(l) }
+}
+
+fn link_dots(edges: Vec<Range>, row: u64) -> u64 {
+    let dots: u64 = 0
+    for n in 0..edges.len() {
+        for d in 0..8u64 {
+            let y: u64 = 48 * row + 3 * (2 * d + 1)
+            if y >= edges[n].from && y < edges[n].to { dots |= 1u64 << (8 * d + n) }
+        }
+    }
+    dots
+}
+
+@derive(Copy)
+struct Mix { front: u64 = 0, back: u64 = 0, ink: u32, paper: u32, size: u64 = 0 }
+
+fn Mix.add(mut m: Mix, link: Link, dots: u64) {
+    let size: u64 = std.num.max<u64>(link.l.len(), link.h.len())
+    let own: u64 = dots
+    if m.front != 0 && size < m.size { m.front &= ~own } else { own &= ~m.front }
+    if own.popcount() > m.front.popcount() {
+        m.back = m.front
+        m.paper = m.ink
+        m.front = own
+        m.ink = link.tint
+        m.size = size
+    } else if own.popcount() > m.back.popcount() {
+        m.back = own
+        m.paper = link.tint
+    }
+}
+
+fn Mix.glyph(m: Mix, shapes: Vec<(str, u64)>, card: u32) -> (str, terminal.Style) {
+    let full: bool = (m.front | m.back).popcount() >= 56 && m.back.popcount() >= 8
+    let (dots, paper): (u64, u32) = if full { (~m.back, m.paper) } else { (m.front, card) }
+    let (best, flip, _) = closest_shape(shapes, dots)
+    (shapes[best].0.clone(), if flip { fg_bg(paper, m.ink) } else { fg_bg(m.ink, paper) })
+}
+
+fn ribbons(mut grid: terminal.Grid, x: u64, links: Vec<Link>, r: Rect, scroll: u64, card: u32, slants: bool) {
+    let shapes: Vec<(str, u64)> = block_shapes(slants)
+    for k in 0..BEND {
+        let edges: Vec<Vec<Range>> = []
+        for link in links {
+            let own: Vec<Range> = []
+            for n in 8 * k..8 * k + 8 {
+                let (from, to) = link.edges(n)
+                own.push(Range { from, to })
+            }
+            edges.push(own)
+        }
+        for row in scroll..scroll + r.h {
+            let mix: Mix = Mix { ink: card, paper: card }
+            for i in 0..links.len() {
+                let dots: u64 = link_dots(edges[i], row)
+                if dots != 0 { mix.add(links[i], dots) }
+            }
+            if mix.front.popcount() < 6 { continue }
+            let (glyph, style) = mix.glyph(shapes, card)
+            let _ = put(mut grid, x + k, r.y + row - scroll, x + k + 1, glyph, style)
+        }
+    }
+}

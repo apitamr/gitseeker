@@ -1,0 +1,260 @@
+namespace gitseeker
+
+fn list_width(cols: u64) -> u64 {
+    if cols >= SIDE_COLS + 45 { std.num.clamp<u64>(cols / 4, 40, 64) }
+    else { std.num.clamp<u64>(cols * 2 / 5, 40, 78) }
+}
+
+fn App.kind_color(app: App, kind: str) -> u32 {
+    match kind {
+        "feat" => app.theme.green,
+        "fix" => app.theme.yellow,
+        "revert" => app.theme.red,
+        "perf" | "refactor" => app.theme.cyan,
+        _ => app.theme.blue,
+    }
+}
+
+fn App.put_title(app: App, mut grid: terminal.Grid, x: u64, y: u64, end: u64, subject: str, style: terminal.Style) {
+    let t: Title = parse_title(clean(subject))
+    if t.kind == "merge" {
+        let _ = put(
+            mut grid,
+            put(mut grid, x, y, end, "merge ", fg(app.theme.faint)),
+            y,
+            end,
+            t.text,
+            fg(app.theme.muted),
+        )
+        return
+    }
+    let at: u64 = x
+    if !t.kind.is_empty() { at = put(mut grid, at, y, end, t.kind, fg(app.kind_color(t.kind))) + 1 }
+    if !t.scope.is_empty() { at = put(mut grid, at, y, end, t.scope, fg(app.theme.muted)) + 1 }
+    let _ = put(mut grid, at, y, end, t.text, style)
+}
+
+fn App.put_meter(app: App, mut grid: terminal.Grid, end: u64, y: u64, added: u64, removed: u64) -> u64 {
+    let total: u64 = added + removed
+    let lit: u64 = std.num.min<u64>(total, 5)
+    let green: u64 = if total == 0 { 0 } else { lit * added / total }
+    if green == 0 && added > 0 { green = 1 }
+    if green == lit && removed > 0 && lit > 1 { green = lit - 1 }
+    let x: u64 = std.u64.saturating_sub(end, 5)
+    for i in 0..5u64 {
+        let c: u32 = if i < green { app.theme.green } else if i < lit { app.theme.red } else { app.theme.raised }
+        let _ = put(mut grid, x + i, y, end, "■", fg(c))
+    }
+    x
+}
+
+fn App.put_path(app: App, mut grid: terminal.Grid, x: u64, y: u64, end: u64, path: str, style: terminal.Style) {
+    let parts: Vec<str> = path.split("/")
+    let name: str = parts[parts.len() - 1].clone()
+    let at: u64 = put(mut grid, x, y, end, clean(name), style)
+    if name.len() < path.len() {
+        let _ = put(mut grid, at + 1, y, end, clean(path[0..path.len() - name.len() - 1].clone()), fg(app.theme.faint))
+    }
+}
+
+fn App.put_state(app: App, mut grid: terminal.Grid, x: u64, y: u64, files: Vec<File>) {
+    let theme: Theme = app.theme.clone()
+    let (conflicted, staged, unstaged): (bool, bool, bool) = (false, false, false)
+    for f in files {
+        conflicted = conflicted || f.conflicted()
+        staged = staged || f.staged()
+        unstaged = unstaged || f.unstaged()
+    }
+    let (mark, tone) = if conflicted {
+        ("!", theme.red)
+    } else if staged && unstaged {
+        ("◐", theme.yellow)
+    } else if staged {
+        ("●", theme.green)
+    } else {
+        ("○", theme.faint)
+    }
+    let _ = put(mut grid, x, y, x + 1, mark, bold(fg(tone)))
+}
+
+fn App.paint_folder(app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect, style: terminal.Style) {
+    let theme: Theme = app.theme.clone()
+    let row: Row = app.rows[i].clone()
+    let files: Vec<File> = []
+    let (added, removed): (u64, u64) = (0, 0)
+    for k in app.files_in_folder(i) {
+        added += app.files[k].added
+        removed += app.files[k].removed
+        files.push(app.files[k].clone())
+    }
+    app.put_state(mut grid, r.x + 2, y, files)
+    let end: u64 = r.end() - 2
+    let folded: bool = app.is_folded(row.path)
+    if folded { end = app.put_counts(mut grid, end, y, added, removed) }
+    let x: u64 = put(mut grid, r.x + 4 + 2 * row.depth, y, end, if folded { "▸ " } else { "▾ " }, fg(theme.muted))
+    x = put(mut grid, x, y, end, clean(row.label), style)
+    if folded { let _ = put(mut grid, x + 1, y, end, "${row.i}", fg(theme.faint)) }
+}
+
+fn App.paint_file(app: App, mut grid: terminal.Grid, f: File, row: Row, y: u64, r: Rect, style: terminal.Style) {
+    let theme: Theme = app.theme.clone()
+    app.put_state(mut grid, r.x + 2, y, [f.clone()])
+    let x: u64 = r.x + 4 + 2 * row.depth
+    let (tag, tint) = badge(theme, f.path)
+    let _ = put(mut grid, x, y, r.end(), clean(tag), fg(tint))
+    let end: u64 = r.end() - 2
+    let gone: bool = f.x == 'D' || f.y == 'D'
+    if r.w >= 56 && f.added + f.removed > 0 { end = app.put_meter(mut grid, end, y, f.added, f.removed) - 1 }
+    end = app.put_counts(mut grid, end, y, f.added, f.removed)
+    let what: str = if f.conflicted() {
+        "conflict"
+    } else if f.untracked() || f.x == 'A' {
+        "new"
+    } else if gone {
+        "deleted"
+    } else if !f.orig.is_empty() {
+        "moved"
+    } else {
+        ""
+    }
+    if !what.is_empty() {
+        end = put_right(mut grid, end, y, what, fg(if f.conflicted() { theme.red } else { theme.muted })) - 1
+    }
+    let name: terminal.Style = style
+    if gone { name.attr = terminal.attr_with(name.attr, terminal.ATTR_STRIKE) }
+    if row.label.is_empty() {
+        app.put_path(mut grid, x + 4, y, end, f.path, name)
+    } else {
+        let _ = put(mut grid, x + 4, y, end, clean(row.label), name)
+    }
+}
+
+fn App.paint_progress(app: App, mut grid: terminal.Grid, from: u64, y: u64, end: u64) {
+    let staged: u64 = app.files.count({ f => f.staged() && !f.unstaged() })
+    if staged == 0 { return }
+    let said: str = "$staged/${app.files.len()} staged"
+    if end < from + said.len() + 1 { return }
+    let x: u64 = std.u64.saturating_sub(put_right(mut grid, end, y, said, fg(app.theme.muted)), 11)
+    if x <= from { return }
+    for i in 0..10u64 {
+        let _ = put(
+            mut grid,
+            x + i,
+            y,
+            end,
+            "━",
+            fg(if i * app.files.len() < staged * 10 { app.theme.green } else { app.theme.raised }),
+        )
+    }
+}
+
+fn App.paint_heading(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect) {
+    let theme: Theme = app.theme.clone()
+    let row: Row = app.rows[i].clone()
+    let end: u64 = r.end() - 2
+    let groups: bool = app.in_groups() && !app.in_diff
+    let here: bool = groups && i == app.heading_of(app.cursor)
+    let x: u64 = put(mut grid, r.x + 2, y, end, row.label, bold(fg(if here { theme.accent } else { theme.muted })))
+    if row.i > 0 { x = put(mut grid, x + 1, y, end, "${row.i}", fg(if here { theme.accent } else { theme.faint })) }
+    if groups && !here && i == app.next_heading() {
+        x = app.put_key(mut grid, x + 2, y, end, "tab", "", terminal.KEY_TAB)
+    }
+    if row.label == "Changes" { app.paint_progress(mut grid, x, y, end) }
+}
+
+fn App.author_color(app: App, author: str) -> u32 {
+    let colors: [u32; 5] = [app.theme.blue, app.theme.green, app.theme.yellow, app.theme.cyan, app.theme.accent]
+    let sum: u64 = 0
+    for b in std.bytes.of_str(author) { sum += b.to_u64() }
+    colors[sum % 5]
+}
+
+fn App.paint_commit(app: App, mut grid: terminal.Grid, c: Commit, y: u64, r: Rect, style: terminal.Style) {
+    let end: u64 = r.end() - 2
+    let (mark, color) = if c.pushed { ("◇", app.theme.faint) } else { ("◆", app.theme.yellow) }
+    let _ = put(mut grid, r.x + 2, y, end, mark, fg(color))
+    let stop: u64 = if app.view == .History {
+        put_right(mut grid, end, y, clean(c.author).split(" ")[0], fg(app.author_color(c.author)))
+    }
+        else {
+            put_right(mut grid, end, y, short_age(c.age), fg(app.theme.faint))
+        }
+    app.put_title(mut grid, r.x + 4, y, stop - 1, c.subject, style)
+}
+
+fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect) {
+    let theme: Theme = app.theme.clone()
+    let row: Row = app.rows[i].clone()
+    let end: u64 = r.end() - 2
+    if row.kind == .Heading {
+        app.paint_heading(mut grid, i, y, r)
+        return
+    }
+    let style: terminal.Style = fg(theme.text)
+    if i == app.cursor {
+        fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, if app.in_diff { theme.raised } else { theme.select })
+        let _ = put(mut grid, r.x, y, end, "▌", fg(if app.in_diff { theme.faint } else { theme.accent }))
+        style = bold(style)
+    }
+    let fold: u64 = r.x + 4 + 2 * row.depth
+    if row.kind == .Folder { app.hits.push(ClickArea { x0: fold, x1: fold + 2, y, click: .Fold { i } }) }
+    if row.kind == .File || row.kind == .Folder {
+        app.hits.push(ClickArea { x0: r.x, x1: r.x + 4, y, click: .Toggle { i } })
+    }
+    app.hits.push(ClickArea { x0: r.x, x1: r.end(), y, click: .Row { i } })
+    match row.kind {
+        .File => app.paint_file(mut grid, app.files[row.i], row, y, r, style),
+        .Folder => app.paint_folder(mut grid, i, y, r, style),
+        .Commit => app.paint_commit(mut grid, app.commits[row.i], y, r, style),
+        .Stash => {
+            let _ = put(mut grid, r.x + 2, y, end, "≡", fg(theme.yellow))
+            let stop: u64 = put_right(mut grid, end, y, clean(app.stashes[row.i].branch), fg(theme.faint))
+            let _ = put(mut grid, r.x + 4, y, stop - 1, clean(app.stashes[row.i].subject), style)
+        },
+        .Branch => {
+            let b: Branch = app.branches[row.i].clone()
+            if b.current { let _ = put(mut grid, r.x + 2, y, end, "●", fg(theme.green)) }
+            let stop: u64 = put_right(mut grid, end, y, b.track, fg(theme.yellow))
+            let _ = put(mut grid, r.x + 4, y, stop - 1, clean(b.name), style)
+        },
+        .Heading => (),
+    }
+}
+
+fn App.paint_list(mut app: App, mut grid: terminal.Grid, card: Rect) {
+    let theme: Theme = app.theme.clone()
+    fill(mut grid, card, theme.card)
+    let r: Rect = card
+    let seeking: bool = app.modal is .Input { ask: .Seek, .. }
+    if seeking || !app.filter.is_empty() {
+        fill(mut grid, Rect { x: r.x + 2, y: r.y, w: r.w - 4, h: 1 }, theme.raised)
+        let x: u64 = put(mut grid, r.x + 3, r.y, r.end() - 3, "/ ", bold(fg(theme.accent)))
+        x = put(mut grid, x, r.y, r.end() - 3, app.filter, fg(theme.text))
+        if seeking { terminal.set_cursor(mut grid, x, r.y, true) }
+        r = Rect { y: r.y + 2, h: r.h - 2, ..r }
+    }
+    let n: u64 = app.rows.len()
+    if n == 0 {
+        let _ = put(
+            mut grid,
+            r.x + 2,
+            r.y,
+            r.end() - 2,
+            if app.filter.is_empty() { "Nothing here yet" } else { "Nothing matches" },
+            fg(theme.muted),
+        )
+    }
+    let lines: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..n {
+        if app.rows[i].kind == .Heading && i > 0 { next += 1 }
+        lines.push(next)
+        next += 1
+    }
+    let cursor: u64 = if app.cursor < n { lines[app.cursor] } else { 0 }
+    let from: u64 = std.num.min<u64>(std.u64.saturating_sub(cursor, r.h / 2), std.u64.saturating_sub(next, r.h))
+    for i in 0..n {
+        if lines[i] >= from && lines[i] < from + r.h { app.paint_row(mut grid, i, r.y + lines[i] - from, r) }
+    }
+    app.paint_scrollbar(mut grid, r, from, next)
+}

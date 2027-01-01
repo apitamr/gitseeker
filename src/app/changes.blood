@@ -1,0 +1,74 @@
+namespace gitseeker
+
+fn App.go_to_change(mut app: App, forward: bool) -> Act {
+    app.reveal = true
+    app.line = 0
+    app.show_cursor = true
+    if !app.in_diff {
+        app.in_diff = true
+        app.by_line = false
+        return .None
+    }
+    if forward && app.change + 1 < app.own_changes() {
+        app.change += 1
+        return .None
+    }
+    if !forward && app.change > 0 {
+        app.change -= 1
+        return .None
+    }
+    let to: u64 = if forward { app.cursor + 1 } else { std.u64.saturating_sub(app.cursor, 1) }
+    while to > 0 && to < app.rows.len() && app.rows[to].kind == .Folder { to = if forward { to + 1 } else { to - 1 } }
+    if to >= app.rows.len() || app.rows[to].kind != .File || app.rows[app.cursor].kind != .File {
+        return app.say(if forward { "That was the last change" } else { "This is the first change" })
+    }
+    app.cursor = to
+    app.change = 0
+    app.from_last = !forward
+    .None
+}
+
+pub fn App.add_merge(mut app: App, move m: Merge) {
+    let .Some(n) = app.merges.find_index({ k => k.path == m.path }) else {
+        app.merge = .Some(app.merges.len())
+        app.merges.push(m)
+        return
+    }
+    app.merge = .Some(n)
+    if app.merges[n].text != m.text { app.merges[n] = m }
+}
+
+fn App.unsaved(app: App) -> bool { app.merges.any({ m => m.open() < m.picks.len() }) }
+
+fn App.pick_side(mut app: App, i: u64, side: str) -> Act {
+    let .Some(n) = app.merge else { return .None }
+    if !app.three_way { return app.say("This needs a wider window, or press l first to give it the whole one") }
+    if i < app.merges[n].picks.len() { app.merges[n].pick(i, side) }
+    .None
+}
+
+fn App.settle(mut app: App) -> Act {
+    let .Some(n) = app.merge else { return .None }
+    let open: u64 = app.merges[n].open()
+    if open == 0 {
+        return .Settle {file: Settled {
+            path: app.merges[n].path.clone(),
+            old: app.merges[n].text.clone(),
+            text: app.merges[n].result(),
+        }}
+    }
+    app.change = app.merges[n].picks.find_index({ p => p.is_empty() }) ?? 0
+    app.reveal = true
+    app.say("${plural(open, "conflict")} left. o takes ours, t takes theirs, x neither")
+}
+
+fn App.toggle_change(mut app: App, n: u64) -> Act {
+    if app.merge is .Some(_) { return app.settle() }
+    if n >= app.changes.len() { return app.say("There is no change to stage here") }
+    let c: Change = app.changes[n]
+    let heads: Vec<u64> = []
+    for k in c.from..c.to { if !app.diff[k].more { heads.push(k) } }
+    app.toggle_lines(heads)
+}
+
+fn App.stage_file(app: App, i: u64, on: bool) -> Act { app.stage_files([i], on) }

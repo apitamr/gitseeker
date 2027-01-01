@@ -1,0 +1,78 @@
+namespace gitseeker
+
+fn heads_of(v: Vec<DiffLine>, c: Change) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for u in line_groups(v, c) { for k in u { out.push(k) } }
+    out.sort()
+    out
+}
+
+fn hunks_for(diff: str, staged: bool, lines: Vec<(u64, str)>) -> str {
+    let p: Pick = Pick { path: "x y", staged, lines: [] }
+    for l in lines { p.lines.push(PickLine { at: l.0, text: l.1.clone() }) }
+    match pick_patch(diff, p) { .Some(s) => s[s.find("@@") ?? 0..s.len()].clone(), .None => "none" }
+}
+
+test "one change: the patch has only it, at the exact line, with git's own bytes" {
+    let head: str = "diff --git a/x y b/x y\n--- a/x y\t\n+++ b/x y\t\n"
+    let diff: str = "$head@@ -2,0 +3 @@\n+-- new\r\n@@ -9 +10,0 @@\n-\tend\n\\ No newline at end of file\n"
+    assert pick_patch(
+        diff,
+        Pick { path: "x y", staged: false, lines: [PickLine { at: 3, text: "+-- new" }] },
+    ) == .Some("$head@@ -2,0 +3,1 @@\n+-- new\r\n")
+    assert hunks_for(diff, false, [(9, "-    end")]) == "@@ -9,1 +9,0 @@\n-\tend\n\\ No newline at end of file\n"
+    assert hunks_for(diff, false, [(3, "+-- new"), (9, "-    end")]).contains("@@ -9,1 +10,0 @@")
+    assert hunks_for(diff, false, [(3, "+-- other")]) == "none"
+    assert hunks_for(diff, false, [(4, "+-- new")]) == "none"
+}
+
+test "one line: what is not picked stays as it is, and in order" {
+    let diff: str = "--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n-a\n-b\n+A\n+B\n+C\n"
+    assert hunks_for(diff, false, [(1, "-a"), (1, "+A")]) == "@@ -1,2 +1,2 @@\n-a\n+A\n b\n"
+    assert hunks_for(diff, false, [(3, "+C")]) == "@@ -1,2 +1,3 @@\n a\n b\n+C\n"
+    assert hunks_for(diff, true, [(1, "-a"), (1, "+A")]) == "@@ -1,3 +1,3 @@\n-a\n+A\n B\n C\n"
+}
+
+test "one line: a file without a newline at its end gets one if a line comes after it" {
+    let none: str = "\\ No newline at end of file\n"
+    let diff: str = "--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n$none+a\n+b\n$none"
+    assert hunks_for(diff, false, [(2, "+b")]) == "@@ -1,1 +1,2 @@\n-a\n$none+a\n+b\n$none"
+    assert hunks_for(diff, false, [(1, "-a"), (1, "+a")]) == "@@ -1,1 +1,1 @@\n-a\n$none+a\n"
+    assert hunks_for(
+        "--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n-a\n-b\n+c\n$none",
+        false,
+        [(1, "+c")],
+    ) == "@@ -1,2 +1,3 @@\n a\n+c\n b\n"
+}
+
+test "one line: a new file is made with the lines that are picked, and one that is gone is brought back" {
+    let diff: str = "diff --git a/n b/n\nnew file mode 100755\nindex 0..1\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,2 @@\n+1\n+2\n"
+    assert pick_patch(
+        diff,
+        Pick { path: "n", staged: false, fresh: true, lines: [PickLine { at: 2, text: "+2" }] },
+    ) == .Some("diff --git a/n b/n\nnew file mode 100755\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,1 @@\n+2\n")
+    assert pick_patch(
+        diff,
+        Pick { path: "n", staged: true, lines: [PickLine { at: 2, text: "+2" }] },
+    ) == .Some("diff --git a/n b/n\n--- a/n\n+++ b/n\n@@ -1,1 +1,2 @@\n 1\n+2\n")
+}
+
+test "a partly staged file shows one diff, unless a staged line was edited again" {
+    let all: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,4 @@\n+a\n one\n-two\n+2\n three\n")
+    let staged: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n")
+    let unstaged: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,4 @@\n+a\n one\n 2\n three\n")
+    assert mark_staged(mut all, staged, unstaged)
+    assert !all[1].staged && all[3].staged && all[4].staged
+    let again: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,3 @@\n one\n-2\n+second\n three\n")
+    assert !mark_staged(mut all, staged, again)
+    let part: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,2 +1,3 @@\n-a\n-b\n+A\n+B\n+C\n")
+    assert mark_staged(
+        mut part,
+        parse_diff("diff --git a/x b/x\n@@ -1,2 +1,2 @@\n-a\n+A\n b\n"),
+        parse_diff("diff --git a/x b/x\n@@ -1,2 +1,3 @@\n A\n-b\n+B\n+C\n"),
+    )
+    for k in 1..6u64 { assert part[k].staged == (k == 1 || k == 3) }
+    let late: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,2 +1,3 @@\n+new\n a\n-b\n+B\n")
+    assert mark_staged(mut late, [], parse_diff("diff --git a/x b/x\n@@ -1,2 +1,3 @@\n+new\n a\n-b\n+B\n")) &&
+        late[3].at == 2
+}

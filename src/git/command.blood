@@ -1,0 +1,61 @@
+namespace gitseeker
+
+const DIFF_LIMIT: u64 = 1_000_000
+const NUL: str = "\u{0}"
+
+fn git_command(root: str, args: Vec<str>) -> std.sys.Command {
+    let cmd: std.sys.Command = std.sys.command("git")
+    cmd.cwd = root.clone()
+    // A file named `*.c` must not match others. Hooks inherit this setting, so it is only set with paths.
+    if args.contains("--") { cmd.args.push("--literal-pathspecs") }
+    append(mut cmd.args, args.clone())
+    cmd
+}
+
+fn shell(root: str, script: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("sh")
+    cmd.cwd = root.clone()
+    cmd.args = ["-c", script.clone(), "sh"]
+    append(mut cmd.args, args.clone())
+    run(cmd)
+}
+
+fn run(cmd: std.sys.Command) -> Result<str, str> needs { std.sys.Process } {
+    try { .Ok(std.sys.Process.run(cmd)?.stdout) } catch {
+        std.sys.Nonzero { output } => {
+            let said: str = output.stderr.trim()
+            .Err(if said.is_empty() { "${cmd.program} ${cmd.args[0]} failed" } else { said })
+        },
+        std.sys.IoError { path, kind } => .Err("$path: $kind"),
+    }
+}
+
+pub fn git(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } { run(git_command(root, args)) }
+
+fn git_or_empty(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    match git(root, args) { .Ok(s) => s, .Err(_) => "" }
+}
+
+const DIFF_CUT: str = "\n[diff cut at 1 MB]"
+
+/// Ignores the exit status: `diff --no-index` exits 1 when files differ.
+fn git_diff(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    try {
+        let o: std.sys.BytesOutput = std.sys.run_bytes(git_command(root, args), DIFF_LIMIT)?
+        let s: str = std.text.from_utf8_lossy(o.stdout.view_of())
+        if s.is_empty() { s.push(std.text.from_utf8_lossy(o.stderr.view_of())) }
+        if o.truncated { s.push(DIFF_CUT) }
+        s
+    } catch {
+        std.sys.IoError { path, kind } => "$path: $kind",
+    }
+}
+
+fn plain_diff(args: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let v: Vec<str> = args.clone()
+    append(mut v, ["--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"])
+    append(mut v, more.clone())
+    v
+}
+
+fn git_trimmed(root: str, args: Vec<str>) -> str needs { std.sys.Process } { git_or_empty(root, args).trim() }

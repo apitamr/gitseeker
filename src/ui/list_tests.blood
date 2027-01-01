@@ -1,0 +1,45 @@
+namespace gitseeker
+
+test "a list that fits does not scroll, and a longer one keeps the cursor in view" {
+    let app: App = app_with([])
+    for i in 0..12u64 { app.commits.push(commit("$i", "subject $i", i > 1)) }
+    let _ = app.on_event(key('2'))
+    let _ = app.on_event(key('G'))
+    let tall: terminal.Grid = terminal.new_grid(100, 24)
+    app.paint(mut tall)
+    assert terminal.cell_text(tall, 2, 1) == "9"
+    let short: terminal.Grid = terminal.new_grid(100, 12)
+    app.paint(mut short)
+    assert terminal.cell_text(short, 0, 10) == "▌"
+}
+
+test "the list is as wide in every style" {
+    for cols in [90u64, 120, 144, 145, 200, 404] {
+        let app: App = app_with([file(' ', 'M', "x")])
+        let grid: terminal.Grid = terminal.new_grid(cols, 24)
+        app.paint(mut grid)
+        let at: u64 = app.diff_x
+        for style in STYLES {
+            app.style = style
+            app.paint(mut grid)
+            assert app.diff_x == at
+        }
+    }
+}
+
+test "groups: the heading of the one with the cursor is lit, and the next one shows its key" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    app.commits = [commit("h1", "one", false), commit("h2", "two", true)]
+    app.rebuild("")
+    let grid: terminal.Grid = terminal.new_grid(160, 24)
+    for _ in 0..3u64 {
+        app.paint(mut grid)
+        let shown: str = grid_text(grid)
+        assert shown.split(" tab ").len() == 2
+        let label: str = app.rows[app.next_heading()].label.clone()
+        let y: u64 = 0
+        while !grid_row(grid, y).contains(label) { y += 1 }
+        assert grid_row(grid, y).contains(" tab ")
+        let _ = app.on_event(key(terminal.KEY_TAB))
+    }
+}

@@ -1,0 +1,144 @@
+namespace gitseeker
+
+@derive(Copy)
+struct Cell { w: u64 = 0, h: u64 = 0 }
+
+/// A picture of links, sent with the kitty graphics protocol. The thin line of an empty side goes on over `before`
+/// and `after` cells, behind the line numbers.
+struct Strip { x: u64, y: u64, rows: u64, scroll: u64, links: Vec<Link>, before: u64 = 0, after: u64 = 0 }
+
+fn Strip.cols(s: Strip) -> u64 { s.before + BEND + s.after }
+
+const FINE: u64 = 64
+const SUB: u64 = 4
+
+fn curve(a: u64, b: u64, n: u64, w: u64) -> u64 {
+    let far: u64 = if b >= a { b - a } else { a - b }
+    let gone: u64 = far * (n * n * (3 * w - 2 * n)) / (w * w * w)
+    if b >= a { a + gone } else { a - gone }
+}
+
+fn Link.curves(k: Link, n: u64, w: u64, row: u64, thin: u64) -> (u64, u64) {
+    let top: u64 = std.num.max<u64>(k.l.from, k.h.from) - std.num.min<u64>(k.l.from, k.h.from)
+    let bottom: u64 = std.num.max<u64>(k.l.to, k.h.to) - std.num.min<u64>(k.l.to, k.h.to)
+    let ahead: u64 = w * std.num.min<u64>(std.num.min<u64>(top, bottom), 8) / 64
+    let (late, early): (u64, u64) = (std.u64.saturating_sub(n, ahead), std.num.min<u64>(n, w - ahead))
+    let down: bool = k.h.from + k.h.to >= k.l.from + k.l.to
+    let a: u64 = curve(k.l.from * row, k.h.from * row, if down { late } else { early }, w - ahead)
+    let b: u64 = curve(k.l.to * row, k.h.to * row, if down { early } else { late }, w - ahead)
+    (a, std.num.max<u64>(b, a + thin))
+}
+
+fn away(at: u64, side: Range, row: u64) -> u64 {
+    std.num.max<u64>(std.u64.saturating_sub(side.from * row, at), std.u64.saturating_sub(at, side.to * row))
+}
+
+struct Canvas { px: std.bytes.Bytes, w: u64 }
+
+fn Canvas.blend(mut c: Canvas, at: u64, tint: u32, cover: u64) {
+    let rgb: [u64; 3] = [(tint >> 16).to_u64() & 255, (tint >> 8).to_u64() & 255, tint.to_u64() & 255]
+    let below: u64 = c.px.byte(at + 3).to_u64() * (256 - cover)
+    let all: u64 = 255 * cover + below
+    for k in 0..3u64 {
+        let v: u64 = (rgb[k] * 255 * cover + c.px.byte(at + k).to_u64() * below) / all
+        c.px.set(at + k, v.to_u8())
+    }
+    c.px.set(at + 3, (all / 256).to_u8())
+}
+
+fn Strip.draw_link(s: Strip, mut c: Canvas, link: Link, cw: u64, ch: u64) {
+    let (bend, start) = (BEND * cw, s.before * cw)
+    let (top, bottom) = (s.scroll * ch * FINE, (s.scroll + s.rows) * ch * FINE)
+    let row: u64 = ch * FINE
+    let thin: u64 = std.num.max<u64>((ch + 4) / 8, 1) * FINE
+    for x in 0..c.w {
+        if (x < start && link.l.len() > 0) || (x >= start + bend && link.h.len() > 0) { continue }
+        let along: u64 = std.num.min<u64>(std.u64.saturating_sub(x, start), bend - 1)
+        let edges: [(u64, u64); 4] = [(0u64, 0u64); 4]
+        let (from, to) = (bottom, top)
+        for i in 0..SUB {
+            edges[i] = link.curves(2 * (SUB * along + i) + 1, 2 * SUB * bend, row, thin)
+            from = std.num.min<u64>(from, edges[i].0)
+            to = std.num.max<u64>(to, edges[i].1)
+        }
+        from = std.num.max<u64>(from, top)
+        to = std.num.min<u64>(to, bottom)
+        if from >= to { continue }
+        for y in (from - top) / FINE..(to - top + FINE - 1) / FINE {
+            let at: u64 = top + y * FINE
+            let cover: u64 = 0
+            for e in edges {
+                cover += std.u64.saturating_sub(std.num.min<u64>(e.1, at + FINE), std.num.max<u64>(e.0, at))
+            }
+            let far: u64 = std.num.min<u64>(away(at, link.l, row), away(at, link.h, row)) / (row / 8)
+            cover = cover * (64 - std.num.min<u64>(std.u64.saturating_sub(far, 16), 48)) / 64
+            if cover > 0 { c.blend(4 * (y * c.w + x), link.tint, cover) }
+        }
+    }
+}
+
+fn Strip.clear_area(s: Strip, mut c: Canvas, r: Rect, cw: u64, ch: u64) {
+    for y in std.num.max<u64>(r.y, s.y)..std.num.min<u64>(r.bottom(), s.y + s.rows) {
+        for x in std.num.max<u64>(r.x, s.x)..std.num.min<u64>(r.end(), s.x + s.cols()) {
+            for i in 0..ch { for k in 0..cw { c.px.set(4 * (((y - s.y) * ch + i) * c.w + (x - s.x) * cw + k) + 3, 0) } }
+        }
+    }
+}
+
+/// RGBA for cells of `cw` by `ch` pixels. What dialogs cover is left open.
+fn Strip.pixels(s: Strip, cw: u64, ch: u64, over: Vec<Rect>) -> Vec<u8> {
+    let w: u64 = s.cols() * cw
+    let c: Canvas = Canvas { px: std.bytes.Bytes.zeroed(4 * w * s.rows * ch), w }
+    let order: Vec<(u64, u64)> = []
+    for i in 0..s.links.len() { order.push((std.num.max<u64>(s.links[i].l.len(), s.links[i].h.len()), i)) }
+    order.sort_by({ p, q => q.0.cmp(p.0) })
+    for o in order { s.draw_link(mut c, s.links[o.1], cw, ch) }
+    for r in over { s.clear_area(mut c, r, cw, ch) }
+    let Canvas { px, .. } = move c
+    px.into_vec()
+}
+
+const ESC: str = "\u{1b}"
+const PICTURES: u64 = 2
+const PICTURE_ID: u64 = 7_190_400
+
+fn wipe(i: u64) -> str { "${ESC}_Ga=d,d=I,i=${PICTURE_ID + i},q=2$ESC\\" }
+
+fn App.pictures(app: App, mut shown: str) -> str {
+    if app.cell.w == 0 { return "" }
+    let now: str = "${app.cell.w} ${app.cell.h}"
+    for r in app.covered { now.push(" o${r.x} ${r.y} ${r.w} ${r.h}") }
+    for s in app.strips {
+        now.push(" s${s.x} ${s.cols()} ${s.y} ${s.rows} ${s.scroll}")
+        for l in s.links { now.push(" ${l.l.from} ${l.l.to} ${l.h.from} ${l.h.to} ${l.tint}") }
+    }
+    if now == shown { return "" }
+    shown = now
+    let zoom: u64 = if app.cell.h < 24 { 2 } else { 1 }
+    let (cw, ch): (u64, u64) = (app.cell.w * zoom, app.cell.h * zoom)
+    let out: str = "${ESC}7"
+    for i in 0..PICTURES {
+        if i >= app.strips.len() {
+            out.push(wipe(i))
+            continue
+        }
+        let px: Vec<u8> = app.strips[i].pixels(cw, ch, app.covered)
+        let data: str = std.enc.base64_str(
+            std.compress.deflate.deflate_zlib_level(px.view_of(), 1).view_of(),
+            std.enc.Base64.Standard,
+        )
+        out.push("$ESC[${app.strips[i].y + 1};${app.strips[i].x + 1}H${ESC}_Ga=T,f=32,o=z,s=${app.strips[i].cols() * cw},v=${app.strips[i].rows * ch},c=${app.strips[i].cols()},r=${app.strips[i].rows},i=${PICTURE_ID + i},p=1,z=-1,C=1,q=2,")
+        let at: u64 = 0
+        while true {
+            let to: u64 = std.num.min<u64>(at + 4096, data.len)
+            out.push("m=${if to < data.len { 1u64 } else { 0u64 }};")
+            out.push(data[at..to])
+            out.push("$ESC\\")
+            if to == data.len { break }
+            out.push("${ESC}_G")
+            at = to
+        }
+    }
+    out.push("${ESC}8")
+    out
+}

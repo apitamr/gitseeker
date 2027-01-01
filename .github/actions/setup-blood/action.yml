@@ -1,0 +1,24 @@
+# Blood's own action does not support Linux on arm64. The checksums are kept here, so that a release of Blood
+# that is replaced later does not get into ours.
+name: Set up Blood
+description: Installs the Blood version that package.blood names
+runs:
+  using: composite
+  steps:
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-dev lld
+    - shell: bash
+      env:
+        # The commit of v0.0.28.
+        INSTALLER: https://raw.githubusercontent.com/anomalyco/blood/c3b7430d145ebedb7248e0b92a86780d14c8c211/tools/install/install.sh
+        PLATFORM: ${{ runner.os == 'macOS' && 'macos' || 'linux' }}-${{ runner.arch == 'X64' && 'x86_64' || 'arm64' }}
+      run: |
+        set -euo pipefail
+        version=$(sed -n 's/^ *toolchain: "\(.*\)"/\1/p' package.blood)
+        archive="blood-$version-$PLATFORM.tar.gz"
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o install.sh "$INSTALLER"
+        curl -fsSL --retry 3 -O "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
+        sh install.sh --version "$version" --archive "$archive" --checksums "$GITHUB_ACTION_PATH/SHA256SUMS"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"

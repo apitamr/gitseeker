@@ -1,0 +1,121 @@
+namespace gitseeker
+
+/// shortcut: one command keeps a copy of all of them, and has room for this many.
+const PATHS: u64 = 1000
+
+fn folder_end(path: str, from: u64) -> Option<u64> {
+    for i in from..std.u64.saturating_sub(path.len(), 1) { if path.byte(i) == '/' { return .Some(i) } }
+    .None
+}
+
+fn App.add_folder(mut app: App, path: str, label: str, files: Vec<u64>, depth: u64) {
+    app.rows.push(Row { kind: .Folder, i: files.len(), label: label.clone(), path: path.clone(), depth })
+    if app.is_folded(path) { return }
+    let from: u64 = path.len()
+    let own: Vec<u64> = []
+    let k: u64 = 0
+    while k < files.len() {
+        let first: str = app.files[files[k]].path.clone()
+        let .Some(end) = folder_end(first, from) else {
+            own.push(files[k])
+            k += 1
+            continue
+        }
+        let within: Vec<u64> = []
+        while k < files.len() && app.files[files[k]].path.starts_with(first[0..end + 1]) {
+            within.push(files[k])
+            k += 1
+        }
+        let last: str = app.files[within[within.len() - 1]].path.clone()
+        while folder_end(first, end + 1) is .Some(next) && last.starts_with(first[0..next + 1]) { end = next }
+        app.add_folder(first[0..end + 1].clone(), first[from..end].clone(), within, depth + 1)
+    }
+    for i in own {
+        app.rows.push(Row {
+            kind: .File,
+            i,
+            label: app.files[i].path[from..app.files[i].path.len()].clone(),
+            depth: depth + 1,
+        })
+    }
+}
+
+pub fn App.is_folded(app: App, path: str) -> bool { app.filter.is_empty() && app.folded.contains(path) }
+
+pub fn App.files_in_folder(app: App, n: u64) -> Vec<u64> {
+    let v: Vec<u64> = []
+    for i in 0..app.files.len() {
+        if app.files[i].path.starts_with(app.rows[n].path) && (app.filter.is_empty() || app.matches(.File, i)) {
+            v.push(i)
+        }
+    }
+    v
+}
+
+fn App.fold(mut app: App, n: u64) {
+    app.cursor = n
+    let path: str = app.rows[n].path.clone()
+    if app.folded.contains(path) { app.folded.retain({ p => p != path }) } else { app.folded.push(path) }
+    let key: str = app.selected_key()
+    app.rebuild(key)
+}
+
+fn App.on_folder_key(mut app: App, code: u32) -> Act {
+    if code == 'd' { return app.discard_folder() }
+    if code != ' ' { return .None }
+    let files: Vec<u64> = app.files_in_folder(app.cursor)
+    let on: bool = app.has_unstaged_in(app.cursor)
+    let act: Act = app.stage_files(files, on)
+    if on && files.any({ i => app.files[i].conflicted() }) {
+        return app.confirm("Stage all of this folder? Files with conflicts are then marked as resolved.", act)
+    }
+    act
+}
+
+fn App.discard_folder(mut app: App) -> Act {
+    let files: Vec<u64> = app.files_in_folder(app.cursor)
+    if files.len() > PATHS {
+        return app.say("This folder has more than $PATHS changed files. Shelve them with s, or discard a smaller folder")
+    }
+    let cmds: Vec<Vec<str>> = [
+        ["clean", "-f", "-d", "--"],
+        ["rm", "-f", "-q", "--"],
+        ["restore", "--source=HEAD", "--staged", "--worktree", "--"],
+    ]
+    let fresh: u64 = 0
+    for i in files {
+        let .Some(own) = discard_commands(app.files[i]) else {
+            return app.say("Resolve the conflicts in this folder first")
+        }
+        if app.files[i].untracked() || app.files[i].x == 'A' { fresh += 1 }
+        for c in own { cmds[match c[0] { "clean" => 0, "rm" => 1, _ => 2 }].push(c[c.len() - 1].clone()) }
+    }
+    cmds.retain({ c => c[c.len() - 1] != "--" })
+    let path: str = clean(app.rows[app.cursor].path)
+    let what: str = "Discard ALL changes ${if path.is_empty() { "to" } else { "in $path," }} ${plural(files.len(), "file")}${if fresh > 0 { ", $fresh of them new" } else { "" }}?"
+    app.confirm("$what ${app.discard_warning()}", .Run { cmds })
+}
+
+fn App.discard_warning(app: App) -> str {
+    if app.has_conflicts() {
+        "This cannot be undone."
+    } else {
+        "Until you quit, z brings them back."
+    }
+}
+
+fn App.stage_files(app: App, files: Vec<u64>, on: bool) -> Act {
+    let cmds: Vec<Vec<str>> = []
+    for i in files {
+        if if on { !app.files[i].unstaged() } else { !app.files[i].staged() } { continue }
+        if cmds.is_empty() || cmds[cmds.len() - 1].len() > PATHS {
+            cmds.push(if on { ["add", "--"] } else { ["reset", "-q", "--"] })
+        }
+        let n: u64 = cmds.len() - 1
+        cmds[n].push(app.files[i].path.clone())
+        if !on && !app.files[i].orig.is_empty() { cmds[n].push(app.files[i].orig.clone()) }
+    }
+    .Run { cmds }
+}
+
+fn App.has_unstaged_in(app: App, n: u64) -> bool { app.files_in_folder(n).any({ i => app.files[i].unstaged() }) }

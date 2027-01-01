@@ -1,0 +1,159 @@
+namespace gitseeker
+
+/// The app never runs git or writes files: each key returns what the session has to do.
+pub enum Act {
+    None,
+    Quit,
+    Refresh,
+    Remote { args: Vec<str> },
+    Undo,
+    Rewrite { how: Rewrite },
+    Message { hash: str, short: str },
+    Run { cmds: Vec<Vec<str>> },
+    Stage { pick: Pick },
+    Foreground { args: Vec<str> },
+    Edit { path: str },
+    Keep,
+    Settle { file: Settled },
+}
+
+@derive(Copy, Eq)
+pub enum Online { Idle, Fetching, Pulling, Pushing }
+
+fn Online.name(o: Online) -> str {
+    match o { .Idle => "", .Fetching => "Fetching", .Pulling => "Pulling", .Pushing => "Pushing" }
+}
+
+@derive(Copy, Eq)
+pub enum Ask { Branch, Stash, Seek }
+
+pub enum Modal {
+    None,
+    Palette { text: str, at: u64, typing: bool },
+    Input { ask: Ask, text: str },
+    Note { n: Note },
+    Confirm { question: str, act: Act },
+    Styles { was: Style },
+}
+
+@derive(Copy, Eq)
+pub enum Style { One, Sides, Margin, Seam }
+
+const STYLES: [Style; 4] = [Style.Sides, Style.Margin, Style.Seam, Style.One]
+
+pub fn Style.name(s: Style) -> str {
+    match s { .One => "One column", .Sides => "Side by side", .Margin => "Margin", .Seam => "Seam" }
+}
+
+fn Style.about(s: Style) -> str {
+    match s {
+        .One => "old lines above the new ones",
+        .Sides => "both files, with bends between them",
+        .Margin => "the new file, old code at the side",
+        .Seam => "one column, splits where edited",
+    }
+}
+
+pub fn Style.needs(s: Style) -> u64 { match s { .One => 0, .Sides | .Seam => SIDE_COLS, .Margin => MARGIN_COLS } }
+
+@derive(Copy, Eq)
+pub enum View { Work, History, Branches }
+
+@derive(Copy, Eq)
+pub enum Kind { Heading, Folder, File, Stash, Commit, Branch }
+
+pub struct Row { kind: Kind, i: u64 = 0, label: str = "", path: str = "", depth: u64 = 0 }
+
+@derive(Copy)
+pub enum Click {
+    Key { code: u32 },
+    Row { i: u64 },
+    Toggle { i: u64 },
+    Fold { i: u64 },
+    Change { i: u64 },
+    Line { i: u64 },
+    Pick { i: u64, ours: bool },
+}
+
+@derive(Copy)
+pub struct ClickArea { x0: u64, x1: u64, y: u64, click: Click }
+
+pub struct App {
+    root: str,
+    head: Head = Head {},
+    files: Vec<File> = [],
+    stashes: Vec<Stash> = [],
+    commits: Vec<Commit> = [],
+    branches: Vec<Branch> = [],
+    view: View = View.Work,
+    rows: Vec<Row> = [],
+    tree_view: bool = false,
+    group_cursors: Vec<(str, str)> = [],
+    folded: Vec<str> = [],
+    cursor: u64 = 0,
+    filter: str = "",
+    in_diff: bool = false,
+    diff: Vec<DiffLine> = [],
+    // The selected item ends here in `diff`. The files below it follow.
+    own_lines: u64 = 0,
+    diff_width: u64 = 0,
+    wrapped_width: u64 = 0,
+    theme: Theme = dark(),
+    hits: Vec<ClickArea> = [],
+    diff_x: u64 = 0,
+    has_slants: bool = false,
+    cell: Cell = Cell {},
+    strips: Vec<Strip> = [],
+    covered: Vec<Rect> = [],
+    scroll: u64 = 0,
+    fill_lines: u64 = 0,
+    // `style` is the chosen one, and `layout` the one that fits the window.
+    style: Style = Style.Sides,
+    layout: Style = Style.One,
+    pairs: Vec<Pair> = [],
+    merges: Vec<Merge> = [],
+    merge: Option<u64> = Option<u64>.None,
+    three_way: bool = false,
+    merge_rows: Vec<MergeRow> = [],
+    merge_picks: str = "",
+    merge_cells: u64 = 0,
+    changes: Vec<Change> = [],
+    change: u64 = 0,
+    by_line: bool = false,
+    line: u64 = 0,
+    cursor_lines: Vec<u64> = [],
+    // Where the line cursor goes after the next reload.
+    resume: Option<LineRef> = Option<LineRef>.None,
+    show_cursor: bool = false,
+    reveal: bool = false,
+    from_last: bool = false,
+    cols: u64 = 0,
+    page: u64 = 20,
+    modal: Modal = Modal.None,
+    message: str = "",
+    undos: Vec<Undo> = [],
+    draft: Note = Note {},
+    select_next: str = "",
+    git_dir: str = "",
+    online: Online = Online.Idle,
+    fetch_asked: bool = false,
+    spinner: u64 = 0,
+    retry_in_terminal: str = "",
+}
+
+pub fn plural(n: u64, word: str) -> str { if n == 1 { "1 $word" } else { "$n ${word}s" } }
+
+fn App.confirm(mut app: App, question: str, move act: Act) -> Act {
+    app.modal = .Confirm { question: question.clone(), act }
+    .None
+}
+
+fn App.ask(mut app: App, ask: Ask) -> Act {
+    app.modal = .Input { ask, text: "" }
+    .None
+}
+
+fn App.say(mut app: App, text: str) -> Act {
+    app.message = text.clone()
+    .None
+}

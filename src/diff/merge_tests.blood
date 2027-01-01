@@ -1,0 +1,96 @@
+namespace gitseeker
+
+fn merged() -> App {
+    let app: App = app_with([File { x: 'U', y: 'U', path: "x.ts", orig: "" }])
+    let text: str = "top\n<<<<<<< HEAD\nours\n=======\ntheirs\nmore\n>>>>>>> feat\nend\nadded\n<<<<<<< HEAD\n=======\nb\n>>>>>>> feat\n"
+    let .Some(m) = merge_of(
+        "x.ts",
+        Versions { text, ours: "top\nours\nend\n", theirs: "top\ntheirs\nmore\nend\nadded\nb\n" },
+    ) else {
+        return app
+    }
+    app.diff = [DiffLine { kind: .Title, text: "Conflict" }]
+    app.own_lines = 1
+    app.add_merge(m)
+    app
+}
+
+test "merge: the sides line up, and only the blocks are replaced" {
+    let app: App = merged()
+    let m: Merge = app.merges[0].clone()
+    assert m.ours == "HEAD" && m.theirs == "feat" && m.picks.len() == 2
+    assert m.parts.len() == 5
+    assert m.parts[3].from_theirs && !m.parts[3].from_ours && m.parts[3].left.len() == 0
+    assert m.result() == m.text
+    m.pick(0, "t")
+    m.pick(0, "o")
+    m.pick(1, "x")
+    assert m.open() == 0 && m.result() == "top\ntheirs\nmore\nours\nend\nadded\n"
+    m.pick(0, "t")
+    m.pick(1, "t")
+    assert m.result() == "top\nours\nend\nadded\nb\n"
+}
+
+test "merge: text that looks like a marker is not guessed at" {
+    assert find_blocks(["<<<<<<< a", "Title", "=======", "=======", "x", ">>>>>>> b"]) is .None
+    assert find_blocks(["<<<<<<< a", "x", "======="]) is .None
+    assert find_blocks(["Title", "======="]) is .None
+    let .Some(v) = find_blocks(["<<<<<<< a", "x", "||||||| base", "y", "=======", "z", ">>>>>>> b"]) else {
+        assert false
+        return
+    }
+    assert v[0].ours.to == 2 && v[0].theirs.from == 5
+}
+
+test "equal lines: a shortest edit, in order" {
+    let .Some(v) = equal_lines(["a", "b", "c", "a", "b", "b", "a"], ["c", "b", "a", "b", "a", "c"]) else {
+        assert false
+        return
+    }
+    assert v.len() == 4
+    for i in 1..v.len() { assert v[i].0 > v[i - 1].0 && v[i].1 > v[i - 1].1 }
+}
+
+fn whole(cuts: Vec<Piece>, lines: Vec<DiffLine>) -> Vec<str> {
+    let v: Vec<str> = []
+    for c in cuts {
+        if c.from == 0 { v.push("") }
+        let n: u64 = v.len() - 1
+        v[n].push(lines[c.line].text[c.from..c.to])
+    }
+    v
+}
+
+test "conflicts: long lines go on in the next row, on each side by itself" {
+    let long: str = "call(first, second, third, 日本語) + ".repeat(6)
+    let ours: str = "a $long\nours $long\nb\n"
+    let theirs: str = "a $long\ntheirs\nb\n"
+    let text: str = "a $long\n<<<<<<< HEAD\nours $long\n=======\ntheirs\n>>>>>>> x\nb\n"
+    let .Some(m) = merge_of("x.ts", Versions { text, ours: ours.clone(), theirs: theirs.clone() }) else {
+        assert false
+        return
+    }
+    for pick in ["", "o", "t", "x"] {
+        if !pick.is_empty() { m.picks[0] = pick.clone() }
+        for w in [110u64, 160, 320, 0] {
+            let room: u64 = merge_room(w)
+            let (left, mid, right): (Vec<Piece>, Vec<Piece>, Vec<Piece>) = ([], [], [])
+            for r in m.rows(room) {
+                if r.left is .Some(c) { left.push(c) }
+                if r.mid is .Some(c) { mid.push(c) }
+                if r.right is .Some(c) { right.push(c) }
+                if m.parts[r.part].block is .None {
+                    assert r.left is .Some(_) && r.mid is .Some(_) && r.right is .Some(_)
+                }
+            }
+            for c in left {
+                let l: DiffLine = c.show(m.left)
+                assert room == 0 || std.text.str_width(l.text) + l.indent <= room
+            }
+            assert std.text.join(whole(left, m.left), "\n") == ours.trim_end()
+            assert std.text.join(whole(right, m.right), "\n") == theirs.trim_end()
+            let result: str = match pick { "o" => ours.trim_end(), "t" => theirs.trim_end(), _ => "a $long\nb" }
+            assert std.text.join(whole(mid, m.mid), "\n") == result
+        }
+    }
+}

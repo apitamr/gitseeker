@@ -1,0 +1,90 @@
+namespace gitseeker
+
+test "side by side keeps your place" {
+    let app: App = app_with([file(' ', 'M', "x")])
+    let text: str = "diff --git a/x b/x\n@@ -1,60 +1,60 @@\n"
+    for i in 0..30u64 { text = "$text-old$i\n+new$i\n same$i\n" }
+    app.diff = parse_diff(text)
+    app.in_diff = true
+    app.style = .One
+    let grid: terminal.Grid = terminal.new_grid(120, 24)
+    app.paint(mut grid)
+    app.scroll_by(30)
+    let top: str = app.diff[app.scroll].text.clone()
+    app.style = .Sides
+    app.paint(mut grid)
+    assert app.diff[app.pairs[app.scroll].left ?? 0].text == top
+    app.style = .One
+    app.paint(mut grid)
+    assert app.diff[app.scroll].text == top
+}
+
+test "every style keeps your place, and v chooses one" {
+    let app: App = app_with([file(' ', 'M', "x")])
+    let text: str = "diff --git a/x b/x\n@@ -1,90 +1,90 @@\n"
+    for i in 0..30u64 { text = "$text-old$i\n+new$i\n same$i\n" }
+    app.diff = parse_diff(text)
+    app.own_lines = app.diff.len()
+    app.in_diff = true
+    let grid: terminal.Grid = terminal.new_grid(200, 24)
+    app.paint(mut grid)
+    for i in 0..30u64 { app.scroll_by(1) }
+    for style in [Style.Margin, Style.Seam, Style.One, Style.Sides, Style.Margin, Style.One] {
+        let row: u64 = app.scroll
+        let line: u64 = if app.layout == .One { row } else { app.pairs[row].left ?? 0 }
+        app.style = style
+        app.paint(mut grid)
+        assert app.layout == style
+        let now: u64 = if style == .One { app.scroll } else { app.pairs[app.scroll].left ?? 0 }
+        assert now <= line + 2 && line <= now + 2
+    }
+    app.style = .Sides
+    let _ = app.on_event(key('v'))
+    let _ = app.on_event(key('j'))
+    app.paint(mut grid)
+    assert app.layout == .Margin && grid_text(grid).contains("Style of diffs")
+    let _ = app.on_event(key(terminal.KEY_ESCAPE))
+    assert app.style == .Sides && app.modal is .None
+    let _ = app.on_event(key('v'))
+    let _ = app.on_event(key('k'))
+    assert app.style == .One
+    assert app.on_event(key(terminal.KEY_ENTER)) is .Keep
+    assert app.style == .One && app.modal is .None
+    let _ = app.on_event(key('v'))
+    assert app.on_event(key('3')) is .Keep && app.style == .Seam
+}
+
+test "long lines: the line at the top stays there when the window gets another width" {
+    let code: str = "word ".repeat(60)
+    let text: str = "diff --git a/x.ts b/x.ts\n@@ -0,0 +1,90 @@\n"
+    for i in 0..90u64 { text.push("+line$i $code\n") }
+    let app: App = app_with([])
+    app.in_diff = true
+    app.diff = parse_diff(text)
+    app.own_lines = app.diff.len()
+    let grid: terminal.Grid = terminal.new_grid(200, 24)
+    app.paint(mut grid)
+    while !grid_row(grid, 1).contains("line20 ") {
+        let _ = app.on_event(key('j'))
+        app.paint(mut grid)
+    }
+    for cols in [90u64, 320, 60, 200] {
+        let h: terminal.Grid = terminal.new_grid(cols, 24)
+        app.paint(mut h)
+        assert grid_row(h, 1).contains("line20 ")
+        assert app.own_lines == app.diff.len() && app.own_changes() == 1
+    }
+}
+
+test "every style knows which changes are only partly staged" {
+    let diff: str = "diff --git a/f b/f\n@@ -1,7 +1,7 @@\n-a\n-b\n+A\n+B\n c\n d\n e\n-f\n-g\n+F\n+G\n"
+    for style in STYLES {
+        let app: App = app_with([file('M', 'M', "f")])
+        app.diff = parse_diff(diff)
+        app.own_lines = app.diff.len()
+        for l in mut app.diff { l.staged = l.text == "a" || l.text == "A" || l.text == "f" || l.text == "F" }
+        app.lay_out(style)
+        assert app.changes.len() == 2
+        for c in app.changes { assert c.mixed }
+    }
+}

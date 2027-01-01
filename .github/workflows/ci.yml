@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: macos-arm64, os: macos-15 }
+          - { target: linux-x86_64, os: ubuntu-24.04 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-blood
+      - run: blood check --all-errors
+      - run: blood lint
+      - run: blood test
+      - run: scripts/package.sh ${{ matrix.target }}
+      # What is uploaded is what was tested.
+      - run: python3 tests/smoke.py dist/gitseeker-${{ matrix.target }}/gitseeker
+      - run: tests/install.sh dist/gitseeker-${{ matrix.target }}.tar.gz
+      - name: The version is the one in package.blood
+        run: |
+          version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' package.blood)
+          test "$(dist/gitseeker-${{ matrix.target }}/gitseeker --version)" = "gitseeker $version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gitseeker-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error

@@ -1,0 +1,45 @@
+namespace gitseeker
+
+test "diff: real line numbers, no noise, and a removed line that looks like a header" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x y b/x y\nindex 1..2 100644\n--- a/x y\n+++ b/x y\n@@ -10,2 +20,2 @@ fn f()\n--- old\n+++ new\n same\ndiff --git a/q b/q\n@@ -0,0 +1 @@\n+é\n")
+    assert v[0].kind == .File && v[0].text == "x y"
+    assert v[1].kind == .Hunk && v[1].text == "fn f()"
+    assert v[2].kind == .Del && v[2].no == 10 && v[2].text == "-- old"
+    assert v[3].kind == .Add && v[3].no == 20 && v[3].text == "++ new"
+    assert v[4].kind == .Same && v[4].no == 21
+    assert v[6].kind == .File && v[6].text == "q"
+    assert v[7].kind == .Add && v[7].no == 1 && v[7].text == "é"
+}
+
+test "code is coloured by its language, and each side keeps its own state" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1,2 +1,1 @@\n-/* open\n+const a = 1\n-end */\n")
+    assert v[1].spans[0].tone == .Comment
+    assert v[2].spans[0].tone == .Keyword
+    assert v[3].spans[0].tone == .Comment
+}
+
+test "changed words: only what differs, on whole characters" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1,2 +1,2 @@\n-let size = 5000\n-aé1\n+let size = 10_000\n+aè1\n")
+    assert v[0].no == 2 && v[0].removed == 2
+    assert v[1].text[v[1].from..v[1].to] == "5"
+    assert v[3].text[v[3].from..v[3].to] == "10_"
+    assert v[2].text[v[2].from..v[2].to] == "é" && v[4].text[v[4].from..v[4].to] == "è"
+}
+
+test "context: a long addition keeps what fills the other side, the rest is as usual" {
+    let text: str = "diff --git a/x b/x\n@@ -1,60 +1,71 @@\n"
+    for i in 1..11u64 { text = "$text line$i\n" }
+    text = "$text-old\n+new\n"
+    for i in 12..31u64 { text = "$text line$i\n" }
+    for i in 0..10u64 { text = "$text+more$i\n" }
+    for i in 31..60u64 { text = "$text line$i\n" }
+    let all: Vec<DiffLine> = parse_diff(text)
+    let v: Vec<DiffLine> = trim_context(all, 20)
+    assert changes(v).len() == 2
+    assert v[1].kind == .Hunk && v[1].text == "line7"
+    assert v[2].text == "line8" && v[5].text == "old" && v[9].text == "line14"
+    assert v[10].kind == .Hunk && v[10].text == "line27"
+    assert v[11].text == "line28" && v[11].no == 28
+    assert v.len() == 14 + 10 + 20 && v[v.len() - 1].text == "line50"
+    assert trim_context(all, 80).len() == 14 + 10 + 3
+}

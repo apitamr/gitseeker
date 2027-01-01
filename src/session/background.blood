@@ -1,0 +1,201 @@
+namespace gitseeker
+
+const SHOW_NS: u64 = 800_000_000
+const SPIN_NS: u64 = 100_000_000
+const FETCH_NS: u64 = 60_000_000_000
+
+/// Each fetch that fails doubles the pause, up to this: the server may want a password.
+const REST_NS: u64 = 1_920_000_000_000
+
+struct Background {
+    child: Vec<std.sys.IoChild> = [],
+    args: Vec<str> = [],
+    next: Vec<str> = [],
+    was: Snapshot = Snapshot.none(),
+    show_until: u64 = 0,
+    fetch_at: u64,
+    pause: u64 = FETCH_NS,
+}
+
+fn online_kind(args: Vec<str>) -> Online { match args[0] { "pull" => .Pulling, "push" => .Pushing, _ => .Fetching } }
+
+fn has_remote(root: str) -> bool needs { std.sys.Process } { !git_or_empty(root, ["remote"]).is_empty() }
+
+fn Background.start(
+    mut b: Background,
+    mut app: App,
+    args: Vec<str>,
+    now: u64,
+) -> Result<(), str> needs { std.sys.Process } {
+    b.args = args.clone()
+    match spawn_git(app.root, args) {
+        .Ok(child) => {
+            b.child.push(move child)
+            b.show_until = now + SHOW_NS
+            app.online = online_kind(args)
+            .Ok(())
+        },
+        .Err(e) => {
+            app.online = .Idle
+            .Err(e)
+        },
+    }
+}
+
+fn Background.start_asked(mut b: Background, mut app: App, args: Vec<str>, now: u64) needs { std.sys.Process } {
+    match app.snapshot([args.clone()]) { .Ok(s) => { b.was = s }, .Err(e) => { app.message = e } }
+    if b.start(mut app, args, now) is .Err(e) { app.message = e }
+}
+
+/// Waits for the fetch that runs now. Two at once would fail on each other's locks.
+fn Background.ask(mut b: Background, mut app: App, args: Vec<str>, now: u64) needs { std.sys.Process } {
+    if !has_remote(app.root) {
+        app.message = "This repository has no remote to ${args[0]} ${if args[0] == "push" { "to" } else { "from" }}"
+        return
+    }
+    if b.child.is_empty() {
+        b.start_asked(mut app, args, now)
+        return
+    }
+    app.online = online_kind(args)
+    b.next = args.clone()
+}
+
+fn Background.fetch_if_due(mut b: Background, mut app: App, now: u64) needs { std.sys.Process } {
+    if !b.child.is_empty() || now < b.fetch_at { return }
+    b.fetch_at = now + b.pause
+    if !has_remote(app.root) { return }
+    app.fetch_asked = false
+    // By itself it forgets no branches, and leaves FETCH_HEAD to the user.
+    let _ = b.start(mut app, ["fetch", "--all", "--no-write-fetch-head"], now)
+}
+
+fn Background.finish(mut b: Background, mut app: App, now: u64) needs { std.sys.Process, std.sys.Fs } {
+    let error: str = try { finish_git(move b.child.pop()?) } catch { std.NotFound { .. } => "git got lost" }
+    reload(mut app)
+    app.online = .Idle
+    if b.args[0] == "fetch" {
+        b.pause = if error.is_empty() { FETCH_NS } else { std.num.min<u64>(2 * b.pause, REST_NS) }
+    }
+    b.fetch_at = now + b.pause
+    if b.next.is_empty() {
+        report_online(mut app, b.args, error, b.was)
+        return
+    }
+    let next: Vec<str> = std.mem.take(mut b.next)
+    b.start_asked(mut app, next, now)
+}
+
+fn Background.tick(mut b: Background, mut app: App, now: u64) -> bool needs { std.sys.Process, std.sys.Fs } {
+    b.fetch_if_due(mut app, now)
+    if b.child.is_empty() { return false }
+    app.spinner = now / SPIN_NS
+    // Not 0: that would not read the output, and git stops once the pipe is full.
+    let ended: bool = try { b.child[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended || (now < b.show_until && b.next.is_empty()) { return false }
+    b.finish(mut app, now)
+    true
+}
+
+fn Background.wake(b: Background, now: u64) -> u64 {
+    if b.child.is_empty() { b.fetch_at } else { (now / SPIN_NS + 1) * SPIN_NS }
+}
+
+fn Background.wait(mut b: Background) {
+    if b.child.is_empty() { return }
+    let _ = try { b.child[0].wait_within(5_000_000_000)? } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
+fn Background.leave(move b: Background) needs { std.sys.Process } {
+    for child in move b.child {
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => (),
+            .Err(e) => {
+                let std.sys.IoDetachError { child: left, .. } = move e
+                std.sys.IoChild.abort(move left)
+            },
+        }
+    }
+}
+
+/// Without the terminal git and ssh fail instead of asking for a password. Without SIGPIPE a pull that outlives
+/// gitseeker is not stopped halfway by its next message.
+fn spawn_git(root: str, args: Vec<str>) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("env")
+    cmd.cwd = root.clone()
+    cmd.args = [
+        "-u",
+        "GPG_TTY",
+        "GIT_TERMINAL_PROMPT=0",
+        "SSH_ASKPASS=false",
+        "SSH_ASKPASS_REQUIRE=force",
+        "GCM_INTERACTIVE=never",
+        "GIT_EDITOR=true",
+        "sh",
+        "-c",
+        "trap '' PIPE; exec git \"$$@\"",
+        "git",
+        args[0].clone(),
+        "--quiet",
+    ]
+    for i in 1..args.len() { cmd.args.push(args[i].clone()) }
+    try {
+        .Ok(
+            std.sys.spawn_io(
+                cmd,
+                std.sys.SpawnOptions {
+                    stdin: .Null,
+                    stdout: .Null,
+                    stderr: .Capture,
+                    own_group: true,
+                    reset_sigpipe: true,
+                    detached: true,
+                },
+            )?,
+        )
+    }
+    catch { std.sys.IoError { path, kind } => .Err("$path: $kind") }
+}
+
+fn finish_git(move child: std.sys.IoChild) -> str needs { std.sys.Process } {
+    try {
+        let o: std.sys.Output = child.close()?
+        if o.status is .Code { code: 0 } {
+            ""
+        } else if o.stderr.trim().is_empty() {
+            "git failed without saying why"
+        } else {
+            o.stderr.trim()
+        }
+    } catch { std.sys.IoError { path, kind } => "$path: $kind" }
+}
+
+fn report_online(mut app: App, args: Vec<str>, error: str, was: Snapshot) needs { std.sys.Process } {
+    app.retry_in_terminal = ""
+    if args[0] == "fetch" && !app.fetch_asked { return }
+    if args[0] == "pull" && was.busy.is_empty() && !app.head.busy.is_empty() {
+        app.message = "The pull stopped at a conflict. Press l on the file to settle it, then m to continue, or X to cancel"
+        return
+    }
+    if !error.is_empty() {
+        app.retry_in_terminal = args[0].clone()
+        let key: str = match args[0] { "pull" => "p", "push" => "P", _ => "f" }
+        app.message = "$error\nPress $key again to ${args[0]} in the terminal, where git can ask for a password"
+        return
+    }
+    if undo_of(app.root, [args.clone()], was) is .Some(u) { app.undos.push(u) }
+    let got: u64 = std.num.parse_u64(git_trimmed(app.root, ["rev-list", "--count", "${was.head}..HEAD"])) ?? 0
+    app.message = match args[0] {
+        "pull" => if got == 0 { "Pulled: nothing new" } else { "Pulled ${plural(got, "commit")}" },
+        "push" => {
+            app.undos.push(Undo { question: "A push cannot be undone here." })
+            "Pushed"
+        },
+        _ => if app.head.behind > 0 {
+            "Fetched: ${plural(app.head.behind, "commit")} to pull"
+        } else {
+            "Fetched: nothing to pull"
+        },
+    }
+}

@@ -1,0 +1,10 @@
+namespace gitseeker
+
+test "vim_quote doubles quotes" {
+    assert vim_quote("it's") == "'it''s'"
+}
+
+test "nvim: the size of a cell is only taken as it should be" {
+    assert cell_in_nvim("8x17").w == 8 && cell_in_nvim("8x17").h == 17
+    for s in ["", "8", "x", "0x17", "8x17x1", "ax9", "9999x9"] { assert cell_in_nvim(s).w == 0 }
+}

@@ -1,0 +1,58 @@
+namespace gitseeker
+
+test "graph: one row for each commit, with every line joined" {
+    assert drawn(["m c f2", "f2 f1", "c b", "f1 b", "b"]) == ["●─╮", "│ ●", "● │", "│ ●", "●─╯"]
+    assert drawn(["o a b c", "a r", "b r", "c r", "r"]) == ["●─┬─╮", "● │ │", "│ ● │", "│ │ ●", "●─┴─╯"]
+    assert drawn(["s x", "t y", "u z x", "y", "x", "z"]) == ["●", "│ ●", "├─│─●", "│ ● │", "●   │", "    ●"]
+    assert drawn(["a b c", "c b", "b d e", "e d", "d"]) == ["●─╮", "│ ●", "●─┴─╮", "│   ●", "●───╯"]
+    let many: Vec<str> = []
+    for i in 0..40u64 { many.push("t$i p$i") }
+    for r in drawn(many) { assert std.text.str_width(r) <= GRAPH_LIMIT }
+}
+
+test "graph: no line starts or stops between two rows" {
+    let seed: u64 = 7
+    for round in 0..60u64 {
+        let all: Vec<str> = []
+        for i in 0..30u64 {
+            let c: str = "$i"
+            for k in 0..3u64 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                if i + 1 < 30 && (k == 0 || seed / 65536 % 4 == 0) {
+                    let p: str = "${std.num.min<u64>(i + 1 + seed / 4096 % (2 + round % 5), 29)}"
+                    if !c.split(" ").contains(p) { c.push(" $p") }
+                }
+            }
+            all.push(c)
+        }
+        let rows: Vec<str> = drawn(all)
+        for y in 1..rows.len() {
+            let above: Vec<str> = []
+            for c in rows[y - 1].chars() { above.push(std.text.from_scalar(c)) }
+            let below: Vec<str> = []
+            for c in rows[y].chars() { below.push(std.text.from_scalar(c)) }
+            for x in 0..std.num.min<u64>(std.num.max<u64>(above.len(), below.len()), GRAPH_LIMIT - 1) {
+                let up: str = if x < above.len() { above[x].clone() } else { " " }
+                let down: str = if x < below.len() { below[x].clone() } else { " " }
+                let leaves: bool = "│╮┬┤├┼".contains(up)
+                let comes: bool = "│╯┴┤├┼".contains(down)
+                assert leaves == comes || (leaves && down == "●") || (comes && up == "●")
+            }
+        }
+    }
+}
+
+test "graph: a commit shows its branch and title, all in one column" {
+    let app: App = app_with([])
+    let v: Vec<DiffLine> = []
+    graph_lines(
+        "abc\u{1f}de f\u{1f}HEAD -> main\u{1f}fix(ui): x\u{1f}3 days ago\nde\u{1f}\u{1f}\u{1f}start\u{1f}4 days ago\nfatal: no",
+        mut v,
+    )
+    app.diff = v
+    let grid: terminal.Grid = terminal.new_grid(120, 24)
+    app.paint(mut grid)
+    let text: str = grid_text(grid)
+    assert text.contains("●─╮  abc  main  fix ui x") && text.contains("● │  de start")
+    assert text.contains("3d") && text.contains("fatal: no")
+}

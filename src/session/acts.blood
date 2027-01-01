@@ -1,0 +1,155 @@
+namespace gitseeker
+
+enum Next {
+    Stay,
+    Reload,
+    Quit,
+    Terminal { argv: Vec<str>, args: Vec<str>, was: Snapshot },
+}
+
+fn App.snapshot(app: App, cmds: Vec<Vec<str>>) -> Result<Snapshot, str> needs { std.sys.Process } {
+    take_snapshot(app.root, cmds, app.head.busy, app.files.is_empty())
+}
+
+fn rewrite_commit(mut app: App, how: Rewrite) needs { std.sys.Process } {
+    match rewrite(app.root, how) {
+        .Ok(done) => {
+            let (undo, hash) = done
+            app.undos.push(undo)
+            if !hash.is_empty() { app.select_next = "c$hash" }
+            app.message = how.edit.done()
+        },
+        .Err(e) => { app.message = e },
+    }
+}
+
+fn settle_conflicts(mut app: App, file: Settled) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    if save_merge(app.root, file) is .Err(e) {
+        app.message = e
+        return
+    }
+    app.undos.push(Undo { question: "A settled conflict cannot be undone here." })
+}
+
+fn give_terminal_to_git(mut app: App, mut b: Background, args: Vec<str>) -> Next needs { std.sys.Process } {
+    if args[0] == "pull" || args[0] == "push" || args[0] == "fetch" { b.wait() }
+    let continues: bool = args.len() > 1 && args[1] == "--continue"
+    let argv: Vec<str> = if continues { ["env", "GIT_EDITOR=true", "git"] } else { ["git"] }
+    append(mut argv, args.clone())
+    match app.snapshot([args.clone()]) {
+        .Ok(was) => .Terminal { argv, args: args.clone(), was },
+        .Err(e) => {
+            app.message = e
+            .Reload
+        },
+    }
+}
+
+fn perform(
+    mut app: App,
+    mut b: Background,
+    move act: Act,
+    now: u64,
+) -> Next needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    match move act {
+        .None => return .Stay,
+        .Quit => return .Quit,
+        .Remote { args } => {
+            b.ask(mut app, args, now)
+            return .Stay
+        },
+        .Message { hash, short } => {
+            open_message(mut app, hash, short)
+            return .Stay
+        },
+        .Keep => {
+            save_settings(mut app)
+            return .Stay
+        },
+        .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
+        .Edit { path } => return edit(mut app, std.path.join(app.root, path)),
+        .Refresh => (),
+        .Undo => undo_last(mut app),
+        .Rewrite { how } => rewrite_commit(mut app, how),
+        .Run { cmds } => run_all(mut app, cmds),
+        .Stage { pick } => stage_lines(mut app, pick),
+        .Settle { file } => settle_conflicts(mut app, file),
+    }
+    .Reload
+}
+
+fn Edit.done(e: Edit) -> str {
+    match e {
+        .Reword => "The message is changed",
+        .Squash => "Squashed",
+        .Drop => "Dropped",
+        .Fixup => "Inserted into the commit",
+        .Up => "Moved up. z takes it back",
+        .Down => "Moved down. z takes it back",
+    }
+}
+
+fn open_message(mut app: App, hash: str, short: str) needs { std.sys.Process } {
+    match git(app.root, ["log", "-1", "--no-show-signature", "--encoding=UTF-8", "--format=%B", hash.clone()]) {
+        .Ok(m) => { app.modal = .Note { n: Note { hash: hash.clone(), short: short.clone(), ..note_of(m) } } },
+        .Err(e) => { app.message = e },
+    }
+}
+
+fn stage_lines(mut app: App, pick: Pick) needs { std.sys.Process } {
+    let cmds: Vec<Vec<str>> = [["apply"]]
+    match app.snapshot(cmds) {
+        .Ok(was) => if stage_change(app.root, pick) is .Err(e) {
+            app.message = e
+            app.resume = .None
+        } else {
+            app.remember_undo(cmds, was)
+        },
+        .Err(e) => { app.message = e },
+    }
+}
+
+fn edit(mut app: App, full: str) -> Next needs { std.sys.Process, std.sys.Env } {
+    if std.sys.Env.var("NVIM") is .Some(server) { if open_in_parent(server, full) { return .Quit } }
+    match git(app.root, ["var", "GIT_EDITOR"]) {
+        .Ok(editor) => .Terminal {
+            argv: ["sh", "-c", "${editor.trim()} \"$$@\"", "editor", full.clone()],
+            args: [],
+            was: Snapshot.none(),
+        },
+        .Err(e) => {
+            app.message = e
+            .Reload
+        },
+    }
+}
+
+fn run_all(mut app: App, cmds: Vec<Vec<str>>) needs { std.sys.Process } {
+    match app.snapshot(cmds) {
+        .Err(e) => { app.message = e },
+        .Ok(was) => {
+            let failed: bool = for c in cmds {
+                if git(app.root, c) is .Err(e) {
+                    app.message = e
+                    break true
+                }
+            } else {
+                false
+            }
+            if !failed || is_discarding(cmds[0]) { app.remember_undo(cmds, was) }
+        },
+    }
+}
+
+fn App.remember_undo(mut app: App, cmds: Vec<Vec<str>>, was: Snapshot) needs { std.sys.Process } {
+    if undo_of(app.root, cmds, was) is .Some(u) { app.undos.push(u) }
+}
+
+fn undo_last(mut app: App) needs { std.sys.Process } {
+    let u: Undo = try { app.undos.pop()? } catch { std.NotFound { .. } => return }
+    if u.cmds.is_empty() {
+        app.message = "${u.question} Press z again for the step before it"
+        return
+    }
+    app.message = match run_undo(app.root, u) { .Ok(_) => "Undone", .Err(e) => e }
+}
