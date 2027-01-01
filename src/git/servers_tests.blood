@@ -1,0 +1,8 @@
+namespace gitseeker
+
+test "servers: the first address of each, shown without a password" {
+    let v: Vec<Server> = parse_servers("remote.origin.url\nhttps://me:secret@host.io/a/b.git\u{0}remote.origin.url\nother\u{0}remote.a.b.url\ngit@host:x.git\u{0}")
+    assert v.len() == 2 && v[0].name == "origin" && v[1].name == "a.b"
+    assert v[0].shown() == "https://host.io/a/b.git" && v[1].shown() == "git@host:x.git"
+    assert Server { name: "o", url: "https://host.io/@me/x" }.shown() == "https://host.io/@me/x"
+}

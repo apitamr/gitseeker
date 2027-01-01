@@ -1,0 +1,70 @@
+namespace gitseeker
+
+/// Shelves only what is staged, or everything but that.
+fn shelve_part(root: str, note: str, staged: bool) -> Result<Undo, str> needs { std.sys.Process } {
+    let was: str = git_trimmed(root, SHELF_AT.to_vec())
+    let tree: str = git(root, ["write-tree"])?.trim()
+    let head: str = head_of(root)
+    let args: Vec<str> = ["stash", "push", "-q"]
+    append(mut args, if staged { ["--staged"] } else { ["-u", "--keep-index"] })
+    if !note.is_empty() { append(mut args, ["-m", note.clone()]) }
+    let error: str = match git(root, args) { .Ok(_) => "", .Err(e) => e }
+    let top: str = git_trimmed(root, SHELF_AT.to_vec())
+    if !error.is_empty() {
+        // Git makes the shelf first, and then finds that it cannot take the lines out of the files.
+        if top == was { return .Err(error) }
+        git(root, ["stash", "drop", "-q", "stash@{0}"])?
+        return .Err("What is staged is too close to edits that are not, so git cannot take it out. Nothing was changed")
+    }
+    if top == was { return .Err("There was nothing to shelve") }
+    let u: Undo = Undo {
+        question: "Unshelve what you just shelved?",
+        checks: [Check.head(head), Check { args: SHELF_AT.to_vec(), want: top }],
+    }
+    if staged {
+        u.trees = .Some((head, tree.clone()))
+        u.cmds = [["stash", "drop", "-q", "stash@{0}"], ["read-tree", "--reset", tree]]
+        u.checks.push(Check { args: ["write-tree"], want: git_trimmed(root, ["write-tree"]) })
+    } else {
+        // The shelf has everything, and the last check says that nothing was edited since.
+        let status: Vec<str> = ["status", "--porcelain", "-uall"]
+        u.cmds = [["reset", "-q", "--hard"], ["stash", "pop", "-q", "--index"]]
+        u.checks.push(Check { args: ["write-tree"], want: tree })
+        u.checks.push(Check { args: status.clone(), want: git_trimmed(root, status) })
+    }
+    .Ok(u)
+}
+
+/// Gives a shelf another note, which also makes it the first one.
+fn rename_shelf(root: str, s: Stash, note: str) -> Result<Undo, str> needs { std.sys.Process } {
+    let hash: str = git(root, ["rev-parse", "--verify", s.name.clone()])?.trim()
+    let was: str = git(root, ["log", "-g", "-1", "--format=%gs", s.name.clone()])?.trim()
+    let now: str = if s.branch.is_empty() { note.clone() } else { "On ${s.branch}: $note" }
+    git(root, ["stash", "drop", "-q", s.name.clone()])?
+    if git(root, ["stash", "store", "-m", now, hash.clone()]) is .Err(e) {
+        return .Err("The shelf is off the list, but git still has it as $hash: $e")
+    }
+    .Ok(Undo {
+        question: "Give the shelf its old note back?",
+        cmds: [["stash", "drop", "-q", "stash@{0}"], ["stash", "store", "-m", was, hash.clone()]],
+        checks: [Check { args: SHELF_AT.to_vec(), want: hash }],
+    })
+}
+
+/// Takes files out of git that stay on the disk, and ignores them from now on.
+fn untrack(
+    root: str,
+    paths: Vec<str>,
+    lines: Vec<str>,
+) -> Result<Undo, str> needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let was: str = git(root, ["write-tree"])?.trim()
+    let u: Undo = ignore(root, lines, false)?
+    if git(root, with_paths(["rm", "-r", "-q", "-f", "--cached"], paths)) is .Err(e) {
+        if u.file is .Some(f) { f.back()? }
+        return .Err(e)
+    }
+    u.question = "Put ${if paths.len() == 1 { paths[0].clone() } else { plural(paths.len(), "file") }} back into git?"
+    u.cmds = [["read-tree", "--reset", was]]
+    u.checks = [Check { args: ["write-tree"], want: git_trimmed(root, ["write-tree"]) }]
+    .Ok(u)
+}

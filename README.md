@@ -26,7 +26,7 @@
 - **Select several** files, commits or branches with `x`, and work on them together.
 - **Nothing is lost:** `L` lists the commits that no branch has any more, to bring them back.
 - **Find the commit that broke something** with `F`, by answering a few times whether it works.
-- **Worktrees and submodules** open inside gitseeker, and `esc` comes back.
+- **Servers, worktrees and submodules** are in the Branches view. Worktrees and submodules open inside gitseeker, and `esc` comes back.
 - **Yours to change:** 24 themes and your own, your own keys, and your own commands.
 - **Undo** with `z`: staging, commits, discarded changes, merges, deleted branches and more.
 - **The next step is always on the screen**, with its key. `?` lists every other command.
@@ -58,7 +58,7 @@ gitseeker PATH
 |---|---|
 | Views | `1` work, `2` history, which reads older commits as you go down, `3` branches |
 | Move | `j` `k` up and down, in Work within a group; `tab` next group; `g` `G` top and bottom |
-| Changes | `space` stage or unstage a file or folder, `a` all, `` ` `` folders or one list, `enter` fold a folder, `c` commit, `C` commit in your editor, `A` amend, `d` discard, `i` ignore a new file, its folder or its ending, `e` edit, `S` shelve a file or folder (`git stash`), `s` shelve everything |
+| Changes | `space` stage or unstage a file or folder, `a` all, `` ` `` folders or one list, `enter` fold a folder, `c` commit, `C` commit in your editor, `A` amend, `d` discard, `i` ignore a new file, its folder or its ending, or take a file out of git, `e` edit, `S` shelve a file or folder (`git stash`), `s` shelve everything, or only what is staged or not |
 | Several | `x` selects a row or lets go of it, and goes on to the next; a folder selects its files; then `space` `d` `S` `i` on files, `S` (into one) `d` `t` `b` on commits, `d` on branches, tags and shelves, `y` copies; `esc` lets go |
 | A file | `H` every commit that changed it, also before it moved; `b` blame: who last changed each line (`enter` opens that commit, `]` `[` go to the next one). Both work in a diff too |
 | Diff | `l` or `enter` goes in, `h` or `esc` comes back; `J` `K`, `ctrl-d` `ctrl-u` scroll it from the list; `v` chooses the style, `w` hides whitespace changes or shows them |
@@ -67,10 +67,11 @@ gitseeker PATH
 | In a conflict | `]` `[` next and previous, `o` ours, `t` theirs, `x` neither (press again to undo), `space` save and stage, `e` edit by hand |
 | Commit message | `tab` title or description, `enter` in the title or `ctrl-s` commits, `esc` keeps what you wrote for the next `c` |
 | Commits | `space` check out, `t` revert, `T` tag, `N` new branch from it, `B` reset your branch to it and keep or drop the changes, `O` open in the browser; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop |
-| Shelved | `space` apply, `u` unshelve (apply and remove), `d` drop |
-| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `e` rename, `d` delete, `W` open it in a folder of its own (worktree), `M` merge into current, `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way, `O` start a pull or merge request in the browser |
+| Shelved | `space` apply, `u` unshelve (apply and remove), `r` rename, which also makes it the first, `d` drop |
+| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `e` rename, `d` delete, `W` open it in a folder of its own (worktree), `u` update from the server without checking it out, `t` choose which branch there it follows, `M` merge into current (also squashed or only forward), `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way, `O` start a pull or merge request in the browser |
 | On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r`, `=` and `O` as above, `d` delete for everyone |
 | Tags | in `3` branches: `space` check out, `u` push, `d` delete here, `o` and `=` as above |
+| Servers | in `3` branches: `e` address, `r` rename, `d` remove; `@` adds one from anywhere |
 | Worktrees, submodules | in `3` branches: `enter` open, `esc` back; worktree: `d` remove; submodule: `u` get or update |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it |
 | Anywhere | `z` undo, `L` lost commits, `F` find the commit that broke something (bisect; `X` ends it), `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |

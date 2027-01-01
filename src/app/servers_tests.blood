@@ -1,0 +1,57 @@
+namespace gitseeker
+
+fn with_branch(track: str, upstream: str) -> App {
+    let app: App = app_with([file('M', ' ', "a"), file(' ', 'M', "b")])
+    app.head.branch = "mine"
+    app.branches = [Branch { current: false, name: "main", track: track.clone(), upstream: upstream.clone() }]
+    app.open_view(.Branches)
+    app
+}
+
+test "update: a branch moves without being checked out, unless it has commits of its own" {
+    let app: App = with_branch("behind 2", "origin/main")
+    let .Remote { args } = press(mut app, ['u']) else {
+        assert false
+        return
+    }
+    assert args == ["fetch", "origin", "refs/heads/main:refs/heads/main"]
+    let ahead: App = with_branch("ahead 1, behind 2", "origin/main")
+    assert press(mut ahead, ['u']) is .None && ahead.message.contains("of its own")
+    let alone: App = with_branch("", "")
+    assert press(mut alone, ['u']) is .None && alone.message.contains("follows no branch")
+}
+
+test "merge: four ways, and no squash on top of what is staged" {
+    let app: App = with_branch("", "")
+    assert press(mut app, ['M', '3']) is .Foreground { .. }
+    assert press(mut app, ['M', '2']) is .None && app.message.contains("Commit what is staged first")
+    app.files = []
+    let .Foreground { args } = press(mut app, ['M', '2']) else {
+        assert false
+        return
+    }
+    assert args == ["merge", "--squash", "main"]
+}
+
+test "shelve: asks what only when some is staged and some is not" {
+    let app: App = app_with([file('M', ' ', "a"), file(' ', 'M', "b")])
+    let .Shelve { staged, .. } = press(mut app, ['s', '2', 'x', terminal.KEY_ENTER]) else {
+        assert false
+        return
+    }
+    assert staged
+    let plain: App = app_with([file(' ', 'M', "b")])
+    assert press(mut plain, ['s', terminal.KEY_ENTER]) is .Run { .. }
+}
+
+test "a new server: first its address, then a name that is not taken" {
+    let app: App = app_with([])
+    let _ = press(mut app, ['@', 'u', terminal.KEY_ENTER])
+    let .Server { cmds, .. } = press(mut app, [terminal.KEY_ENTER]) else {
+        assert false
+        return
+    }
+    assert cmds == [["remote", "add", "origin", "u"]]
+    app.servers = [Server { name: "origin", url: "u" }]
+    assert press(mut app, ['@', 'u', terminal.KEY_ENTER, 'x', terminal.KEY_ENTER]) is .Server { .. }
+}

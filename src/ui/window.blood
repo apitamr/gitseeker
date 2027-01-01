@@ -168,7 +168,12 @@ fn App.item_hints(app: App) -> Vec<Hint> {
                 hint("l", "read", 'l'), hint("d", "discard", 'd'), hint("S", "shelve", 'S'), hint("`", "one list", '`'),
             ]
         },
-        .Stash => [hint("u", "unshelve", 'u'), hint("space", "apply", ' '), hint("d", "drop", 'd')],
+        .Stash => [
+            hint("u", "unshelve", 'u'),
+            hint("space", "apply", ' '),
+            hint("r", "rename", 'r'),
+            hint("d", "drop", 'd'),
+        ],
         .Commit if app.in_foreign_log() => [
             hint("l", "read", 'l'),
             hint("b", "bring to your branch", 'b'),
@@ -197,6 +202,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         ],
         .Branch => [
             hint("space", "check out", ' '),
+            hint("u", if app.branches[row.i].current { "pull" } else { "update" }, 'u'),
             app.compare_hint(),
             hint("o", "its commits", 'o'),
             hint("M", "merge", 'M'),
@@ -227,6 +233,13 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("enter", "open", terminal.KEY_ENTER),
             hint("l", "its commits", 'l'),
             hint("d", "remove", 'd'),
+        ],
+        .Server => [
+            hint("e", "address", 'e'), hint("r", "rename", 'r'), hint("d", "remove", 'd'), hint(
+                "@",
+                "add another",
+                '@',
+            ),
         ],
         .Submodule => [
             hint("enter", "open", terminal.KEY_ENTER),
@@ -345,9 +358,14 @@ fn App.paint_footer(mut app: App, mut grid: terminal.Grid, r: Rect) {
 }
 
 fn App.paint_confirm(mut app: App, mut grid: terminal.Grid, question: str) {
-    let r: Rect = app.open_dialog(mut grid, "Are you sure?", std.num.max<u64>(std.text.str_width(question), 40), 4)
-    let _ = put(mut grid, r.x, r.y, r.end(), question, fg(app.theme.muted))
-    app.put_hints(mut grid, Rect { y: r.y + 2, ..r }, [hint("y", "yes", 'y'), hint("n", "no", 'n')])
+    let room: u64 = std.num.max<u64>(std.u64.saturating_sub(grid.cols, 8), 20)
+    let w: u64 = std.num.clamp<u64>(std.text.str_width(question), 40, std.num.max<u64>(room, 40))
+    let rows: Vec<(u64, u64)> = text_rows(question, std.num.min<u64>(w, room))
+    let r: Rect = app.open_dialog(mut grid, "Are you sure?", w, rows.len() + 3)
+    for i in 0..rows.len() {
+        let _ = put(mut grid, r.x, r.y + i, r.end(), question[rows[i].0..rows[i].1].trim(), fg(app.theme.muted))
+    }
+    app.put_hints(mut grid, Rect { y: r.y + rows.len() + 1, ..r }, [hint("y", "yes", 'y'), hint("n", "no", 'n')])
 }
 
 fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
@@ -376,6 +394,37 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
             "Folder for ${clean(app.about[0])}, next to this one",
             text,
             "a path",
+        ),
+        .Input { ask: .Follow, text } => app.paint_input(
+            mut grid,
+            "Which branch on a server does ${clean(app.about[0])} follow?",
+            text,
+            "none",
+        ),
+        .Input { ask: .Address, text } => app.paint_input(
+            mut grid,
+            if app.about.is_empty() { "Address of the new server" } else { "Address of ${clean(app.about[0])}" },
+            text,
+            "git@github.com:name/project.git",
+        ),
+        .Input { ask: .ServerName, text } => app.paint_input(
+            mut grid,
+            if app.about[0].is_empty() { "Name of the new server" } else { "New name of ${clean(app.about[0])}" },
+            text,
+            "upstream",
+        ),
+        .Input { ask: .ShelfNote, text } => app.paint_input(mut grid, "New note of this shelf", text, "a note"),
+        .Input { ask: .StashStaged, text } => app.paint_input(
+            mut grid,
+            "Shelve only what is staged, in ${plural(app.files.count({ f => f.staged() }), "file")}",
+            text,
+            "A note to find it by (optional)",
+        ),
+        .Input { ask: .StashRest, text } => app.paint_input(
+            mut grid,
+            "Shelve what is not staged, in ${plural(app.files.count({ f => f.unstaged() }), "file")}",
+            text,
+            "A note to find it by (optional)",
         ),
         .Input { ask: .Theme, text } => app.paint_input(
             mut grid,

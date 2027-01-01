@@ -176,3 +176,13 @@ test "a pushed commit is not edited, a local one is, after a question" {
         }
     }
 }
+
+test "only moves go on without the diff of the row before" {
+    let app: App = app_with([file(' ', 'M', "a")])
+    let moves: Vec<u32> = ['j', 'k', 'g', 'G', terminal.KEY_DOWN]
+    let others: Vec<u32> = [' ', 'd', 'l', 'J', terminal.KEY_ENTER]
+    for k in moves { assert app.only_moves(key(k)) }
+    for k in others { assert !app.only_moves(key(k)) }
+    app.in_diff = true
+    assert !app.only_moves(key('j'))
+}

@@ -63,16 +63,21 @@ fn file_lines(f: File, n: u64, said: Vec<str>) -> Vec<DiffLine> {
 
 fn were_cut(said: Vec<str>) -> bool { said.any({ t => t.ends_with(DIFF_CUT) }) }
 
+fn files_commands(files: Vec<File>, numbers: Vec<u64>, look: Look) -> Vec<Vec<str>> {
+    let cmds: Vec<Vec<str>> = []
+    for n in numbers { append(mut cmds, file_commands(files[n], look)) }
+    cmds
+}
+
 /// The diffs of the files with these numbers in the list.
 fn file_diffs(
     root: str,
     files: Vec<File>,
     numbers: Vec<u64>,
     look: Look,
+    ahead: Said,
 ) -> Vec<Vec<DiffLine>> needs { std.sys.Process } {
-    let cmds: Vec<Vec<str>> = []
-    for n in numbers { append(mut cmds, file_commands(files[n], look)) }
-    let said: Vec<str> = git_diffs_at_once(root, cmds)
+    let said: Vec<str> = ahead.to(root, files_commands(files, numbers, look))
     let v: Vec<Vec<DiffLine>> = []
     let at: u64 = 0
     for n in numbers {
@@ -99,6 +104,12 @@ fn parse_titled_diff(text: str) -> Vec<DiffLine> {
     lines
 }
 
+fn patch_args(cmd: Vec<str>, what: Vec<str>, look: Look) -> Vec<str> {
+    let patch: Vec<str> = look.options(["--stat", "--patch"])
+    append(mut patch, what.clone())
+    plain_diff(cmd, patch)
+}
+
 /// What `cmd` prints with a patch of `what`, below `title`.
 fn titled_diff(
     root: str,
@@ -106,34 +117,35 @@ fn titled_diff(
     cmd: Vec<str>,
     what: Vec<str>,
     look: Look,
+    said: Said,
 ) -> Vec<DiffLine> needs { std.sys.Process } {
-    let patch: Vec<str> = look.options(["--stat", "--patch"])
-    append(mut patch, what.clone())
-    let text: str = git_diff(root, plain_diff(cmd, patch))
+    let text: str = said.to(root, [patch_args(cmd, what, look)])[0].clone()
     // With more context a large diff can reach the limit, which would hide changes.
-    if look.fill > 0 && text.ends_with(DIFF_CUT) { return titled_diff(root, title, cmd, what, look.narrow()) }
+    if look.fill > 0 && text.ends_with(DIFF_CUT) {
+        return titled_diff(root, title, cmd, what, look.narrow(), said)
+    }
     let lines: Vec<DiffLine> = parse_titled_diff("$title$text")
     if look.fill > 0 { trim_context(move lines, look) } else { lines }
 }
 
-/// Only `paths` of the commit, if there are any.
-fn commit_diff(root: str, hash: str, paths: Vec<str>, look: Look) -> Vec<DiffLine> needs { std.sys.Process } {
-    let show: Vec<str> = [
-        "show",
-        "--no-show-signature",
-        "--diff-merges=first-parent",
-        "--format=%s%n%an, %ar, %h%n%n%b",
-    ]
-    titled_diff(root, "", show, with_paths([hash.clone()], paths), look)
+fn show_args() -> Vec<str> {
+    ["show", "--no-show-signature", "--diff-merges=first-parent", "--format=%s%n%an, %ar, %h%n%n%b"]
 }
 
+/// Only `paths` of the commit, if there are any.
+fn commit_diff(root: str, c: Commit, look: Look, said: Said) -> Vec<DiffLine> needs { std.sys.Process } {
+    titled_diff(root, "", show_args(), with_paths([c.hash.clone()], c.paths), look, said)
+}
+
+fn between(from: str, to: str) -> Vec<str> { ["$from...$to", "--"] }
+
 /// What `to` has done since the two went apart.
-fn branch_diff(root: str, from: str, to: str, look: Look) -> Vec<DiffLine> needs { std.sys.Process } {
+fn branch_diff(root: str, from: str, to: str, look: Look, said: Said) -> Vec<DiffLine> needs { std.sys.Process } {
     let count: u64 = std.num.parse_u64(git_trimmed(root, ["rev-list", "--count", "$from..$to", "--"])) ?? 0
     let (short_from, short_to): (str, str) = (ref_name(from), ref_name(to))
     if count == 0 { return [note_line(.Title, "$short_to has nothing that $short_from does not have")] }
     let title: str = "What $short_to has that $short_from does not\n${plural(count, "commit")}\n\n"
-    titled_diff(root, title, ["diff"], ["$from...$to", "--"], look)
+    titled_diff(root, title, ["diff"], between(from, to), look, said)
 }
 
 fn ref_name(ref: str) -> str { ref.replace("refs/heads/", "").replace("refs/remotes/", "").replace("refs/tags/", "") }
@@ -160,33 +172,34 @@ pub fn graph_lines(log: str, mut v: Vec<DiffLine>) {
     }
 }
 
-fn branch_log(root: str, ref: str, name: str) -> Vec<DiffLine> needs { std.sys.Process } {
+fn graph_args(ref: str) -> Vec<str> {
+    [
+        "log",
+        "--no-color",
+        "--no-show-signature",
+        "--topo-order",
+        "--format=%h%x1f%p%x1f%D%x1f%s%x1f%ar",
+        "-n",
+        "200",
+        ref.clone(),
+        "--",
+    ]
+}
+
+fn branch_log(root: str, ref: str, name: str, said: Said) -> Vec<DiffLine> needs { std.sys.Process } {
     let v: Vec<DiffLine> = [DiffLine { kind: .Title, text: name.clone() }, DiffLine { kind: .Text, text: "" }]
-    let log: str = git_diff(
-        root,
-        [
-            "log",
-            "--no-color",
-            "--no-show-signature",
-            "--topo-order",
-            "--format=%h%x1f%p%x1f%D%x1f%s%x1f%ar",
-            "-n",
-            "200",
-            ref.clone(),
-            "--",
-        ],
-    )
-    graph_lines(log, mut v)
+    graph_lines(said.to(root, [graph_args(ref)])[0], mut v)
     v
 }
 
-fn stash_diff(root: str, s: Stash, look: Look) -> Vec<DiffLine> needs { std.sys.Process } {
-    titled_diff(root, "${s.subject}\nShelved on ${s.branch}\n\n", ["stash", "show"], [s.name.clone()], look)
+fn stash_diff(root: str, s: Stash, look: Look, said: Said) -> Vec<DiffLine> needs { std.sys.Process } {
+    let title: str = "${s.subject}\nShelved on ${s.branch}\n\n"
+    titled_diff(root, title, ["stash", "show"], [s.name.clone()], look, said)
 }
 
 fn submodule_log(root: str, m: Submodule) -> Vec<DiffLine> needs { std.sys.Process } {
     if !m.ready {
         return [note_line(.Title, m.path), note_line(.Text, ""), note_line(.Text, "Not here yet. Press u to get it")]
     }
-    branch_log(std.path.join(root, m.path), "HEAD", m.path)
+    branch_log(std.path.join(root, m.path), "HEAD", m.path, Said {})
 }

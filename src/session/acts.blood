@@ -110,6 +110,21 @@ fn perform(
             }
             return .Reload { scope: .Files }
         },
+        .Shelve { note, staged } => app.keep_undo(shelve_part(app.root, note, staged)),
+        .RenameShelf { shelf, note } => app.keep_undo(rename_shelf(app.root, shelf, note)),
+        .Untrack { paths, lines } => app.keep_undo(untrack(app.root, paths, lines)),
+        .Server { cmds, undo } => {
+            let error: str = first_error(app.root, cmds)
+            app.keep_undo(if error.is_empty() { .Ok(undo) } else { .Err(error) })
+        },
+        .RemoveServer { name } => {
+            let back: Vec<Vec<str>> = server_settings(app.root, name)
+            let error: str = first_error(app.root, [["remote", "remove", name.clone()]])
+            app.keep_undo(if error.is_empty() {
+                .Ok(Undo { question: "Add $name again? Press f after it to get its branches.", cmds: back })
+            } else { .Err(error) })
+        },
+        .Ask { .. } | .Say { .. } => return .Stay,
         .Bisect { cmds } => bisect(mut app, cmds),
         .Open { path, back } => return .Open { path, back },
         .Ignore { lines, alone } => {
@@ -126,6 +141,14 @@ fn perform(
         .Settle { file } => settle_conflicts(mut app, file),
     }
     .Reload { scope: .All }
+}
+
+/// Remembers how to undo a step, or says why it failed.
+fn App.keep_undo(mut app: App, done: Result<Undo, str>) {
+    match done {
+        .Ok(u) => { app.undos.push(u.clone()) },
+        .Err(e) => { app.message = e.clone() },
+    }
 }
 
 fn Edit.done(e: Edit) -> str {

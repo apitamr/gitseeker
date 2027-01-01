@@ -111,12 +111,32 @@ fn App.key_for(app: App, code: u32, shift: bool) -> Option<u32> {
 
 fn App.waits(app: App, act: Act) -> bool {
     match app.online {
-        .Pulling => act is .Run { .. } || act is .Each { .. } || act is .Stage { .. } || act is .Settle { .. } ||
-            act is .Foreground { .. } || act is .Shell { .. } || act is .Part { .. } || act is .Bisect { .. } ||
-            act is .Open { .. } || act is .Remote { .. } || act is .Rewrite { .. } ||
-                act is .Undo,
-        .Pushing => act is .Undo || act is .Open { .. } || act is .Rewrite { .. } || act is .Remote { .. },
+        .Pulling => act is .Run { .. } || act is .Each { .. } || act is .Shelve { .. } || act is .RenameShelf { .. } ||
+            act is .Untrack { .. } || act is .Server { .. } || act is .RemoveServer { .. } || act is .Stage { .. } ||
+            act is .Settle { .. } || act is .Foreground { .. } || act is .Shell { .. } || act is .Part { .. } ||
+            act is .Bisect { .. } || act is .Open { .. } || act is .Remote { .. } || act is .Rewrite { .. } ||
+            act is .Undo,
+        .Pushing => act is .Undo || act is .Server { .. } || act is .RemoveServer { .. } || act is .Open { .. } ||
+            act is .Rewrite { .. } || act is .Remote { .. },
         _ => false,
+    }
+}
+
+/// True if `ev` goes to another row at most, for which the right side does not matter.
+fn App.only_moves(app: App, ev: terminal.Event) -> bool {
+    if app.in_diff { return false }
+    match ev {
+        terminal.Event.Mouse { kind, col, .. } =>
+            (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) && col.to_u64() < app.diff_x,
+        terminal.Event.Key { code, mods, kind } => {
+            // In a dialog, keys belong to that one. Typing into the search goes from row to row.
+            if kind == terminal.KEY_RELEASE || !(app.modal is .None) { return true }
+            // A key of the user's own can mean anything.
+            if app.own_keys.any({ k => k.key == key_name(code, false) }) { return false }
+            let key: u32 = vim_key(app.key_for(code, mods == terminal.MOD_SHIFT) ?? code)
+            (mods == 0 || mods == terminal.MOD_SHIFT) && (key == 'j' || key == 'k' || key == 'g' || key == 'G')
+        },
+        _ => true,
     }
 }
 
@@ -181,8 +201,11 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .Seek => .None,
         .Find if text.is_empty() || !app.find_lines().is_empty() => .None,
         .Find => app.say("No \"$text\" in this diff"),
+        .StashStaged | .StashRest => .Shelve { note: text.clone(), staged: ask == .StashStaged },
+        .Follow => app.follow(app.about[0], text),
         .Stash => .Run { cmds: shelve_commands(text, app.about) },
-        .Branch | .Tag | .Rename | .Worktree if text.is_empty() => app.say("Cancelled: nothing typed"),
+        .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote if text.is_empty() =>
+            app.say("Cancelled: nothing typed"),
         .Theme => {
             let wrong: str = if text.is_empty() {
                 "Cancelled: nothing typed"
@@ -199,6 +222,12 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
             let args: Vec<str> = ["switch", "-c", text.clone()]
             append(mut args, app.about.clone())
             .Run { cmds: [args] }
+        },
+        .Address => app.take_address(text),
+        .ServerName => app.take_server_name(text),
+        .ShelfNote => {
+            let .Some(n) = app.stashes.find_index({ s => s.name == app.about[0] }) else { return .None }
+            .RenameShelf { shelf: app.stashes[n].clone(), note: text.clone() }
         },
         .Worktree => {
             app.select_next = "w$text"
@@ -508,11 +537,8 @@ fn App.on_repo_key(mut app: App, code: u32) -> Option<Act> {
             .Foreground { args: ["commit", "--amend", "--no-edit"] },
         ),
         'a' => app.toggle_all(),
-        's' if app.files.is_empty() => app.say("Nothing to shelve"),
-        's' => {
-            app.about = []
-            app.ask(.Stash)
-        },
+        's' => app.ask_to_shelve(),
+        '@' => app.ask_for_server(),
         'n' => {
             app.about = []
             app.ask(.Branch)
@@ -547,6 +573,11 @@ fn App.on_item_key(mut app: App, code: u32) -> Act {
     match app.rows[app.cursor].kind {
         .File => app.on_file_key(code, i),
         .Folder => app.on_folder_key(code),
+        .Stash if code == 'r' => {
+            app.about = [app.stashes[i].name.clone()]
+            app.modal = .Input { ask: .ShelfNote, text: app.stashes[i].subject.clone() }
+            .None
+        },
         .Stash => app.on_stash_key(code, app.stashes[i].name.clone()),
         .Commit => app.on_commit_key(code, app.commit_at(i)),
         .Branch => app.on_branch_key(code, app.branches[i].name.clone()),
@@ -554,6 +585,7 @@ fn App.on_item_key(mut app: App, code: u32) -> Act {
         .Tag => app.on_tag_key(code, app.tags[i].name.clone()),
         .Worktree => app.on_worktree_key(code, app.worktrees[i].clone()),
         .Submodule => app.on_submodule_key(code, app.submodules[i].clone()),
+        .Server => app.on_server_key(code, app.servers[i].clone()),
         .Heading => .None,
     }
 }

@@ -15,6 +15,7 @@ fn App.searchable_text(app: App, kind: Kind, i: u64) -> str {
         .Tag => app.tags[i].name.clone(),
         .Worktree => "${app.worktrees[i].path} ${app.worktrees[i].branch}",
         .Submodule => app.submodules[i].path.clone(),
+        .Server => "${app.servers[i].name} ${app.servers[i].shown()}",
         .Heading | .Folder => "",
     }
 }
@@ -32,6 +33,7 @@ fn App.row_key(app: App, n: u64) -> str {
         .Tag => "t${app.tags[i].name}",
         .Worktree => "w${app.worktrees[i].path}",
         .Submodule => "m${app.submodules[i].path}",
+        .Server => "v${app.servers[i].name}",
         .Folder => "d${app.rows[n].path}",
         .Heading => "",
     }
@@ -79,6 +81,7 @@ pub fn App.rebuild(mut app: App, key: str) {
             app.add_group(.Remote, "On the server", 0, app.remotes.len())
             app.add_group(.Worktree, "Worktrees", 0, app.worktrees.len())
             app.add_group(.Submodule, "Submodules", 0, app.submodules.len())
+            app.add_group(.Server, "Servers", 0, app.servers.len())
             app.add_group(.Tag, "Tags", 0, app.tags.len())
         },
     }
@@ -204,6 +207,7 @@ fn App.copy_row(mut app: App) -> Act {
         .Tag => app.tags[i].name.clone(),
         .Worktree => app.worktrees[i].path.clone(),
         .Submodule => app.submodules[i].path.clone(),
+        .Server => app.servers[i].shown(),
         .Heading => "",
     }
     if text.is_empty() { .None } else { .Copy { text } }

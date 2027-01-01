@@ -25,10 +25,9 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
         },
         '=' => app.next_comparison(),
         'o' => app.open_log(Log { rev: "refs/heads/$name", name: name.clone() }),
-        'M' => app.confirm(
-            "Merge $name into the current branch?",
-            .Foreground { args: ["merge", "--no-edit", name.clone()] },
-        ),
+        'M' => app.offer_merge(name),
+        'u' => app.update_branch(name),
+        't' => app.ask_whom_to_follow(name),
         _ => .None,
     }
 }

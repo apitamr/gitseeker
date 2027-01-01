@@ -244,6 +244,11 @@ fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect)
             let parts: Vec<str> = w.path.split("/")
             let _ = put(mut grid, r.x + 4, y, stop - 1, clean(parts[parts.len() - 1]), style)
         },
+        .Server => {
+            let s: Server = app.servers[row.i].clone()
+            let x: u64 = put(mut grid, r.x + 4, y, end, clean(s.name), style)
+            let _ = put(mut grid, x + 2, y, end, clean(s.shown()), fg(theme.faint))
+        },
         .Submodule => {
             let m: Submodule = app.submodules[row.i].clone()
             let stop: u64 = put_right(mut grid, end, y, if m.ready { "" } else { "not here yet" }, fg(theme.yellow))

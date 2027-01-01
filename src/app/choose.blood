@@ -15,7 +15,13 @@ fn App.offer(mut app: App, title: str, move all: Vec<Choice>) -> Act {
 
 fn App.on_choices(mut app: App, move c: Choices, code: u32) -> Act {
     let .Some(to) = choose(c.at, c.all.len(), code) else { return .None }
-    if to.1 { return c.all[to.0].act.clone() }
+    if to.1 {
+        return match c.all[to.0].act.clone() {
+            .Ask { ask } => app.ask(ask),
+            .Say { text } => app.say(text),
+            act => act,
+        }
+    }
     app.modal = .Choose { c: Choices { at: to.0, ..c } }
     .None
 }
@@ -49,9 +55,7 @@ fn ignore_choice(label: str, lines: Vec<str>) -> Choice {
 
 fn App.offer_ignore(mut app: App, files: Vec<u64>) -> Act {
     let fresh: Vec<u64> = files.filter({ i => app.files[i].untracked() })
-    if fresh.is_empty() {
-        return app.say("${if files.len() == 1 { "This file is" } else { "These files are" }} in git already, where .gitignore has no effect")
-    }
+    if fresh.is_empty() { return app.offer_untrack(files) }
     let lines: Vec<str> = fresh.map({ i => ignore_line(app.files[i].path) })
     let path: str = app.files[fresh[0]].path.clone()
     let one: bool = fresh.len() == 1
@@ -63,6 +67,24 @@ fn App.offer_ignore(mut app: App, files: Vec<u64>) -> Act {
     }
     all.push(Choice.new("Only for me", "not in .gitignore, so others still see it", .Ignore { lines, alone: true }))
     app.offer("Ignore ${if one { clean(path) } else { plural(fresh.len(), "file") }}", all)
+}
+
+/// A `.gitignore` has no effect on files that are in git, so they have to leave it.
+fn App.offer_untrack(mut app: App, files: Vec<u64>) -> Act {
+    if app.has_conflicts() { return app.say("Settle the conflicts first") }
+    let paths: Vec<str> = files.map({ i => app.files[i].path.clone() })
+    if files.any({ i => app.files[i].y == 'D' || app.files[i].x == 'D' }) {
+        return app.say("A deleted file cannot be ignored")
+    }
+    let (what, it, they): (str, str, str) = if paths.len() == 1 {
+        (clean(paths[0]), "It stays", "it")
+    } else {
+        ("these ${paths.len()} files", "They stay", "them")
+    }
+    app.confirm(
+        "Take $what out of git, and ignore $they? $it on your disk, but others lose $they when they pull.",
+        .Untrack { lines: paths.map({ p => ignore_line(p) }), paths },
+    )
 }
 
 fn App.offer_ignore_folder(mut app: App) -> Act {

@@ -1,6 +1,9 @@
 namespace gitseeker
 
 const REFRESH_NS: u64 = 10_000_000_000
+const QUIET_NS: u64 = 500_000_000
+const COMING_NS: u64 = 3_000_000
+const AHEAD_NS: u64 = 300_000_000
 
 fn wipe_pictures(app: App, mut host: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     if app.cell.w > 0 { for i in 0..PICTURES { let _ = host.write(std.bytes.of_str(wipe(i)).view_of()) } }
@@ -77,6 +80,10 @@ fn App.run_foreground(mut app: App, argv: Vec<str>, args: Vec<str>, was: Snapsho
     app.message = run_in_terminal(app.root, argv)
     if args.is_empty() { return }
     if args[0] == "commit" && head_of(app.root) != was.head { app.draft = Note {} }
+    if args[0] == "merge" && args[1] == "--squash" && app.message.is_empty() &&
+        !git_or_empty(app.root, ["diff", "--cached", "--name-only"]).is_empty() {
+        app.message = "Its changes are staged. Press c to commit them as one"
+    }
     app.remember_undo([args.clone()], was)
 }
 
@@ -89,7 +96,73 @@ fn App.restyle(mut app: App) needs { std.sys.Process, std.sys.Fs } {
 /// What a repository keeps while another one is open.
 struct Left { root: str, undos: Vec<Undo>, draft: Note }
 
-struct Watch { item: str, style: Style, refresh_at: u64, stale: bool = false }
+struct Watch {
+    item: str,
+    style: Style,
+    refresh_at: u64,
+    stale: bool = false,
+    key_at: u64 = 0,
+    // What git is asked ahead, and since when.
+    coming: Vec<std.sys.IoChild> = [],
+    coming_for: Vec<Vec<str>> = [],
+    asked_at: u64 = 0,
+}
+
+fn App.on_commit(app: App) -> bool {
+    !app.in_blame() && app.cursor < app.rows.len() && app.rows[app.cursor].kind == .Commit
+}
+
+/// Work that can wait is done once no key has come for a moment.
+fn Watch.quiet_at(w: Watch) -> u64 { w.key_at + QUIET_NS }
+
+fn Watch.wake(w: Watch, now: u64) -> u64 {
+    if !w.coming.is_empty() { return now + COMING_NS }
+    if w.refresh_at == 0 { 0 } else { std.num.max<u64>(w.refresh_at, w.quiet_at()) }
+}
+
+fn Watch.forget(mut w: Watch) needs { std.sys.Process } {
+    for child in move std.mem.take(mut w.coming) { child.abort() }
+}
+
+fn Watch.leave(move w: Watch) needs { std.sys.Process } {
+    let Watch { coming, .. } = move w
+    for child in move coming { child.abort() }
+}
+
+/// Lets git read what is selected while keys still work. If one goes on to another row, this one is given up.
+fn Watch.reads_ahead(mut w: Watch, mut app: App, now: u64) -> bool needs { std.sys.Process } {
+    if app.in_diff || app.shown_key() == w.item {
+        w.forget()
+        return false
+    }
+    app.fill_lines = app.lines_to_fill()
+    let cmds: Vec<Vec<str>> = app.first_commands()
+    if w.coming.is_empty() || w.coming_for != cmds {
+        w.forget()
+        for c in cmds {
+            match started(diff_command(app.root, c)) {
+                .Ok(child) => { w.coming.push(move child) },
+                .Err(_) => {
+                    w.forget()
+                    return false
+                },
+            }
+        }
+        w.coming_for = cmds.clone()
+        w.asked_at = now
+        // The list shows the move first.
+        return !cmds.is_empty()
+    }
+    // `wait_within` keeps all that git says, and the limit for a huge diff only works after it.
+    if now < w.asked_at + AHEAD_NS { for c in mut w.coming {
+        let ended: bool = try { c.wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+        if !ended { return true }
+    } }
+    let texts: Vec<str> = []
+    for child in move std.mem.take(mut w.coming) { texts.push(diff_answer_of(move child)) }
+    app.said = Said { cmds, texts }
+    false
+}
 
 fn Watch.reloaded(mut w: Watch, mut app: App, now: u64) needs { std.sys.Env, std.sys.Fs } {
     load_themes(mut app)
@@ -97,8 +170,15 @@ fn Watch.reloaded(mut w: Watch, mut app: App, now: u64) needs { std.sys.Env, std
     w.stale = true
 }
 
+/// A commit that is on the screen already never changes.
+fn Watch.refreshed(mut w: Watch, mut app: App, now: u64) needs { std.sys.Env, std.sys.Fs } {
+    w.reloaded(mut app, now)
+    w.stale = !app.on_commit()
+}
+
 fn Watch.show(mut w: Watch, mut app: App) needs { std.sys.Process, std.sys.Fs } {
     sync_diff(mut app, mut w.item, w.stale)
+    app.said = Said {}
     if app.style != w.style {
         w.style = app.style
         app.restyle()
@@ -166,11 +246,12 @@ fn run_ui(
         app.cell = pictures.cell(host.size())
         frame += 1
         if !draw(mut app, mut host, mut screen, mut pictures.drawn, frame) { break }
-        let wake_at: u64 = std.num.min<u64>(watch.refresh_at, work.wake(host.now()))
+        let wake_at: u64 = std.num.min<u64>(watch.wake(host.now()), work.wake(host.now(), watch.quiet_at()))
         let got: i64 = host.read(screen.wait_deadline(wake_at), mut buf)
         if got < 0 { break }
         screen.keys_from_host(host)
-        watch.stale = work.tick(mut app, host.now())
+        if got > 0 { watch.key_at = host.now() }
+        watch.stale = work.tick(mut app, host.now(), watch.quiet_at()) && !app.on_commit()
         while !quit {
             let ev: terminal.Event = screen.read_event(buf[0..got.to_u64()])
             match ev {
@@ -193,7 +274,7 @@ fn run_ui(
                 _ => (),
             }
             // A key works on what is on screen, which the key before it may have changed.
-            if app.in_diff { sync_diff(mut app, mut watch.item, false) }
+            if !app.only_moves(ev) { sync_diff(mut app, mut watch.item, false) }
             let act: Act = app.on_event(ev)
             if app.expect_staged(act) && !draw_list(mut app, mut host, mut screen, mut frame) { quit = true }
             match perform(mut app, mut work, move act, host.now()) {
@@ -232,15 +313,17 @@ fn run_ui(
             }
         }
         if quit { break }
-        if host.now() >= watch.refresh_at {
+        if watch.coming.is_empty() && host.now() >= watch.wake(host.now()) {
             refresh(mut app, mut work)
-            watch.reloaded(mut app, host.now())
+            watch.refreshed(mut app, host.now())
         }
         load_older(mut app)
+        if watch.reads_ahead(mut app, host.now()) { continue }
         if (watch.stale || watch.item != app.shown_key()) &&
             !draw_list(mut app, mut host, mut screen, mut frame) { break }
         watch.show(mut app)
     }
+    watch.leave()
     wipe_pictures(app, mut host)
     let _ = terminal.Host.close(move host)
     work.leave()

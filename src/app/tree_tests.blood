@@ -108,7 +108,7 @@ test "shelve: S takes only this file with both its names, and s takes all" {
         return
     }
     assert cmds == [["reset", "-q", "--", "new", "old"], ["stash", "push", "-u", "-m", "m", "--", "new", "old"]]
-    let _ = app.on_event(key('s'))
+    let _ = press(mut app, ['s', '1'])
     assert app.files_to_shelve() == 2
     let .Run { cmds: all } = app.on_event(key(terminal.KEY_ENTER)) else {
         assert false

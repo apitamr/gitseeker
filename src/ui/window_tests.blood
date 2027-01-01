@@ -132,3 +132,12 @@ test "themes: a search keeps with enter, click or j, and dark and light find all
     let at: u64 = app.hits.find_index({ h => h.click is .Row { i: 0 } }) ?? 0
     assert app.on_click(app.hits[at].click.clone()) is .Keep && app.skins[app.skin].name == "Blood"
 }
+
+test "a question is never cut, as its end may hold the warning" {
+    let app: App = app_with([file(' ', 'M', "src/some/long/path/to/settings.toml")])
+    let grid: terminal.Grid = terminal.new_grid(60, 20)
+    let _ = press(mut app, ['i'])
+    app.paint(mut grid)
+    let text: str = grid_text(grid)
+    assert text.contains("out of git") && text.contains("they pull.") && text.contains("yes")
+}

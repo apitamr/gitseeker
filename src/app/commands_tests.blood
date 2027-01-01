@@ -52,6 +52,10 @@ test "commands: the wheel goes through all of them in a low window" {
     assert if app.modal is .Palette { at, .. } { at == count - 2 } else { false }
 }
 
+test "every command fits into the list" {
+    for c in commands() { assert std.text.str_width(c.label) <= 52 }
+}
+
 test "no two commands that work on the same item share a key" {
     let all: Vec<Command> = commands()
     for i in 0..all.len() { for j in i + 1..all.len() {

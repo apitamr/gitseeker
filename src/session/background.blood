@@ -84,8 +84,8 @@ fn Background.ask(mut b: Background, mut app: App, args: Vec<str>, now: u64) nee
     b.next = args.clone()
 }
 
-fn Background.fetch_if_due(mut b: Background, mut app: App, now: u64) needs { std.sys.Process } {
-    if !b.child.is_empty() || now < b.fetch_at { return }
+fn Background.fetch_if_due(mut b: Background, mut app: App, now: u64, quiet_at: u64) needs { std.sys.Process } {
+    if !b.child.is_empty() || now < b.fetch_at || now < quiet_at { return }
     b.fetch_at = now + b.pause
     if !has_remote(app.root) { return }
     app.fetch_asked = false
@@ -111,20 +111,31 @@ fn Background.finish(mut b: Background, mut app: App, now: u64) needs { std.sys.
     b.start_asked(mut app, next, now)
 }
 
-fn Background.tick(mut b: Background, mut app: App, now: u64) -> bool needs { std.sys.Process, std.sys.Fs } {
+fn Background.tick(
+    mut b: Background,
+    mut app: App,
+    now: u64,
+    quiet_at: u64,
+) -> bool needs { std.sys.Process, std.sys.Fs } {
     b.take_counts(mut app, 1_000_000)
-    b.fetch_if_due(mut app, now)
+    b.fetch_if_due(mut app, now, quiet_at)
     if b.child.is_empty() { return false }
     app.spinner = now / SPIN_NS
     // Not 0: that would not read the output, and git stops once the pipe is full.
     let ended: bool = try { b.child[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
     if !ended || (now < b.show_until && b.next.is_empty()) { return false }
+    // What a fetch of its own brought can wait until the keys do not come one after another.
+    if app.online == .Fetching && !app.fetch_asked && b.next.is_empty() && now < quiet_at { return false }
     b.finish(mut app, now)
     true
 }
 
-fn Background.wake(b: Background, now: u64) -> u64 {
-    let at: u64 = if b.child.is_empty() { b.fetch_at } else { (now / SPIN_NS + 1) * SPIN_NS }
+fn Background.wake(b: Background, now: u64, quiet_at: u64) -> u64 {
+    let at: u64 = if b.child.is_empty() {
+        std.num.max<u64>(b.fetch_at, quiet_at)
+    } else {
+        (now / SPIN_NS + 1) * SPIN_NS
+    }
     if b.counting.is_empty() { at } else { std.num.min<u64>(at, now + COUNT_AGAIN_NS) }
 }
 
@@ -211,6 +222,7 @@ fn report_online(mut app: App, args: Vec<str>, error: str, was: Snapshot) needs 
         app.retry_in_terminal = std.text.join(args, " ")
         let key: str = match args[0] {
             "pull" => "p",
+            "fetch" if !fetched_branch(args).is_empty() => "u",
             "push" if args.contains("--delete") => "d",
             "push" if args[args.len() - 1].starts_with("refs/tags/") => "u",
             "push" => "P",
@@ -230,6 +242,11 @@ fn report_online(mut app: App, args: Vec<str>, error: str, was: Snapshot) needs 
             } else {
                 "Pushed"
             }
+        },
+        _ if !fetched_branch(args).is_empty() => {
+            let ref: str = fetched_branch(args)
+            let new: u64 = std.num.parse_u64(git_trimmed(app.root, ["rev-list", "--count", "${was.hash}..$ref"])) ?? 0
+            "${ref_name(ref)}: ${if new == 0 { "nothing new" } else { "${plural(new, "new commit")}" }}"
         },
         _ => if app.head.behind > 0 {
             "Fetched: ${plural(app.head.behind, "commit")} to pull"

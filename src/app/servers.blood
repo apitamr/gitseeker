@@ -1,0 +1,136 @@
+namespace gitseeker
+
+/// Asks for the address first, as the name follows from what is there already.
+fn App.ask_for_server(mut app: App) -> Act {
+    app.about = []
+    app.ask(.Address)
+}
+
+/// With a server in `about` it gets another address, else a new one is made.
+fn App.take_address(mut app: App, url: str) -> Act {
+    if url.starts_with("-") { return app.say("An address cannot start with -") }
+    if !app.about.is_empty() {
+        let (name, was): (str, str) = (app.about[0].clone(), app.about[1].clone())
+        if url == was { return app.say("That is its address already") }
+        return .Server {
+            cmds: [["remote", "set-url", name.clone(), url.clone()]],
+            undo: Undo {
+                question: "Give $name its old address back?",
+                cmds: [["remote", "set-url", name.clone(), was]],
+                checks: [Check { args: ["config", "--get", "remote.$name.url"], want: url.clone() }],
+            },
+        }
+    }
+    app.about = ["", url.clone()]
+    app.modal = .Input {
+        ask: .ServerName,
+        text: if app.servers.any({ s => s.name == "origin" }) { "" } else { "origin" },
+    }
+    .None
+}
+
+fn App.take_server_name(mut app: App, name: str) -> Act {
+    let (old, url): (str, str) = (app.about[0].clone(), app.about[1].clone())
+    if name == old { return app.say("That is its name already") }
+    if name.starts_with("-") { return app.say("A name cannot start with -") }
+    if app.servers.any({ s => s.name == name }) { return app.say("There is already a server called $name") }
+    app.select_next = "v$name"
+    if old.is_empty() {
+        app.message = "Added. Press f to get its branches"
+        return .Server {
+            cmds: [["remote", "add", name.clone(), url]],
+            undo: Undo { question: "Remove the new server $name?", cmds: [["remote", "remove", name.clone()]] },
+        }
+    }
+    .Server {
+        cmds: [["remote", "rename", old.clone(), name.clone()]],
+        undo: Undo { question: "Call $name $old again?", cmds: [["remote", "rename", name.clone(), old]] },
+    }
+}
+
+fn App.on_server_key(mut app: App, code: u32, s: Server) -> Act {
+    match code {
+        'e' | 'r' => {
+            app.about = [s.name.clone(), s.url.clone()]
+            app.modal = .Input {
+                ask: if code == 'e' { .Address } else { .ServerName },
+                text: if code == 'e' { s.url.clone() } else { s.name.clone() },
+            }
+            .None
+        },
+        'd' => app.confirm(
+            "Remove ${s.name} from this clone? The server itself keeps everything.",
+            .RemoveServer { name: s.name.clone() },
+        ),
+        _ => .None,
+    }
+}
+
+/// Gets the newest commits of a branch that is not checked out.
+fn App.update_branch(mut app: App, name: str) -> Act {
+    let .Some(i) = app.branches.find_index({ b => b.name == name }) else { return .None }
+    let b: Branch = app.branches[i].clone()
+    if b.current { return app.pull() }
+    let end: u64 = b.upstream.find("/") ?? 0
+    if end == 0 { return app.say("$name follows no branch on a server yet. t chooses one") }
+    if b.track == "gone" { return app.say("${b.upstream} is no longer on the server") }
+    if b.track.contains("ahead") {
+        return app.say("$name has commits of its own. Check it out with space, then press p to pull")
+    }
+    app.fetch_asked = true
+    app.go_online(
+        ["fetch", b.upstream[0..end].clone(), "refs/heads/${b.upstream[end + 1..b.upstream.len()]}:refs/heads/$name"],
+    )
+}
+
+fn App.ask_whom_to_follow(mut app: App, name: str) -> Act {
+    let .Some(i) = app.branches.find_index({ b => b.name == name }) else { return .None }
+    app.about = [name.clone()]
+    let now: str = app.branches[i].upstream.clone()
+    app.modal = .Input { ask: .Follow, text: if now.is_empty() { "${app.server()}/$name" } else { now } }
+    .None
+}
+
+fn App.follow(app: App, name: str, upstream: str) -> Act {
+    .Run {
+        cmds: [[
+            "branch",
+            if upstream.is_empty() { "--unset-upstream" } else { "--set-upstream-to=$upstream" },
+            name.clone(),
+        ]],
+    }
+}
+
+fn App.offer_merge(mut app: App, name: str) -> Act {
+    if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }
+    let all: Vec<Choice> = [
+        Choice.new("Merge", "with a merge commit, if both have new commits", .Foreground {
+            args: ["merge", "--no-edit", name.clone()],
+        }),
+        Choice.new("Squash", "all its changes, staged as one commit", .Foreground {
+            args: ["merge", "--squash", name.clone()],
+        }),
+        Choice.new("Only forward", "stop if ${clean(app.head.branch)} has commits of its own", .Foreground {
+            args: ["merge", "--ff-only", name.clone()],
+        }),
+        Choice.new("Merge commit", "make one even where none is needed", .Foreground {
+            args: ["merge", "--no-edit", "--no-ff", name.clone()],
+        }),
+    ]
+    // Undoing a squash could not tell its changes from those that were staged before.
+    if app.has_staged() {
+        all[1].act = .Say { text: "Commit what is staged first, or shelve it with s. A squash would mix with it" }
+    }
+    app.offer("Merge ${clean(name)} into ${clean(app.head.branch)}", all)
+}
+
+fn App.ask_to_shelve(mut app: App) -> Act {
+    if app.files.is_empty() { return app.say("Nothing to shelve") }
+    app.about = []
+    if !app.has_staged() || !app.files.any({ f => f.unstaged() }) || app.has_conflicts() { return app.ask(.Stash) }
+    app.offer("What to shelve?", [
+        Choice.new("Everything", "${plural(app.files.len(), "file")}, also new ones", .Ask { ask: .Stash }),
+        Choice.new("Only staged", "what is not staged stays in your files", .Ask { ask: .StashStaged }),
+        Choice.new("Not staged", "what is staged stays for the next commit", .Ask { ask: .StashRest }),
+    ])
+}

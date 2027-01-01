@@ -1,0 +1,42 @@
+namespace gitseeker
+
+/// A remote.
+pub struct Server { name: str, url: str }
+
+fn server_args() -> Vec<str> { ["config", "-z", "--get-regexp", "^remote\\..*\\.url$"] }
+
+/// Only the first address of each, which is the one to fetch from.
+pub fn parse_servers(out: str) -> Vec<Server> {
+    let v: Vec<Server> = []
+    for l in out.split(NUL) {
+        let .Some(parts) = halves(l, "\n") else { continue }
+        let name: str = parts.0[7..parts.0.len() - 4].clone()
+        if !v.any({ s => s.name == name }) { v.push(Server { name, url: parts.1.clone() }) }
+    }
+    v
+}
+
+/// The address without a password or token in it.
+pub fn Server.shown(s: Server) -> str {
+    let .Some(parts) = halves(s.url, "://") else { return s.url.clone() }
+    let host: str = parts.1.split("/")[0].clone()
+    let at: u64 = std.text.rfind(host, "@") ?? host.len()
+    if at == host.len() { s.url.clone() } else { "${parts.0}://${parts.1[at + 1..parts.1.len()]}" }
+}
+
+/// Everything that the configuration says about the server, as commands that set it again.
+fn server_settings(root: str, name: str) -> Vec<Vec<str>> needs { std.sys.Process } {
+    let v: Vec<Vec<str>> = []
+    let all: Vec<(str, str)> = []
+    for l in git_or_empty(root, ["config", "--local", "-z", "--list"]).split(NUL) {
+        if halves(l, "\n") is .Some(p) { all.push(p.clone()) }
+    }
+    for p in all {
+        let own: bool = p.0.starts_with("remote.$name.")
+        // A branch that follows one of this server says so on two lines.
+        let follows: bool = p.0.starts_with("branch.") && (p.0.ends_with(".remote") || p.0.ends_with(".merge")) &&
+            all.contains(("${p.0[0..std.text.rfind(p.0, ".") ?? 0]}.remote", name.clone()))
+        if own || follows { v.push(["config", "--local", "--add", p.0.clone(), p.1.clone()]) }
+    }
+    v
+}

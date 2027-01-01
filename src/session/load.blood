@@ -56,6 +56,7 @@ fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process
                 tag_args(),
                 worktree_args(),
                 submodule_args(),
+                server_args(),
                 ["config", "--get", "--type=int", "diff.context"],
             ],
         )
@@ -76,7 +77,8 @@ fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process
         app.tags = parse_tags(or_empty(said[6]))
         app.worktrees = parse_worktrees(or_empty(said[7]), app.root)
         app.submodules = load_submodules(app.root, or_empty(said[8]))
-        app.context = std.num.parse_u64(or_empty(said[9]).trim()) ?? 3
+        app.servers = parse_servers(or_empty(said[9]))
+        app.context = std.num.parse_u64(or_empty(said[10]).trim()) ?? 3
     }
     // Staging changes no counts, and after an edit they may come a moment later.
     b.take_counts(mut app, if scope == .All { COUNT_NS } else { 0 })
@@ -103,11 +105,12 @@ fn App.look(app: App) -> Look { Look { fill: app.fill_lines, no_space: app.no_sp
 /// shortcut: a folder shows only its first files, as each costs a git run; load more on scrolling if that is missed.
 const FOLLOWING: u64 = 8
 
+fn first_of(files: Vec<u64>) -> Vec<u64> { files[0..std.num.min<u64>(files.len(), FOLLOWING)].to_vec() }
+
 fn folder_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     let v: Vec<DiffLine> = []
     let files: Vec<u64> = app.files_in_folder(app.cursor)
-    let shown: Vec<u64> = files[0..std.num.min<u64>(files.len(), FOLLOWING)].to_vec()
-    for d in move file_diffs(app.root, app.files, shown, app.look()) {
+    for d in move file_diffs(app.root, app.files, first_of(files), app.look(), app.said) {
         if !v.is_empty() { v.push(note_line(.Text, "")) }
         append(mut v, move d)
     }
@@ -161,7 +164,7 @@ fn App.load_files(mut app: App) needs { std.sys.Process } {
             std.num.max<u64>(app.page - std.num.min<u64>(app.page, app.diff.len()), 3),
         )
         if files.is_empty() { return }
-        for d in move file_diffs(app.root, app.files, files, app.look()) {
+        for d in move file_diffs(app.root, app.files, files, app.look(), app.said) {
             if first {
                 app.diff = move d
                 app.own_lines = app.diff.len()
@@ -175,18 +178,23 @@ fn App.load_files(mut app: App) needs { std.sys.Process } {
     }
 }
 
-fn App.branch_side(app: App, ref: str) -> Vec<DiffLine> needs { std.sys.Process } {
-    let own: str = if app.head.upstream.is_empty() && branch_of(app.root).is_empty() {
+/// The full name of the branch that you are on, for comparing.
+fn App.own_ref(app: App) -> str needs { std.sys.Process } {
+    if app.head.upstream.is_empty() && branch_of(app.root).is_empty() {
         "HEAD"
     } else {
         "refs/heads/${app.head.branch}"
     }
-    if app.compare == .Off { return branch_log(app.root, ref, ref_name(ref)) }
+}
+
+fn App.branch_side(app: App, ref: str) -> Vec<DiffLine> needs { std.sys.Process } {
+    if app.compare == .Off { return branch_log(app.root, ref, ref_name(ref), app.said) }
+    let own: str = app.own_ref()
     if ref == own {
         return [note_line(.Title, "You are on ${app.head.branch}. Select another branch to compare it with")]
     }
-    if app.compare == .Mine { branch_diff(app.root, ref, own, app.look()) }
-    else { branch_diff(app.root, own, ref, app.look()) }
+    if app.compare == .Mine { branch_diff(app.root, ref, own, app.look(), app.said) }
+    else { branch_diff(app.root, own, ref, app.look(), app.said) }
 }
 
 fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
@@ -194,15 +202,46 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     let i: u64 = app.rows[app.cursor].i
     match app.rows[app.cursor].kind {
         .Folder => folder_diff(app),
-        .Stash => stash_diff(app.root, app.stashes[i], app.look()),
-        .Commit => commit_diff(app.root, app.commit_at(i).hash, app.commit_at(i).paths, app.look()),
+        .Stash => stash_diff(app.root, app.stashes[i], app.look(), app.said),
+        .Commit => commit_diff(app.root, app.commit_at(i), app.look(), app.said),
         .Branch | .Remote | .Tag => app.branch_side(app.ref_here()),
         .Worktree => {
             let w: Worktree = app.worktrees[i].clone()
-            branch_log(app.root, w.hash, if w.branch.is_empty() { w.path } else { "${w.branch} in ${w.path}" })
+            branch_log(
+                app.root,
+                w.hash,
+                if w.branch.is_empty() { w.path } else { "${w.branch} in ${w.path}" },
+                app.said,
+            )
         },
         .Submodule => submodule_log(app.root, app.submodules[i]),
+        .Server => [
+            note_line(.Title, app.servers[i].name),
+            note_line(.Text, app.servers[i].shown()),
+        ],
         .File | .Heading => [],
+    }
+}
+
+/// What `load_diff` is going to ask git first. Nothing for what is rare enough to wait for.
+fn App.first_commands(app: App) -> Vec<Vec<str>> {
+    if app.in_blame() || app.cursor >= app.rows.len() { return [] }
+    let i: u64 = app.rows[app.cursor].i
+    let look: Look = app.look()
+    match app.rows[app.cursor].kind {
+        .Commit => {
+            let c: Commit = app.commit_at(i)
+            [patch_args(show_args(), with_paths([c.hash.clone()], c.paths), look)]
+        },
+        .Stash => [patch_args(["stash", "show"], [app.stashes[i].name.clone()], look)],
+        .Branch | .Remote | .Tag if app.compare == .Off => [graph_args(app.ref_here())],
+        .Worktree => [graph_args(app.worktrees[i].hash)],
+        .File => {
+            let k: u64 = app.cursor
+            files_commands(app.files, app.files_to_fill(mut k, std.num.max<u64>(app.page, 3)), look)
+        },
+        .Folder => files_commands(app.files, first_of(app.files_in_folder(app.cursor)), look),
+        _ => [],
     }
 }
 

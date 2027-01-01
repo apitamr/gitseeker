@@ -96,7 +96,7 @@ fn diff_answer_of(move child: std.sys.IoChild) -> str needs { std.sys.Process } 
     s
 }
 
-/// Like `git_diff` for each of `cmds`, all at the same time.
+/// Runs them all at the same time. Ignores the exit status: `diff --no-index` exits 1 when files differ.
 fn git_diffs_at_once(root: str, cmds: Vec<Vec<str>>) -> Vec<str> needs { std.sys.Process } {
     let children: Vec<Result<std.sys.IoChild, str>> = []
     for c in cmds { children.push(started(diff_command(root, c))) }
@@ -107,17 +107,12 @@ fn git_diffs_at_once(root: str, cmds: Vec<Vec<str>>) -> Vec<str> needs { std.sys
     said
 }
 
-/// Ignores the exit status: `diff --no-index` exits 1 when files differ.
-fn git_diff(root: str, args: Vec<str>) -> str needs { std.sys.Process } {
-    try {
-        let o: std.sys.BytesOutput = std.sys.run_bytes(diff_command(root, args), DIFF_LIMIT)?
-        let s: str = std.text.from_utf8_lossy(o.stdout.view_of())
-        if s.is_empty() { s.push(std.text.from_utf8_lossy(o.stderr.view_of())) }
-        if o.truncated { s.push(DIFF_CUT) }
-        s
-    } catch {
-        std.sys.IoError { path, kind } => "$path: $kind",
-    }
+/// What git answered to commands that were given to it before the answers were needed.
+pub struct Said { cmds: Vec<Vec<str>> = [], texts: Vec<str> = [] }
+
+/// The same as `git_diffs_at_once`, without the wait if these were asked ahead.
+fn Said.to(s: Said, root: str, cmds: Vec<Vec<str>>) -> Vec<str> needs { std.sys.Process } {
+    if s.cmds == cmds { s.texts.clone() } else { git_diffs_at_once(root, cmds) }
 }
 
 fn plain_diff(args: Vec<str>, more: Vec<str>) -> Vec<str> {
