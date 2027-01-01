@@ -40,6 +40,7 @@ fn App.row_key(app: App, n: u64) -> str {
 }
 
 fn App.matches(app: App, kind: Kind, i: u64) -> bool {
+    if app.filter.is_empty() { return true }
     std.text.ascii_lower_str(app.searchable_text(kind, i)).contains(std.text.ascii_lower_str(app.filter))
 }
 
@@ -54,6 +55,7 @@ fn App.add_group(mut app: App, kind: Kind, label: str, from: u64, to: u64) {
 
 pub fn App.rebuild(mut app: App, key: str) {
     app.rows = []
+    app.graph_cells = 0
     let n: u64 = app.commits.len()
     match app.view {
         .Work => {
@@ -68,7 +70,12 @@ pub fn App.rebuild(mut app: App, key: str) {
             let group: str = ""
             for i in 0..app.commit_count() {
                 if !app.matches(.Commit, i) { continue }
-                let g: str = age_group(app.commit_at(i).age)
+                let c: Commit = app.commit_at(i)
+                let g: str = age_group(c.age)
+                // Only commits that follow one another have lines between them.
+                if app.filter.is_empty() && app.log.rev != LOST {
+                    app.graph_cells = std.num.max<u64>(app.graph_cells, c.lanes.find("\u{1f}") ?? 0)
+                }
                 if g != group {
                     app.rows.push(Row { kind: .Heading, label: g.clone() })
                     group = g

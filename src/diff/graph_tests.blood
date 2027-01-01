@@ -56,3 +56,40 @@ test "graph: a commit shows its branch and title, all in one column" {
     assert text.contains("●─╮  abc  main  fix ui x") && text.contains("● │  de start")
     assert text.contains("3d") && text.contains("fatal: no")
 }
+
+test "history: no graph without a merge, and no line to a parent that came before" {
+    assert history_lanes(nodes_of(["b a", "a"])).is_empty()
+    let v: Vec<str> = history_lanes(nodes_of(["m b c", "b a", "a", "c a"]))
+    assert v[0].contains("\u{1f}●─╮") && v[0].ends_with("\u{1f}01")
+    assert v[1].ends_with("\u{1f}01") && v[2].ends_with("\u{1f} 1") && v[3].ends_with("\u{1f}")
+}
+
+test "history: the lines go on past a heading, and titles are below each other" {
+    let app: App = app_with([])
+    let lanes: Vec<str> = history_lanes(nodes_of(["m b c", "b a", "c a", "a"]))
+    for i in 0..4u64 {
+        let c: Commit = commit("$i", "title$i", i > 0)
+        c.lanes = lanes[i].clone()
+        if i < 2 { c.age = "2 hours ago" }
+        app.commits.push(c)
+    }
+    app.open_view(.History)
+    let grid: terminal.Grid = terminal.new_grid(200, 24)
+    app.paint(mut grid)
+    let text: str = grid_text(grid)
+    assert text.contains("◆─╮ title0") && text.contains("◇ │ title1") && text.contains("│ ◇ title2")
+    assert text.contains("◇─╯ title3")
+    assert text.contains("│ │ 9 days ago")
+    let _ = press(mut app, ['/', 't'])
+    app.paint(mut grid)
+    assert !grid_text(grid).contains("─╮")
+}
+
+test "history: a wide graph is cut, and the commit stays in sight" {
+    let row: GraphRow = unpacked("0000001", "│ │ │ ●")
+    row.cut(4)
+    assert row.cells == ["│", " ", "│", "●"] && row.hues.len() == 4
+    let fits: GraphRow = unpacked("0000", "● │ ")
+    fits.cut(3)
+    assert fits.cells == ["●", " ", "│"]
+}

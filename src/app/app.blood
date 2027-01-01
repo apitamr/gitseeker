@@ -152,6 +152,8 @@ pub struct App {
     remotes: Vec<Remote> = [],
     tags: Vec<Tag> = [],
     said: Said = Said {},
+    /// How wide the graph in the list is, or 0 without one.
+    graph_cells: u64 = 0,
     worktrees: Vec<Worktree> = [],
     submodules: Vec<Submodule> = [],
     servers: Vec<Server> = [],

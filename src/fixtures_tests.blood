@@ -27,14 +27,19 @@ fn commit(hash: str, subject: str, pushed: bool) -> Commit {
     }
 }
 
-fn drawn(all: Vec<str>) -> Vec<str> {
+/// Each is a commit and its parents, such as `"m a b"`.
+fn nodes_of(all: Vec<str>) -> Vec<Node> {
     let nodes: Vec<Node> = []
     for c in all {
         let w: Vec<str> = c.split(" ")
         nodes.push(Node { hash: w[0].clone(), parents: w[1..w.len()].to_vec() })
     }
+    nodes
+}
+
+fn drawn(all: Vec<str>) -> Vec<str> {
     let v: Vec<str> = []
-    for r in graph(nodes) {
+    for r in graph(nodes_of(all)) {
         let text: str = ""
         for c in r.cells { text.push(c) }
         assert r.hues.len() == r.cells.len()

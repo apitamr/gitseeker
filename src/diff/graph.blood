@@ -81,16 +81,43 @@ fn LaneSet.draw(s: LaneSet, here: u64, passing: Vec<u64>, mut turns: Vec<Turn>) 
     row
 }
 
+/// Keeps the first `wide` cells. The commit itself stays, at the edge if it is further out.
+fn GraphRow.cut(mut r: GraphRow, wide: u64) {
+    while r.cells.len() > wide && r.cells[r.cells.len() - 1] == " " {
+        r.cells.truncate(r.cells.len() - 1)
+        r.hues.truncate(r.cells.len())
+    }
+    if r.cells.len() <= wide { return }
+    let out: bool = (r.cells.find_index({ c => c == "●" }) ?? 0) >= wide - 1
+    r.cells.truncate(wide)
+    r.hues.truncate(wide)
+    r.cells[wide - 1] = if out { "●" } else { "…" }
+}
+
+/// One character for each color, and then the cells. `unpacked` reads it again.
+fn GraphRow.packed(r: GraphRow) -> str {
+    let s: str = ""
+    for h in r.hues { s.push("$h") }
+    s.push("\u{1f}")
+    for c in r.cells { s.push(c) }
+    s
+}
+
+fn unpacked(hues: str, cells: str) -> GraphRow {
+    let row: GraphRow = GraphRow { cells: [], hues: [] }
+    for c in cells.chars() {
+        row.hues.push((hues.byte(row.cells.len()) - '0').to_u64())
+        row.cells.push(std.text.from_scalar(c))
+    }
+    row
+}
+
 fn same_width(mut rows: Vec<GraphRow>) {
     let wide: u64 = 0
     for r in rows { wide = std.num.max<u64>(wide, r.cells.len()) }
     wide = std.num.min<u64>(wide, GRAPH_LIMIT)
     for r in mut rows {
-        if r.cells.len() > wide {
-            r.cells.truncate(wide)
-            r.hues.truncate(wide)
-            r.cells[wide - 1] = "…"
-        }
+        r.cut(wide)
         while r.cells.len() < wide {
             r.cells.push(" ")
             r.hues.push(0)
@@ -98,10 +125,7 @@ fn same_width(mut rows: Vec<GraphRow>) {
     }
 }
 
-pub fn graph(nodes: Vec<Node>) -> Vec<GraphRow> {
-    let rows: Vec<GraphRow> = []
-    let set: LaneSet = LaneSet {}
-    for n in nodes {
+fn LaneSet.row(mut set: LaneSet, n: Node) -> GraphRow {
         let here: u64 = set.place(n.hash)
         let turns: Vec<Turn> = []
         let passing: Vec<u64> = []
@@ -115,9 +139,38 @@ pub fn graph(nodes: Vec<Node>) -> Vec<GraphRow> {
         }
         set.lanes[here].hash = if n.parents.is_empty() { "" } else { n.parents[0].clone() }
         for k in 1..n.parents.len() { if set.branch_off(here, n.parents[k]) is .Some(t) { turns.push(t) } }
-        rows.push(set.draw(here, passing, mut turns))
+        let row: GraphRow = set.draw(here, passing, mut turns)
         set.close(n.hash)
-    }
+        row
+}
+
+pub fn graph(nodes: Vec<Node>) -> Vec<GraphRow> {
+    let rows: Vec<GraphRow> = []
+    let set: LaneSet = LaneSet {}
+    for n in nodes { rows.push(set.row(n)) }
     same_width(mut rows)
     rows
+}
+
+/// For each commit its row, and after it the color of each line that goes on below. Nothing without a merge, as a
+/// single line says nothing.
+pub fn history_lanes(nodes: Vec<Node>) -> Vec<str> {
+    if !nodes.any({ n => n.parents.len() > 1 }) { return [] }
+    let v: Vec<str> = []
+    let set: LaneSet = LaneSet {}
+    let seen: Set<str> = Set.new<str>()
+    for n in nodes {
+        let _ = seen.insert(n.hash.clone())
+        // With a wrong clock a parent can come before its child, and a line to it would never end.
+        let parents: Vec<str> = n.parents.filter({ p => !seen.contains(p) })
+        let row: GraphRow = set.row(Node { hash: n.hash.clone(), parents })
+        row.cut(GRAPH_LIMIT)
+        let text: str = row.packed()
+        text.push("\u{1f}")
+        for i in 0..std.num.min<u64>(set.lanes.len(), GRAPH_LIMIT / 2) {
+            text.push(if set.is_free(i) { " " } else { "${set.lanes[i].hue}" })
+        }
+        v.push(text)
+    }
+    v
 }

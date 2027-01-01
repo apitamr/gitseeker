@@ -11,7 +11,7 @@ test "status: branch, spaces in names, renames, conflicts" {
 }
 
 test "commits: an empty subject stays, a broken line is dropped" {
-    let v: Vec<Commit> = parse_commits("H\u{0}h\u{0}Al\u{0}now\u{0}\nbad\n")
+    let v: Vec<Commit> = parse_commits("H\u{0}h\u{0}Al\u{0}now\u{0}\u{0}\nbad\n")
     assert v.len() == 1
     assert v[0].hash == "H" && v[0].subject == ""
 }
@@ -38,7 +38,7 @@ test "stats: plain, renamed and binary files" {
 }
 
 test "commits: those no server has come first" {
-    let log: str = "aa\u{0}a\u{0}t\u{0}now\u{0}merged\nbb\u{0}b\u{0}t\u{0}now\u{0}mine\n"
+    let log: str = "aa\u{0}a\u{0}t\u{0}now\u{0}merged\u{0}\nbb\u{0}b\u{0}t\u{0}now\u{0}mine\u{0}aa\n"
     let v: Vec<Commit> = commits_of(log, "bb\n")
     assert v[0].hash == "bb" && !v[0].pushed
     assert v[1].hash == "aa" && v[1].pushed

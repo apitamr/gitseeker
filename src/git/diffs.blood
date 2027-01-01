@@ -164,11 +164,7 @@ pub fn graph_lines(log: str, mut v: Vec<DiffLine>) {
     }
     let rows: Vec<GraphRow> = graph(nodes)
     for i in 0..rows.len() {
-        let text: str = ""
-        for c in rows[i].cells { text.push(c) }
-        text.push("\u{1f}")
-        for h in rows[i].hues { text.push("$h") }
-        v.push(DiffLine { kind: .Graph, text: "$text\u{1f}${said[i]}" })
+        v.push(DiffLine { kind: .Graph, text: "${rows[i].packed()}\u{1f}${said[i]}" })
     }
 }
 

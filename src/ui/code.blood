@@ -26,16 +26,22 @@ fn App.paint_stat(app: App, mut grid: terminal.Grid, text: str, x: u64, y: u64, 
     }
 }
 
+fn App.lane_color(app: App, hue: u64) -> u32 {
+    let hues: [u32; 5] = [app.theme.accent, app.theme.blue, app.theme.green, app.theme.yellow, app.theme.cyan]
+    hues[hue]
+}
+
+fn App.put_lanes(app: App, mut grid: terminal.Grid, x: u64, y: u64, end: u64, row: GraphRow) -> u64 {
+    let at: u64 = x
+    for i in 0..row.cells.len() { at = put(mut grid, at, y, end, row.cells[i], fg(app.lane_color(row.hues[i]))) }
+    at
+}
+
 fn App.paint_graph(app: App, mut grid: terminal.Grid, text: str, x: u64, y: u64, end: u64) {
     let theme: Theme = app.theme.clone()
-    let hues: [u32; 5] = [theme.accent, theme.blue, theme.green, theme.yellow, theme.cyan]
     let parts: Vec<str> = text.split("\u{1f}")
     if parts.len() < 6 { return }
-    let at: u64 = x
-    for c in parts[0].clone().chars() {
-        at = put(mut grid, at, y, end, std.text.from_scalar(c), fg(hues[(parts[1].byte(at - x) - '0').to_u64()]))
-    }
-    at += 1
+    let at: u64 = app.put_lanes(mut grid, x, y, end, unpacked(parts[0], parts[1])) + 1
     let stop: u64 = put_right(mut grid, end, y, short_age(parts[5]), fg(theme.faint)) - 1
     at = put(mut grid, at, y, stop, parts[2], fg(theme.faint)) + 1
     for r in parts[3].split(", ") {

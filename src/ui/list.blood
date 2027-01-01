@@ -154,7 +154,8 @@ fn App.paint_heading(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: R
     let end: u64 = r.end() - 2
     let groups: bool = app.in_groups() && !app.in_diff
     let here: bool = groups && i == app.heading_of(app.cursor)
-    let x: u64 = put(mut grid, r.x + 2, y, end, row.label, bold(fg(if here { theme.accent } else { theme.muted })))
+    let left: u64 = r.x + 2 + app.graph_room(r)
+    let x: u64 = put(mut grid, left, y, end, row.label, bold(fg(if here { theme.accent } else { theme.muted })))
     if row.i > 0 { x = put(mut grid, x + 1, y, end, "${row.i}", fg(if here { theme.accent } else { theme.faint })) }
     if groups && !here && i == app.next_heading() {
         x = app.put_key(mut grid, x + 2, y, end, "tab", "", terminal.KEY_TAB)
@@ -169,10 +170,37 @@ fn App.author_color(app: App, author: str) -> u32 {
     colors[sum % 5]
 }
 
+/// How much of the list the graph gets: two cells for a line, and not more than about a fifth.
+fn App.graph_room(app: App, r: Rect) -> u64 {
+    std.num.min<u64>((app.graph_cells + 1) / 2, std.num.clamp<u64>(r.w / 10, 3, 8)) * 2
+}
+
+/// The lines that go past a heading, in a row between two commits.
+fn App.paint_passing(app: App, mut grid: terminal.Grid, c: Commit, y: u64, r: Rect) {
+    let parts: Vec<str> = c.lanes.split("\u{1f}")
+    for i in 0..std.num.min<u64>(parts[2].len(), app.graph_room(r) / 2) {
+        let hue: u8 = parts[2].byte(i)
+        if hue == ' ' { continue }
+        let _ = put(mut grid, r.x + 2 + 2 * i, y, r.end(), "│", fg(app.lane_color((hue - '0').to_u64())))
+    }
+}
+
 fn App.paint_commit(app: App, mut grid: terminal.Grid, c: Commit, y: u64, r: Rect, style: terminal.Style) {
     let end: u64 = r.end() - 2
     let (mark, color) = if c.pushed { ("◇", app.theme.faint) } else { ("◆", app.theme.yellow) }
-    let _ = put(mut grid, r.x + 2, y, end, mark, fg(color))
+    let room: u64 = app.graph_room(r)
+    let at: u64 = r.x + 2
+    if room > 0 {
+        let parts: Vec<str> = c.lanes.split("\u{1f}")
+        let row: GraphRow = unpacked(parts[0], parts[1])
+        // One cell stays free before the title.
+        row.cut(room - 1)
+        let dot: u64 = row.cells.find_index({ s => s == "●" }) ?? 0
+        if c.pushed { color = app.lane_color(row.hues[dot]) }
+        let _ = app.put_lanes(mut grid, at, y, end, row)
+        at += dot
+    }
+    let _ = put(mut grid, at, y, end, mark, fg(color))
     let stop: u64 = if app.view == .History {
         put_right(mut grid, end, y, clean(c.author).split(" ")[0], fg(app.author_color(c.author)))
     }
@@ -185,7 +213,7 @@ fn App.paint_commit(app: App, mut grid: terminal.Grid, c: Commit, y: u64, r: Rec
         stop = put_right(mut grid, stop - 1, y, name[0..name.floor_char_boundary(20)], fg(app.theme.accent))
         break
     }
-    app.put_title(mut grid, r.x + 4, y, stop - 1, c.subject, style)
+    app.put_title(mut grid, r.x + 2 + std.num.max<u64>(room, 2), y, stop - 1, c.subject, style)
 }
 
 fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect) {
@@ -305,6 +333,12 @@ fn App.paint_list(mut app: App, mut grid: terminal.Grid, card: Rect) {
     let cursor: u64 = if app.cursor < n { lines[app.cursor] } else { 0 }
     let from: u64 = std.num.min<u64>(std.u64.saturating_sub(cursor, r.h / 2), std.u64.saturating_sub(next, r.h))
     for i in 0..n {
+        if i > 0 && app.graph_cells > 0 && app.rows[i].kind == .Heading {
+            let c: Commit = app.commit_at(app.rows[i - 1].i)
+            for at in lines[i] - 1..lines[i] + 1 {
+                if at >= from && at < from + r.h { app.paint_passing(mut grid, c, r.y + at - from, r) }
+            }
+        }
         if lines[i] >= from && lines[i] < from + r.h { app.paint_row(mut grid, i, r.y + lines[i] - from, r) }
     }
     app.paint_scrollbar(mut grid, r, from, next)

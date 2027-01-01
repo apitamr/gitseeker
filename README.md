@@ -56,7 +56,7 @@ gitseeker PATH
 
 | Where | Keys |
 |---|---|
-| Views | `1` work, `2` history, which reads older commits as you go down, `3` branches |
+| Views | `1` work, `2` history, with a graph of its branches and merges, which reads older commits as you go down, `3` branches |
 | Move | `j` `k` up and down, in Work within a group; `tab` next group; `g` `G` top and bottom |
 | Changes | `space` stage or unstage a file or folder, `a` all, `` ` `` folders or one list, `enter` fold a folder, `c` commit, `C` commit in your editor, `A` amend, `d` discard, `i` ignore a new file, its folder or its ending, or take a file out of git, `e` edit, `S` shelve a file or folder (`git stash`), `s` shelve everything, or only what is staged or not |
 | Several | `x` selects a row or lets go of it, and goes on to the next; a folder selects its files; then `space` `d` `S` `i` on files, `S` (into one) `d` `t` `b` on commits, `d` on branches, tags and shelves, `y` copies; `esc` lets go |

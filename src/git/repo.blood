@@ -28,6 +28,9 @@ pub struct Commit {
     subject: str,
     pushed: bool = false,
     paths: Vec<str> = [],
+    parents: str = "",
+    /// From `history_lanes`.
+    lanes: str = "",
 }
 pub struct Stash { name: str, subject: str, branch: str = "" }
 
@@ -127,10 +130,17 @@ pub fn parse_branches(out: str) -> Vec<Branch> {
     )
 }
 
+const COMMIT_FORMAT: str = "--format=%H%x00%h%x00%an%x00%ar%x00%s%x00%P"
+
 pub fn parse_commits(out: str) -> Vec<Commit> {
-    records(out, 5).map(
-        { f => Commit { hash: f[0].clone(), short: f[1].clone(), author: f[2].clone(), age: f[3].clone(), subject: f[4].clone() } },
-    )
+    records(out, 6).map({ f => Commit {
+        hash: f[0].clone(),
+        short: f[1].clone(),
+        author: f[2].clone(),
+        age: f[3].clone(),
+        subject: f[4].clone(),
+        parents: f[5].clone(),
+    } })
 }
 
 pub fn parse_stashes(out: str) -> Vec<Stash> {
@@ -201,7 +211,7 @@ fn log_args(limit: u64, revs: Vec<str>) -> Vec<str> {
         "--no-show-signature",
         "-n",
         "$limit",
-        "--format=%H%x00%h%x00%an%x00%ar%x00%s",
+        COMMIT_FORMAT,
     ]
     append(mut v, revs.clone())
     v.push("--")
@@ -225,6 +235,12 @@ pub fn commits_of(log: str, unpushed: str) -> Vec<Commit> {
     for c in mut all { c.pushed = !own.contains(c.hash) }
     let v: Vec<Commit> = all.filter({ c => !c.pushed })
     append(mut v, all.filter({ c => c.pushed }))
+    let lanes: Vec<str> = history_lanes(
+        v.map(
+            { c => Node { hash: c.hash.clone(), parents: if c.parents.is_empty() { [] } else { c.parents.split(" ") } } },
+        ),
+    )
+    for i in 0..lanes.len() { v[i].lanes = lanes[i].clone() }
     v
 }
 
@@ -266,11 +282,10 @@ pub fn paths_by_commit(out: str) -> Vec<(str, Vec<str>)> {
 }
 
 fn load_file_commits(root: str, limit: u64, rev: str, path: str) -> Vec<Commit> needs { std.sys.Process } {
-    let format: str = "--format=%H%x00%h%x00%an%x00%ar%x00%s"
     let log: Vec<str> = ["log", "--follow", "--no-color", "--no-show-signature", "-n", "$limit"]
     let end: Vec<str> = [rev.clone(), "--", path.clone()]
     let (list, names): (Vec<str>, Vec<str>) = (log.clone(), ["-c", "core.quotePath=false"])
-    list.push(format)
+    list.push(COMMIT_FORMAT.clone())
     append(mut list, end.clone())
     append(mut names, move log)
     append(mut names, ["--name-status", "--format=%x01%H"])
