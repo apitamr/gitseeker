@@ -1,12 +1,23 @@
-# gitseeker
+<h1 align="center">gitseeker</h1>
 
-[![CI](https://github.com/apitamr/gitseeker/actions/workflows/ci.yml/badge.svg)](https://github.com/apitamr/gitseeker/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/apitamr/gitseeker)](https://github.com/apitamr/gitseeker/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+<p align="center">
+  A terminal UI for git with vim keys, side by side diffs and staging by line.<br>
+  Written in <a href="https://blood-lang.org">Blood</a>, for macOS and Linux, and inside Neovim.
+</p>
 
-A terminal UI for git with vim keys. It shows what needs you now, reads diffs side by side, and works inside Neovim.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#use">Use</a> ·
+  <a href="#neovim-and-vim">Neovim</a> ·
+  <a href="https://github.com/apitamr/gitseeker/releases">Releases</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-![Changed files on the left, and the old and the new code side by side, linked by curves](docs/side-by-side.png)
+<p align="center">
+  <a href="docs/side-by-side.png"><img src="docs/side-by-side.png" alt="Changed files on the left, and the old and the new code side by side, linked by curves"></a>
+</p>
+
+## Features
 
 - **Side by side diffs** that read on without gaps: a change bends from its old place to its new one. Three other styles are a key away.
 - **Stage a file, a folder, a change or a single line.** The circle fills as you stage: `○`, `◐`, `●`.
@@ -18,20 +29,13 @@ A terminal UI for git with vim keys. It shows what needs you now, reads diffs si
 
 ## Install
 
-You need git 2.40 or later, and macOS 15 on Apple silicon or any Linux.
+**macOS** (15 or later, Apple silicon) and **Linux**, with git 2.40 or later:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/apitamr/gitseeker/main/install.sh | sh
 ```
 
-This puts the latest release in `~/.local/bin`, which has to be on your `PATH`, after checking its checksum. Run it again to update. You can also download an archive from the [releases](https://github.com/apitamr/gitseeker/releases), and for Neovim there is [a plugin](#neovim-and-vim).
-
-To build it yourself, get [Blood](https://blood-lang.org) 0.0.28 and a C compiler (on macOS, the Xcode Command Line Tools):
-
-```sh
-git clone https://github.com/apitamr/gitseeker && cd gitseeker
-blood build gitseeker.main -o ./gitseeker
-```
+This puts the latest release in `~/.local/bin`, which has to be on your `PATH`, after checking its checksum. Run it again to update. You can also download an archive from the [latest release](https://github.com/apitamr/gitseeker/releases/latest), [build it yourself](#build-from-source), or add [the Neovim plugin](#neovim-and-vim).
 
 ## Use
 
@@ -127,6 +131,15 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 - **Your editor** is the one git uses: `$GIT_EDITOR`, then `core.editor`, `$VISUAL` and `$EDITOR`.
 - **The browser** opens the pages of GitHub, GitLab and Bitbucket, and other servers as if they were GitHub. Over SSH, `O` copies the address instead.
 - **Settings** are only the diff style and the kind of list, in `~/.local/state/gitseeker`.
+
+## Build from source
+
+You need [Blood](https://blood-lang.org) 0.0.28 and a C compiler (on macOS, the Xcode Command Line Tools):
+
+```sh
+git clone https://github.com/apitamr/gitseeker && cd gitseeker
+blood build gitseeker.main -o ./gitseeker
+```
 
 ## Contributing
 
