@@ -1,0 +1,340 @@
+/// Settles the conflicts in a file: our side, the result and their side, lined up. The file on disk
+/// is the truth. Only its conflict blocks are ever replaced, so edits made by hand elsewhere stay.
+namespace gitseeker
+
+@derive(Copy)
+pub struct Range { from: u64, to: u64 }
+
+fn Range.len(r: Range) -> u64 { r.to - r.from }
+
+/// A conflict in the file: lines `all`, with the markers, and the two sides between them.
+@derive(Copy)
+pub struct Block { all: Range, ours: Range, theirs: Range }
+
+/// Lines of the three texts that belong together. Without a `block` git merged them by itself;
+/// `from_ours` and `from_theirs` say whose change it took, and with neither all three are equal.
+pub struct Part { left: Range, mid: Range, right: Range, block: Option<u64> = Option<u64>.None, from_ours: bool = false, from_theirs: bool = false }
+
+/// `picks` has what to put in place of each block: `o` for our side and `t` for theirs, in order, or
+/// `x` for neither. Empty while it is open.
+pub struct Merge {
+    path: str, text: str, ours: str, theirs: str,
+    left: Vec<DiffLine>, mid: Vec<DiffLine>, right: Vec<DiffLine>,
+    blocks: Vec<Block>, parts: Vec<Part>, picks: Vec<str>,
+}
+
+/// Row `k` of a part, with the line of the file the result has there and its number.
+@derive(Copy)
+pub struct MergeRow { part: u64, k: u64, mid: Option<u64>, no: u64 }
+
+/// The lines of `text`. Unlike `lines()` they keep their carriage returns.
+fn raw_lines(text: str) -> Vec<str> {
+    let v: Vec<str> = text.split("\n")
+    if v[v.len() - 1].is_empty() { v.truncate(v.len() - 1) }
+    v
+}
+
+/// The lines of `text` to compare. Git ends a last line that had no newline like the others, so with
+/// Windows line endings only a carriage return may differ.
+fn bare_lines(text: str) -> Vec<str> {
+    let v: Vec<str> = raw_lines(text)
+    for i in 0..v.len() { if v[i].ends_with("\r") { v[i] = v[i][0..v[i].len() - 1].clone() } }
+    v
+}
+
+fn is_marker(line: str, mark: str) -> bool {
+    let l: str = line.trim_end()
+    l == mark || line.starts_with("$mark ")
+}
+
+/// The conflict blocks in `lines`. Nothing if there are none, or if the text between the markers
+/// has lines that look like markers themselves.
+pub fn find_blocks(lines: Vec<str>) -> Option<Vec<Block>> {
+    let v: Vec<Block> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        if !is_marker(lines[i], "<<<<<<<") { i += 1; continue }
+        let start: u64 = i
+        let base: Option<u64> = .None
+        let split: Option<u64> = .None
+        i += 1
+        while i < lines.len() && !is_marker(lines[i], ">>>>>>>") {
+            if is_marker(lines[i], "<<<<<<<") { return .None }
+            if is_marker(lines[i], "|||||||") { if base is .Some(_) || split is .Some(_) { return .None }; base = .Some(i) }
+            if lines[i].trim_end() == "=======" { if split is .Some(_) { return .None }; split = .Some(i) }
+            i += 1
+        }
+        let .Some(cut) = split else { return .None }
+        if i >= lines.len() { return .None }
+        v.push(Block { all: Range { from: start, to: i + 1 }, ours: Range { from: start + 1, to: base ?? cut }, theirs: Range { from: cut + 1, to: i } })
+        i += 1
+    }
+    if v.is_empty() { .None } else { .Some(v) }
+}
+
+/// shortcut: gives up when the texts differ in more lines than this, because the search keeps a
+/// row for each. Raise it with a search that needs less memory.
+const MAX_EDITS: u64 = 1500
+
+/// Pairs of equal lines in a shortest edit from `a` to `b` (Myers), as indexes in order.
+pub fn equal_lines(a: Vec<str>, b: Vec<str>) -> Option<Vec<(u64, u64)>> {
+    let head: u64 = 0
+    let short: u64 = std.num.min<u64>(a.len(), b.len())
+    while head < short && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < short - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    let n: i64 = (a.len() - head - tail).to_i64()
+    let m: i64 = (b.len() - head - tail).to_i64()
+    let out: Vec<(u64, u64)> = []
+    for i in 0..head { out.push((i, i)) }
+    if n > 0 && m > 0 {
+        // `far[k + d]` is how far along `a` the diagonal `k` gets with `d` edits.
+        let trace: Vec<Vec<i64>> = []
+        let last: Vec<i64> = [0]
+        let d: i64 = 0
+        let done: bool = false
+        while !done {
+            if d.to_u64() > MAX_EDITS { return .None }
+            let far: Vec<i64> = []
+            let k: i64 = -d
+            while k <= d {
+                // From the row before: a line added (down) or removed (right).
+                let x: i64 = 0
+                if d > 0 {
+                    let down: i64 = if k + 1 <= d - 1 { last[(k + 1 + d - 1).to_u64()] } else { -1 }
+                    let right: i64 = if k - 1 >= 1 - d { last[(k - 1 + d - 1).to_u64()] + 1 } else { -1 }
+                    x = std.num.max<i64>(down, right)
+                }
+                while x < n && x - k < m && x - k >= 0 && a[head + x.to_u64()] == b[head + (x - k).to_u64()] { x += 1 }
+                far.push(x)
+                if x >= n && x - k >= m { done = true; break }
+                k += 2
+                if k <= d { far.push(-1) }
+            }
+            trace.push(far.clone())
+            last = move far
+            if !done { d += 1 }
+        }
+        let found: Vec<(u64, u64)> = []
+        let x: i64 = n
+        let y: i64 = m
+        while d >= 0 {
+            let k: i64 = x - y
+            // Where this row's run of equal lines began.
+            let from: i64 = 0
+            let was: i64 = 0
+            if d > 0 {
+                let down: i64 = if k + 1 <= d - 1 { trace[(d - 1).to_u64()][(k + 1 + d - 1).to_u64()] } else { -1 }
+                let right: i64 = if k - 1 >= 1 - d { trace[(d - 1).to_u64()][(k - 1 + d - 1).to_u64()] + 1 } else { -1 }
+                from = std.num.max<i64>(down, right)
+                was = if down >= right { down } else { right - 1 }
+                while x > from { x -= 1; y -= 1; found.push((head + x.to_u64(), head + y.to_u64())) }
+                y = if down >= right { was - (k + 1) } else { was - (k - 1) }
+                x = was
+            } else {
+                while x > 0 { x -= 1; y -= 1; found.push((head + x.to_u64(), head + y.to_u64())) }
+            }
+            d -= 1
+        }
+        let i: u64 = found.len()
+        while i > 0 { i -= 1; out.push(found[i]) }
+    }
+    for i in 0..tail { out.push((a.len() - tail + i, b.len() - tail + i)) }
+    .Some(out)
+}
+
+fn distance(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// For each line of the file, the line of one side it equals. `sides` has what each block holds of
+/// that side, which must be there in one piece.
+fn align(mid: Vec<str>, blocks: Vec<Block>, sides: Vec<Range>, side: Vec<str>) -> Option<Vec<Option<u64>>> {
+    // The file as that side would have it.
+    let at: Vec<u64> = []
+    let i: u64 = 0
+    for n in 0..blocks.len() {
+        for k in i..blocks[n].all.from { at.push(k) }
+        for k in sides[n].from..sides[n].to { at.push(k) }
+        i = blocks[n].all.to
+    }
+    for k in i..mid.len() { at.push(k) }
+    let text: Vec<str> = []
+    for k in at { text.push(mid[k].clone()) }
+    let out: Vec<Option<u64>> = []
+    for _ in 0..mid.len() { out.push(.None) }
+    let guess: Vec<Option<u64>> = out.clone()
+    for p in equal_lines(text, side)? { guess[at[p.0]] = .Some(p.1) }
+
+    // Equal lines elsewhere can pull a block apart, so place the blocks first, then what is between.
+    let from: u64 = 0
+    let low: u64 = 0
+    for n in 0..blocks.len() + 1 {
+        let start: u64 = at.len()
+        let high: u64 = side.len()
+        let len: u64 = 0
+        if n < blocks.len() {
+            let r: Range = sides[n]
+            len = r.len()
+            if len == 0 { continue }
+            start = at.find_index({ k => k == r.from }) ?? 0
+            let near: u64 = low
+            for k in r.from..r.to { if guess[k] is .Some(g) { near = std.u64.saturating_sub(g, k - r.from); break } }
+            let best: Option<u64> = .None
+            for s in low..side.len() + 1 {
+                if s + len > side.len() { break }
+                let same: bool = for k in 0..len { if side[s + k] != mid[r.from + k] { break false } } else { true }
+                if !same { continue }
+                if best is .Some(b) { if distance(s, near) >= distance(b, near) { continue } }
+                best = .Some(s)
+            }
+            high = best?
+            for k in 0..len { out[r.from + k] = .Some(high + k) }
+        }
+        let a: Vec<str> = []
+        for k in from..start { a.push(text[k].clone()) }
+        let b: Vec<str> = []
+        for k in low..high { b.push(side[k].clone()) }
+        for p in equal_lines(a, b)? { out[at[from + p.0]] = .Some(low + p.1) }
+        from = start + len
+        low = high + len
+    }
+    .Some(out)
+}
+
+fn same_lines(a: Vec<DiffLine>, r: Range, b: Vec<DiffLine>, s: Range) -> bool {
+    if r.len() != s.len() { return false }
+    for k in 0..r.len() { if a[r.from + k].text != b[s.from + k].text { return false } }
+    true
+}
+
+/// Each line as it is shown, coloured as `lang`.
+fn shown_lines(raw: Vec<str>, lang: str) -> Vec<DiffLine> {
+    let lexer: syntax.Lexer = syntax.start(lang)
+    let v: Vec<DiffLine> = []
+    for i in 0..raw.len() {
+        let text: str = clean(raw[i])
+        let spans: Vec<syntax.Span> = lex(mut lexer, text)
+        v.push(DiffLine { kind: .Same, no: i + 1, text, spans })
+    }
+    v
+}
+
+/// A conflicted file as it is on disk, and as each side has it.
+pub struct Versions { text: str, ours: str, theirs: str }
+
+/// A settled file: what to write, and what must still be there when it is written.
+pub struct Settled { path: str, old: str, text: str }
+
+/// Lines up the file with the two sides. Nothing if it has no conflicts, or if the sides
+/// cannot be found in it, which happens when a block was edited by hand.
+pub fn merge_of(path: str, v: Versions) -> Option<Merge> {
+    let mid: Vec<str> = bare_lines(v.text)
+    let a: Vec<str> = bare_lines(v.ours)
+    let b: Vec<str> = bare_lines(v.theirs)
+    let blocks: Vec<Block> = find_blocks(mid)?
+    let our_sides: Vec<Range> = []
+    let their_sides: Vec<Range> = []
+    for k in blocks { our_sides.push(k.ours); their_sides.push(k.theirs) }
+    let to_left: Vec<Option<u64>> = align(mid, blocks, our_sides, a)?
+    let to_right: Vec<Option<u64>> = align(mid, blocks, their_sides, b)?
+    let lang: str = language(path)
+    let m: Merge = Merge {
+        path: path.clone(), text: v.text.clone(),
+        ours: clean(mid[blocks[0].all.from].replace("<<<<<<<", "").trim()), theirs: clean(mid[blocks[0].all.to - 1].replace(">>>>>>>", "").trim()),
+        left: shown_lines(a, lang), mid: shown_lines(mid, ""), right: shown_lines(b, lang),
+        blocks: blocks.clone(), parts: [], picks: [],
+    }
+    for i in 0..mid.len() {
+        if to_left[i] is .Some(l) { m.mid[i].spans = m.left[l].spans.clone() }
+        else if to_right[i] is .Some(r) { m.mid[i].spans = m.right[r].spans.clone() }
+    }
+    // Where the parts done so far end on each side.
+    let l: u64 = 0
+    let i: u64 = 0
+    let r: u64 = 0
+    let n: u64 = 0
+    let k: u64 = 0
+    while true {
+        let in_block: bool = n < blocks.len() && k == blocks[n].all.from
+        let anchor: bool = !in_block && k < mid.len() && to_left[k] is .Some(_) && to_right[k] is .Some(_)
+        if !in_block && !anchor && k < mid.len() { k += 1; continue }
+        // What is between the last part and this line is what git merged by itself.
+        let next_l: u64 = a.len()
+        let next_r: u64 = b.len()
+        for j in k..mid.len() { if to_left[j] is .Some(x) { next_l = x; break } }
+        for j in k..mid.len() { if to_right[j] is .Some(x) { next_r = x; break } }
+        if next_l > l || next_r > r || k > i {
+            let p: Part = Part { left: Range { from: l, to: next_l }, mid: Range { from: i, to: k }, right: Range { from: r, to: next_r } }
+            p.from_theirs = same_lines(m.left, p.left, m.mid, p.mid) == false
+            p.from_ours = same_lines(m.right, p.right, m.mid, p.mid) == false
+            m.parts.push(p)
+        }
+        if k >= mid.len() { break }
+        let (dl, dm, dr) = if in_block { (blocks[n].ours.len(), blocks[n].all.len(), blocks[n].theirs.len()) } else { (1u64, 1u64, 1u64) }
+        m.parts.push(Part { left: Range { from: next_l, to: next_l + dl }, mid: Range { from: k, to: k + dm }, right: Range { from: next_r, to: next_r + dr }, block: if in_block { .Some(n) } else { .None } })
+        if in_block { n += 1; m.picks.push("") }
+        l = next_l + dl
+        r = next_r + dr
+        k += dm
+        i = k
+    }
+    .Some(m)
+}
+
+/// The lines of the file that the result has in place of block `n`.
+fn Merge.picked(m: Merge, n: u64) -> Vec<u64> {
+    let v: Vec<u64> = []
+    for c in m.picks[n].clone().chars() {
+        let r: Range = if c == 'o' { m.blocks[n].ours } else if c == 't' { m.blocks[n].theirs } else { Range { from: 0, to: 0 } }
+        for k in r.from..r.to { v.push(k) }
+    }
+    v
+}
+
+pub fn Merge.open(m: Merge) -> u64 {
+    let n: u64 = 0
+    for p in m.picks { if p.is_empty() { n += 1 } }
+    n
+}
+
+/// Takes a side of block `n`, or gives it back. Taking both keeps both, in that order.
+pub fn Merge.pick(mut m: Merge, n: u64, side: str) {
+    let now: str = m.picks[n].clone()
+    m.picks[n] = if now.contains(side) { now.replace(side, "") } else if side == "x" || now == "x" { side.clone() } else { "$now$side" }
+}
+
+/// The file with each block replaced by what was picked. An open block stays as it is.
+pub fn Merge.result(m: Merge) -> str {
+    let raw: Vec<str> = raw_lines(m.text)
+    let v: Vec<str> = []
+    let i: u64 = 0
+    for n in 0..m.blocks.len() {
+        for k in i..m.blocks[n].all.from { v.push(raw[k].clone()) }
+        i = m.blocks[n].all.to
+        if m.picks[n].is_empty() { for k in m.blocks[n].all.from..i { v.push(raw[k].clone()) } }
+        for k in m.picked(n) { v.push(raw[k].clone()) }
+    }
+    for k in i..raw.len() { v.push(raw[k].clone()) }
+    let out: str = ""
+    for k in 0..v.len() {
+        out.push(v[k])
+        if k + 1 < v.len() || m.text.ends_with("\n") { out.push("\n") }
+    }
+    out
+}
+
+pub fn Merge.rows(m: Merge) -> Vec<MergeRow> {
+    let v: Vec<MergeRow> = []
+    let no: u64 = 0
+    for i in 0..m.parts.len() {
+        let p: Part = m.parts[i].clone()
+        let lines: Vec<u64> = []
+        if p.block is .Some(n) { lines = m.picked(n) } else { for k in p.mid.from..p.mid.to { lines.push(k) } }
+        // An open block needs a row to say so.
+        let tall: u64 = std.num.max<u64>(std.num.max<u64>(p.left.len(), p.right.len()), std.num.max<u64>(lines.len(), if p.block is .Some(_) { 1 } else { 0 }))
+        for k in 0..tall {
+            if k < lines.len() { no += 1 }
+            v.push(MergeRow { part: i, k, mid: if k < lines.len() { .Some(lines[k]) } else { .None }, no })
+        }
+    }
+    v
+}

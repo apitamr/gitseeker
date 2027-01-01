@@ -1,0 +1,13 @@
+/// `gitseeker`: a lazygit-style terminal UI for git with vim keys and nvim integration.
+Package {
+    name: "gitseeker"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    entry: "gitseeker.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

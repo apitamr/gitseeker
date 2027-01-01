@@ -1,0 +1,1142 @@
+/// Draws the app into a terminal grid: cards on a darker base, a list on the left and what it
+/// selects on the right.
+namespace gitseeker
+
+const MIN_COLS: u64 = 40
+const MIN_ROWS: u64 = 10
+/// From this height on, half a row sets the footer apart from the code.
+const GAP_ROWS: u64 = 20
+/// Below this width the list and the diff take turns instead of sharing the window.
+const SPLIT_COLS: u64 = 90
+/// The narrowest diff that is shown side by side.
+pub const SIDE_COLS: u64 = 100
+/// The narrowest diff with the old code in the margin.
+pub const MARGIN_COLS: u64 = 130
+/// The narrowest pane that shows a conflicted file: three columns of code.
+pub const MERGE_COLS: u64 = 110
+
+@derive(Copy)
+struct Rect { x: u64, y: u64, w: u64, h: u64 }
+
+fn Rect.end(r: Rect) -> u64 { r.x + r.w }
+fn Rect.bottom(r: Rect) -> u64 { r.y + r.h }
+
+fn ink(rgb: u32) -> terminal.Style { terminal.style_fg(terminal.hex_color(rgb)) }
+fn on(rgb: u32, bg: u32) -> terminal.Style { terminal.style_fg_bg(terminal.hex_color(rgb), terminal.hex_color(bg)) }
+fn bold(s: terminal.Style) -> terminal.Style { terminal.Style { attr: terminal.attr_with(s.attr, terminal.ATTR_BOLD), ..s } }
+
+/// Text from the repository, safe to print: no escape sequences, tabs as spaces.
+fn clean(s: str) -> str { terminal.sanitize(s.replace("\t", "    ")) }
+
+fn fill(mut g: terminal.Grid, r: Rect, bg: u32) {
+    terminal.clear_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), on(bg, bg))
+}
+
+/// Writes `s` from `x` and never past `end`. Without a background of its own it goes on the surface
+/// that is already there. Returns where it stopped.
+fn put(mut g: terminal.Grid, x: u64, y: u64, end: u64, s: str, style: terminal.Style) -> u64 {
+    if x >= end || x >= g.cols || y >= g.rows { return x }
+    let look: terminal.Style = style
+    if style.bg == terminal.Color.Default { look.bg = terminal.cell_style(g, x, y).bg }
+    terminal.put_str_fit(mut g, x, y, end - x, s, look, ui.tokens.Cut.Right)
+}
+
+/// Writes `s` so that it ends at `end`. Returns where it starts.
+fn put_right(mut g: terminal.Grid, end: u64, y: u64, s: str, style: terminal.Style) -> u64 {
+    let x: u64 = std.u64.saturating_sub(end, std.text.str_width(s))
+    let _ = put(mut g, x, y, end, s, style)
+    x
+}
+
+/// `key` as a keycap and what it does, clickable. Returns where it stopped, or `x` if it does not fit.
+fn App.put_key(mut a: App, mut g: terminal.Grid, x: u64, y: u64, end: u64, key: str, label: str, code: u32) -> u64 {
+    if x + std.text.str_width(key) + std.text.str_width(label) + 3 > end { return x }
+    let at: u64 = put(mut g, x, y, end, " $key ", on(a.theme.text, a.theme.raised))
+    at = put(mut g, at + 1, y, end, label, ink(a.theme.muted))
+    a.hits.push(Hit { x0: x, x1: at, y, click: .Key { code } })
+    at
+}
+
+fn App.paint_header(mut a: App, mut g: terminal.Grid, r: Rect) {
+    let t: Theme = a.theme.clone()
+    let y: u64 = r.y
+    // The next step, as a button.
+    let (key, what) = a.next_step()
+    let end: u64 = r.end()
+    if key.is_empty() {
+        end = put_right(mut g, end, y, if a.files.is_empty() { " ✓ $what " } else { " ! $what " }, on(if a.files.is_empty() { t.green } else { t.red }, t.raised))
+    } else {
+        let stop: u64 = end
+        end = put_right(mut g, end, y, " $what ", on(t.text, t.raised))
+        end = put_right(mut g, end, y, " $key ", bold(on(t.base, t.accent)))
+        a.hits.push(Hit { x0: end, x1: stop, y, click: .Key { code: key.byte(0).to_u32() } })
+    }
+    end = std.u64.saturating_sub(end, 2)
+
+    let dirs: Vec<str> = a.root.split("/")
+    let x: u64 = put(mut g, r.x, y, end, "◉ ", ink(t.accent))
+    x = put(mut g, x, y, end, clean(dirs[dirs.len() - 1]), bold(ink(t.text)))
+    x = put(mut g, x + 1, y, end, " ${clean(a.head.branch)} ", on(t.accent, t.raised))
+    if a.head.ahead > 0 { x = put(mut g, x + 1, y, end, "↑${a.head.ahead}", ink(t.yellow)) }
+    if a.head.behind > 0 { x = put(mut g, x + 1, y, end, "↓${a.head.behind}", ink(t.yellow)) }
+
+    // The tabs line up with the diff; without room for them, the palette has the views.
+    let at: u64 = std.num.max<u64>(x + 3, a.main_x)
+    if at + 34 > end { return }
+    let views: [(u32, str, View); 3] = [('1', "Work", .Work), ('2', "History", .History), ('3', "Branches", .Branches)]
+    for v in views {
+        let from: u64 = at
+        at = put(mut g, at, y, end, " ${v.1} ", if a.view == v.2 { bold(on(t.base, t.accent)) } else { ink(t.muted) })
+        a.hits.push(Hit { x0: from, x1: at, y, click: .Key { code: v.0 } })
+        at += 1
+    }
+}
+
+/// The same in one column and side by side, so that `v` changes only the diff.
+fn list_width(cols: u64) -> u64 {
+    if cols >= SIDE_COLS + 45 { std.num.clamp<u64>(cols / 4, 40, 64) }
+    else { std.num.clamp<u64>(cols * 2 / 5, 40, 78) }
+}
+
+fn App.kind_color(a: App, kind: str) -> u32 {
+    match kind { "feat" => a.theme.green, "fix" => a.theme.yellow, "revert" => a.theme.red, "perf" | "refactor" => a.theme.cyan, _ => a.theme.blue }
+}
+
+/// A commit title with its type in colour and its scope set back, so the words that differ show.
+fn App.put_title(a: App, mut g: terminal.Grid, x: u64, y: u64, end: u64, subject: str, style: terminal.Style) {
+    let t: Title = parse_title(clean(subject))
+    if t.kind == "merge" {
+        let _ = put(mut g, put(mut g, x, y, end, "merge ", ink(a.theme.faint)), y, end, t.text, ink(a.theme.muted))
+        return
+    }
+    let at: u64 = x
+    if !t.kind.is_empty() { at = put(mut g, at, y, end, t.kind, ink(a.kind_color(t.kind))) + 1 }
+    if !t.scope.is_empty() { at = put(mut g, at, y, end, t.scope, ink(a.theme.muted)) + 1 }
+    let _ = put(mut g, at, y, end, t.text, style)
+}
+
+/// Five squares: how much changed, and how it splits into added and removed.
+fn App.put_meter(a: App, mut g: terminal.Grid, end: u64, y: u64, added: u64, removed: u64) -> u64 {
+    let total: u64 = added + removed
+    let lit: u64 = std.num.min<u64>(total, 5)
+    let green: u64 = if total == 0 { 0 } else { lit * added / total }
+    if green == 0 && added > 0 { green = 1 }
+    if green == lit && removed > 0 && lit > 1 { green = lit - 1 }
+    let x: u64 = std.u64.saturating_sub(end, 5)
+    for i in 0..5u64 {
+        let c: u32 = if i < green { a.theme.green } else if i < lit { a.theme.red } else { a.theme.raised }
+        let _ = put(mut g, x + i, y, end, "■", ink(c))
+    }
+    x
+}
+
+/// The name of a file and then its folder, because the name is what you look for.
+fn App.put_path(a: App, mut g: terminal.Grid, x: u64, y: u64, end: u64, path: str, style: terminal.Style) {
+    let parts: Vec<str> = path.split("/")
+    let name: str = parts[parts.len() - 1].clone()
+    let at: u64 = put(mut g, x, y, end, clean(name), style)
+    if name.len() < path.len() { let _ = put(mut g, at + 1, y, end, clean(path[0..path.len() - name.len() - 1].clone()), ink(a.theme.faint)) }
+}
+
+fn App.paint_file(a: App, mut g: terminal.Grid, f: File, y: u64, r: Rect, style: terminal.Style) {
+    let t: Theme = a.theme.clone()
+    let (mark, tone) = if f.conflicted() { ("!", t.red) } else if f.staged() && f.unstaged() { ("◐", t.yellow) } else if f.staged() { ("●", t.green) } else { ("○", t.faint) }
+    let _ = put(mut g, r.x + 2, y, r.end(), mark, bold(ink(tone)))
+    let (tag, tint) = badge(t, f.path)
+    let _ = put(mut g, r.x + 4, y, r.end(), clean(tag), ink(tint))
+    let end: u64 = r.end() - 2
+    let gone: bool = f.x == 'D' || f.y == 'D'
+    if r.w >= 56 && f.added + f.removed > 0 { end = a.put_meter(mut g, end, y, f.added, f.removed) - 1 }
+    if f.removed > 0 { end = put_right(mut g, end, y, "-${f.removed}", ink(t.red)) - 1 }
+    if f.added > 0 { end = put_right(mut g, end, y, "+${f.added}", ink(t.green)) - 1 }
+    let what: str = if f.conflicted() { "conflict" } else if f.untracked() || f.x == 'A' { "new" } else if gone { "deleted" } else if !f.orig.is_empty() { "moved" } else { "" }
+    if !what.is_empty() { end = put_right(mut g, end, y, what, ink(if f.conflicted() { t.red } else { t.muted })) - 1 }
+    let name: terminal.Style = style
+    if gone { name.attr = terminal.attr_with(name.attr, terminal.ATTR_STRIKE) }
+    a.put_path(mut g, r.x + 8, y, end, f.path, name)
+}
+
+/// How much of the work is staged, as a bar at the right of the heading.
+fn App.paint_progress(a: App, mut g: terminal.Grid, y: u64, end: u64) {
+    let staged: u64 = 0
+    for f in a.files { if f.staged() && !f.unstaged() { staged += 1 } }
+    if staged == 0 { return }
+    let x: u64 = put_right(mut g, end, y, "$staged/${a.files.len()} staged", ink(a.theme.muted)) - 11
+    for i in 0..10u64 {
+        let _ = put(mut g, x + i, y, end, "━", ink(if i * a.files.len() < staged * 10 { a.theme.green } else { a.theme.raised }))
+    }
+}
+
+fn App.paint_row(mut a: App, mut g: terminal.Grid, i: u64, y: u64, r: Rect) {
+    let t: Theme = a.theme.clone()
+    let row: Row = a.rows[i].clone()
+    let end: u64 = r.end() - 2
+    if row.kind == .Heading {
+        let x: u64 = put(mut g, r.x + 2, y, end, row.label, bold(ink(t.muted)))
+        if row.i > 0 { let _ = put(mut g, x + 1, y, end, "${row.i}", ink(t.faint)) }
+        if row.label == "Changes" { a.paint_progress(mut g, y, end) }
+        return
+    }
+    let style: terminal.Style = ink(t.text)
+    if i == a.at {
+        fill(mut g, Rect { x: r.x, y, w: r.w - 1, h: 1 }, if a.in_main { t.raised } else { t.select })
+        let _ = put(mut g, r.x, y, end, "▌", ink(if a.in_main { t.faint } else { t.accent }))
+        style = bold(style)
+    }
+    if row.kind == .File { a.hits.push(Hit { x0: r.x, x1: r.x + 4, y, click: .Toggle { i } }) }
+    a.hits.push(Hit { x0: r.x, x1: r.end(), y, click: .Row { i } })
+    match row.kind {
+        .File => a.paint_file(mut g, a.files[row.i], y, r, style),
+        .Stash => {
+            let _ = put(mut g, r.x + 2, y, end, "≡", ink(t.yellow))
+            let stop: u64 = put_right(mut g, end, y, clean(a.stashes[row.i].branch), ink(t.faint))
+            let _ = put(mut g, r.x + 4, y, stop - 1, clean(a.stashes[row.i].subject), style)
+        },
+        .Commit => {
+            let c: Commit = a.commits[row.i].clone()
+            let _ = put(mut g, r.x + 2, y, end, if c.pushed { "◇" } else { "◆" }, ink(if c.pushed { t.faint } else { t.yellow }))
+            // In History the heading has the age, so the row says who.
+            let who: Vec<str> = clean(c.author).split(" ")
+            // No red: it means trouble everywhere else.
+            let hues: [u32; 5] = [t.blue, t.green, t.yellow, t.cyan, t.accent]
+            let sum: u64 = 0
+            for b in std.bytes.of_str(c.author) { sum += b.to_u64() }
+            let stop: u64 = if a.view == .History { put_right(mut g, end, y, who[0], ink(hues[sum % 5])) } else { put_right(mut g, end, y, short_age(c.age), ink(t.faint)) }
+            a.put_title(mut g, r.x + 4, y, stop - 1, c.subject, style)
+        },
+        .Branch => {
+            let b: Branch = a.branches[row.i].clone()
+            if b.current { let _ = put(mut g, r.x + 2, y, end, "●", ink(t.green)) }
+            let stop: u64 = put_right(mut g, end, y, b.track, ink(t.yellow))
+            let _ = put(mut g, r.x + 4, y, stop - 1, clean(b.name), style)
+        },
+        .Heading => (),
+    }
+}
+
+/// A thumb on the right edge of `r` when `count` lines do not fit in its height.
+fn App.paint_scrollbar(a: App, mut g: terminal.Grid, r: Rect, from: u64, count: u64) {
+    if count <= r.h || r.h == 0 { return }
+    let size: u64 = std.num.max<u64>(r.h * r.h / count, 1)
+    let at: u64 = from * (r.h - size) / (count - r.h)
+    for i in 0..size { let _ = put(mut g, r.end() - 1, r.y + at + i, r.end(), "▐", ink(a.theme.faint)) }
+}
+
+fn App.paint_list(mut a: App, mut g: terminal.Grid, card: Rect) {
+    let t: Theme = a.theme.clone()
+    fill(mut g, card, t.card)
+    let r: Rect = card
+    let seeking: bool = a.modal is .Input { ask: .Seek, .. }
+    if seeking || !a.filter.is_empty() {
+        fill(mut g, Rect { x: r.x + 2, y: r.y, w: r.w - 4, h: 1 }, t.raised)
+        let x: u64 = put(mut g, r.x + 3, r.y, r.end() - 3, "/ ", bold(ink(t.accent)))
+        x = put(mut g, x, r.y, r.end() - 3, a.filter, ink(t.text))
+        if seeking { terminal.set_cursor(mut g, x, r.y, true) }
+        r = Rect { y: r.y + 2, h: r.h - 2, ..r }
+    }
+    let n: u64 = a.rows.len()
+    if n == 0 { let _ = put(mut g, r.x + 2, r.y, r.end() - 2, if a.filter.is_empty() { "Nothing here yet" } else { "Nothing matches" }, ink(t.muted)) }
+    // Headings get a blank line above them, so a row's line is not its index.
+    let lines: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..n {
+        if a.rows[i].kind == .Heading && i > 0 { next += 1 }
+        lines.push(next)
+        next += 1
+    }
+    let cursor: u64 = if a.at < n { lines[a.at] } else { 0 }
+    let from: u64 = std.num.min<u64>(std.u64.saturating_sub(cursor, r.h / 2), std.u64.saturating_sub(next, r.h))
+    for i in 0..n {
+        if lines[i] >= from && lines[i] < from + r.h { a.paint_row(mut g, i, r.y + lines[i] - from, r) }
+    }
+    a.paint_scrollbar(mut g, r, from, next)
+}
+
+fn App.tone(a: App, t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword | .Operator => a.theme.accent,
+        .StringLit => a.theme.cyan,
+        .Number | .Constant | .Type => a.theme.yellow,
+        .Function | .Property => a.theme.blue,
+        .Comment => a.theme.muted,
+        _ => a.theme.text,
+    }
+}
+
+/// `git show --stat` draws a change as `path | 5 ++---`; this colours the signs.
+fn App.paint_stat(a: App, mut g: terminal.Grid, text: str, x: u64, y: u64, end: u64) {
+    let at: u64 = text.find(" | ") ?? 0
+    let to: u64 = put(mut g, x, y, end, text[0..at], ink(a.theme.muted))
+    for c in text[at..text.len()].clone().chars() {
+        to = put(mut g, to, y, end, std.text.from_scalar(c), ink(if c == '+' { a.theme.green } else if c == '-' { a.theme.red } else { a.theme.faint }))
+    }
+}
+
+/// A row of a branch's history. Each lane of the graph keeps its colour.
+fn App.paint_graph(a: App, mut g: terminal.Grid, text: str, x: u64, y: u64, end: u64) {
+    let t: Theme = a.theme.clone()
+    let hues: [u32; 5] = [t.accent, t.blue, t.green, t.yellow, t.cyan]
+    let parts: Vec<str> = text.split("\u{1f}")
+    let at: u64 = x
+    for c in parts[0].clone().chars() {
+        let s: str = if c == '*' { "●" } else if c == '|' { "│" } else if c == '/' { "╱" } else if c == '\\' { "╲" } else if c == '_' { "─" } else { std.text.from_scalar(c) }
+        at = put(mut g, at, y, end, s, ink(hues[(at - x) / 2 % 5]))
+    }
+    if parts.len() < 5 { return }
+    let stop: u64 = put_right(mut g, end, y, short_age(parts[4]), ink(t.faint)) - 1
+    at = put(mut g, at, y, stop, parts[1], ink(t.faint)) + 1
+    for r in parts[2].split(", ") {
+        if r.is_empty() { continue }
+        let here: bool = r.starts_with("HEAD -> ")
+        let name: str = if here { r[8..r.len()].clone() } else { r.clone() }
+        at = put(mut g, at, y, stop, " ${clean(name)} ", if here { bold(on(t.base, t.accent)) } else { on(t.accent, t.raised) }) + 1
+    }
+    a.put_title(mut g, at, y, stop, parts[3], ink(t.text))
+}
+
+/// The circle that shows whether change `n` is staged, and stages it when clicked.
+fn App.put_mark(mut a: App, mut g: terminal.Grid, n: u64, x: u64, y: u64) {
+    let l: DiffLine = a.main[a.changes[n].from].clone()
+    if l.owner is .None { return }
+    let _ = put(mut g, x, y, x + 1, if l.staged { "●" } else { "○" }, bold(ink(if l.staged { a.theme.green } else { a.theme.text })))
+    a.hits.push(Hit { x0: std.u64.saturating_sub(x, 1), x1: x + 2, y, click: .Change { i: n } })
+}
+
+/// The change that line `i` is in. The other lines are not in one.
+fn App.change_at(a: App, i: u64) -> Option<u64> { a.changes.find_index({ c => c.from <= i && i < c.to }) }
+
+/// Marks the change that keys work on.
+fn App.put_current(a: App, mut g: terminal.Grid, n: u64, x: u64, y: u64) {
+    if a.in_main && n == a.cur && n < a.own_changes() { let _ = put(mut g, x, y, x + 1, "▌", ink(a.theme.accent)) }
+}
+
+/// Line `i` of the diff, over the whole width. The files that follow the selected one are set back.
+fn App.paint_line(mut a: App, mut g: terminal.Grid, i: u64, r: Rect, y: u64) {
+    let t: Theme = a.theme.clone()
+    let l: DiffLine = a.main[i].clone()
+    let own: bool = i < a.main_own
+    let x: u64 = r.x + 2
+    let end: u64 = r.end() - 2
+    match l.kind {
+        .Title => { let _ = put(mut g, x, y, end, l.text, bold(ink(if own { t.text } else { t.muted }))); return },
+        .Text => { let _ = put(mut g, x, y, end, l.text, ink(t.muted)); return },
+        .Graph => { a.paint_graph(mut g, l.text, x, y, end); return },
+        .Stat => { a.paint_stat(mut g, l.text, x, y, end); return },
+        .File => {
+            fill(mut g, Rect { x: r.x, y, w: r.w - 1, h: 1 }, t.raised)
+            if own { let _ = put(mut g, r.x, y, end, "▌", ink(t.accent)) }
+            let (tag, tint) = badge(t, l.text)
+            let _ = put(mut g, x, y, end, tag, bold(ink(tint)))
+            let stop: u64 = end
+            if l.removed > 0 { stop = put_right(mut g, stop, y, "-${l.removed}", ink(t.red)) - 1 }
+            if l.no > 0 { stop = put_right(mut g, stop, y, "+${l.no}", ink(t.green)) - 1 }
+            a.put_path(mut g, x + 4, y, stop, l.text, bold(ink(if own { t.text } else { t.muted })))
+            return
+        },
+        .Hunk => { let _ = put(mut g, x + 3, y, end, "⋯ ${l.text}", ink(t.faint)); return },
+        _ => (),
+    }
+    let (sign, tone, band, hot) = match l.kind {
+        .Add => ("+", t.green, t.add, t.add_hot),
+        .Del => if a.laid == .Sides { ("-", t.muted, t.gone, t.gone) } else { ("-", t.red, t.del, t.del_hot) },
+        _ => (" ", t.faint, t.card, t.card),
+    }
+    if l.kind != .Same { fill(mut g, Rect { x: r.x, y, w: r.w - 1, h: 1 }, band) }
+    if l.no > 0 { let _ = put_right(mut g, x + 5, y, "${l.no}", ink(tone)) }
+    let _ = put(mut g, x + 6, y, end, sign, bold(ink(tone)))
+    a.paint_code(mut g, l, x + 8, y, end, hot)
+    if a.change_at(i) is .Some(n) {
+        a.put_current(mut g, n, r.x, y)
+        if a.changes[n].from == i { a.put_mark(mut g, n, r.x + 1, y) }
+    }
+}
+
+/// The text of a line of code, with its changed words on `hot`.
+fn App.paint_code(a: App, mut g: terminal.Grid, l: DiffLine, x: u64, y: u64, end: u64, hot: u32) {
+    let at: u64 = x
+    let spans: Vec<syntax.Span> = if l.spans.is_empty() { [syntax.Span { start: 0, end: l.text.len(), tone: .Plain }] } else { l.spans.clone() }
+    for s in spans {
+        // A word can start inside a coloured span, so each span is cut where the change starts and ends.
+        for part in [(0u64, l.from, false), (l.from, l.to, true), (l.to, l.text.len(), false)] {
+            let lo: u64 = std.num.max<u64>(s.start, part.0)
+            let hi: u64 = std.num.min<u64>(s.end, part.1)
+            if lo >= hi { continue }
+            // The last piece can fill the line exactly, which would hide that more follows.
+            if at >= end { let _ = put(mut g, end - 1, y, end, "…", ink(a.theme.muted)); return }
+            at = put(mut g, at, y, end, l.text[lo..hi], if part.2 { on(a.tone(s.tone), hot) } else { ink(a.tone(s.tone)) })
+        }
+    }
+    if l.no_eol { let _ = put(mut g, at + 1, y, end, "no newline at the end", ink(a.theme.muted)) }
+}
+
+/// The narrowest a side gets on a screen with more room.
+const MIN_SIDE: u64 = 60
+/// How wide the space is in which a change bends from one side to the other.
+const BEND: u64 = 5
+
+/// The colour of what links the sides of a change: that of its lines, or of its numbers where the
+/// terminal has no colours to spare for surfaces.
+fn tint(t: Theme, band: u32, tone: u32) -> u32 { if band == t.card { tone } else { band } }
+
+/// How the edges of a link run: straight, or as a curve that goes down in the middle, either early (on
+/// the left of the middle column) or late (on its right).
+@derive(Copy)
+enum Path { Straight, Early, Late }
+
+/// How far an edge that moves by `d` rows has come, `n` eighths of a column along, in 48ths of a row. It
+/// is made of the slopes that `shapes` has and crosses rows between columns, so that it has no steps.
+fn rise(d: u64, n: u64, path: Path) -> u64 {
+    let k: u64 = n / 8
+    let i: u64 = 2 * (n % 8) + 1
+    // Where it is after each column, in thirds of a row.
+    let stops: [u64; 6] = match d {
+        0 => [0, 0, 0, 0, 0, 0],
+        1 => [0, 1, 2, 3, 3, 3],
+        2 => [0, 1, 3, 5, 6, 6],
+        3 => [0, 1, 3, 6, 8, 9],
+        _ => match path {
+            .Straight => match d {
+                4 => [0, 1, 3, 6, 9, 12],
+                5 => [0, 3, 6, 9, 12, 15],
+                6 => [0, 3, 6, 12, 15, 18],
+                7 => [0, 3, 9, 15, 18, 21],
+                8 => [0, 3, 9, 15, 21, 24],
+                9 => [0, 3, 9, 15, 21, 27],
+                _ => [0, 6, 12, 18, 24, 30],
+            },
+            .Early | .Late => {
+                if k == 2 { return 48 * (if path is .Late { 1 } else { d - 2 }) + 3 * i }
+                [0, 1, 3, 3 * d - 3, 3 * d - 1, 3 * d]
+            },
+        },
+    }
+    16 * stops[k] + (stops[k + 1] - stops[k]) * i
+}
+
+/// The edge from row `a` to row `b`. With `back` it is drawn from the right, for a change that comes to a
+/// point there: the first piece always slopes, so the point is sharp.
+fn bend(a: u64, b: u64, n: u64, path: Path, back: bool) -> u64 {
+    if back { return bend(b, a, 8 * BEND - 1 - n, match path { .Early => .Late, .Late => .Early, _ => .Straight }, false) }
+    if b >= a { 48 * a + rise(b - a, n, path) } else { 48 * a - rise(a - b, n, path) }
+}
+
+/// The upper and the lower edge of a link, `n` eighths of a column along.
+fn Link.edges(k: Link, n: u64) -> (u64, u64) {
+    // A side without lines that is not beside the other one: a cell cannot show both edges of a line that
+    // thin on its way, so it is a row thick right after the first column, which comes to a point.
+    if k.l.len() == 0 && (k.h.to < k.l.from || k.h.from > k.l.from) {
+        let up: bool = k.h.to < k.l.from
+        let row: Range = if up { Range { from: k.l.from - 1, to: k.l.from } } else { Range { from: k.l.from, to: k.l.from + 1 } }
+        let (a, b): (u64, u64) = Link { l: row, ..k }.edges(n)
+        if n >= 8 { return (a, b) }
+        let point: u64 = 48 * k.l.from
+        // As thick as the line there, or more.
+        return if up { (std.num.min<u64>(point - (point - a) * (2 * n + 1) / 16, b - 6), b) } else { (a, std.num.max<u64>(point + (b - point) * (2 * n + 1) / 16, a + 6)) }
+    }
+    if k.h.len() == 0 && (k.l.to < k.h.from || k.l.from > k.h.from) {
+        return Link { l: k.h, h: k.l, tint: k.tint }.edges(8 * BEND - 1 - n)
+    }
+    let far: u64 = std.num.max<u64>(std.num.max<u64>(k.l.from, k.h.from) - std.num.min<u64>(k.l.from, k.h.from), std.num.max<u64>(k.l.to, k.h.to) - std.num.min<u64>(k.l.to, k.h.to))
+    let least: u64 = std.num.min<u64>(k.l.len(), k.h.len())
+    // A cell can show one edge. Straight ones that go down by more rows in a column than the link has
+    // would share cells, so then the edges go down on either side of the middle column.
+    let straight: bool = far <= (if least == 0 { 3 } else if least == 1 { 5 } else { 10 })
+    let down: bool = k.h.from + k.h.to >= k.l.from + k.l.to
+    let (upper, lower): (Path, Path) = if straight { (.Straight, .Straight) } else if down { (.Late, .Early) } else { (.Early, .Late) }
+    let back: bool = k.h.len() == 0
+    let a: u64 = bend(k.l.from, k.h.from, n, upper, back)
+    // At least as thick as the line it goes on from, and level with it.
+    (a, std.num.max<u64>(bend(k.l.to, k.h.to, n, lower, back), a + 6))
+}
+
+/// The dots of a cell that are below a line from `l` thirds of its height on the left to `r` on the
+/// right. Both are 3 too many, since a line can come in from above or leave below.
+fn below(l: u64, r: u64) -> u64 {
+    let dots: u64 = 0
+    for n in 0..8u64 {
+        let i: u64 = 2 * n + 1
+        let y: u64 = std.u64.saturating_sub(if r >= l { 16 * l + (r - l) * i } else { 16 * l - (l - r) * i }, 48)
+        for d in 0..8u64 { if 3 * (2 * d + 1) >= y { dots |= 1u64 << (8 * d + n) } }
+    }
+    dots
+}
+
+/// The characters that cover part of a cell, each with the part it covers: a bit for each of 8 by 8
+/// dots, row by row from the top left. `slants` are not in every font.
+fn shapes(slants: bool) -> Vec<(str, u64)> {
+    let lower: [str; 7] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇"]
+    let left: [str; 7] = ["▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+    let v: Vec<(str, u64)> = [(" ", 0u64), ("▘", 0x0F0F0F0Fu64), ("▝", 0xF0F0F0F0u64), ("▖", 0x0F0F0F0F00000000u64), ("▗", 0xF0F0F0F000000000u64), ("▚", 0xF0F0F0F00F0F0F0Fu64), ("│", 0x1818181818181818u64), ("─", 0x000000FFFF000000u64)]
+    let rows: u64 = 0
+    let columns: u64 = 0
+    for n in 0..7u64 {
+        rows |= 0xFFu64 << (56 - 8 * n)
+        columns |= 0x0101010101010101u64 << n
+        v.push((lower[n].clone(), rows))
+        v.push((left[n].clone(), columns))
+    }
+    if !slants { return v }
+    // U+1FB3C and on, in order. The other half of that block is what these leave open.
+    let lines: [(u64, u64); 22] = [(5, 7), (5, 6), (4, 8), (4, 6), (3, 9), (4, 2), (4, 3), (5, 1), (5, 3), (6, 0), (5, 4), (7, 5), (6, 5), (8, 4), (6, 4), (9, 3), (2, 4), (3, 4), (1, 5), (3, 5), (0, 6), (4, 5)]
+    for i in 0..22u64 { v.push((std.text.from_scalar(0x1FB3Cu32 + i.to_u32()), below(lines[i].0, lines[i].1))) }
+    v.push(("◣", below(3, 6)))
+    v.push(("◢", below(6, 3)))
+    v
+}
+
+/// The character that covers `dots` best: which one, whether it is the rest of it that does, and how
+/// many dots are wrong.
+fn closest(shapes: Vec<(str, u64)>, dots: u64) -> (u64, bool, u64) {
+    let best: (u64, bool, u64) = (0, false, 65)
+    for i in 0..shapes.len() {
+        let n: u64 = (dots ^ shapes[i].1).popcount()
+        if n < best.2 { best = (i, false, n) }
+        if 64 - n < best.2 { best = (i, true, 64 - n) }
+    }
+    best
+}
+
+/// Rows `l` on the left that belong to rows `h` on the right, and the colour of what links them.
+@derive(Copy)
+struct Link { l: Range, h: Range, tint: u32 }
+
+/// Links the sides of the changes in the space at `x`: with a picture, or else with characters.
+/// Beside it `before` and `after` cells are for numbers.
+fn App.ribbons(mut a: App, mut g: terminal.Grid, x: u64, links: Vec<Link>, r: Rect, before: u64, after: u64) {
+    if a.cell.w == 0 { ribbons(mut g, x, links, r, a.scroll, a.theme.card, a.slants); return }
+    if links.is_empty() { return }
+    // The files below each other share a strip.
+    let i: u64 = a.strips.find_index({ s => s.x + before == x }) ?? a.strips.len()
+    if i == a.strips.len() { a.strips.push(Strip { x: x - before, y: r.y, rows: r.h, scroll: a.scroll, links: [], before, after }) }
+    for l in links { a.strips[i].links.push(l) }
+}
+
+/// Draws `links` in the space at `x`. Row `scroll` is at the top of `r`.
+fn ribbons(mut g: terminal.Grid, x: u64, links: Vec<Link>, r: Rect, scroll: u64, card: u32, slants: bool) {
+    let shapes: Vec<(str, u64)> = shapes(slants)
+    for k in 0..BEND {
+        // What each eighth of this column covers, for each link.
+        let spans: Vec<Range> = []
+        for link in links { for n in 8 * k..8 * k + 8 { let (a, b) = link.edges(n); spans.push(Range { from: a, to: b }) } }
+        for row in scroll..scroll + r.h {
+            // The two links that cover the most of this cell. A thin one is in front of a thick one,
+            // which has enough left to be seen.
+            let (one, two) = (0u64, 0u64)
+            let (color, other) = (card, card)
+            let size: u64 = 0
+            for i in 0..links.len() {
+                let dots: u64 = 0
+                for n in 0..8u64 {
+                    let s: Range = spans[8 * i + n]
+                    for d in 0..8u64 {
+                        let y: u64 = 48 * row + 3 * (2 * d + 1)
+                        if y >= s.from && y < s.to { dots |= 1u64 << (8 * d + n) }
+                    }
+                }
+                if dots == 0 { continue }
+                let own: u64 = std.num.max<u64>(links[i].l.len(), links[i].h.len())
+                if one != 0 && own < size { one &= ~dots } else { dots &= ~one }
+                if dots.popcount() > one.popcount() { two = one; other = color; one = dots; color = links[i].tint; size = own }
+                else if dots.popcount() > two.popcount() { two = dots; other = links[i].tint }
+            }
+            // Less than a line would only be a speck.
+            if one.popcount() < 6 { continue }
+            // A cell has two colours: two links that fill it, or one and the surface.
+            let back: u32 = card
+            if (one | two).popcount() >= 56 && two.popcount() >= 8 { one = ~two; back = other }
+            let (best, flip, _) = closest(shapes, one)
+            let _ = put(mut g, x + k, r.y + row - scroll, x + k + 1, shapes[best].0, if flip { on(back, color) } else { on(color, back) })
+        }
+    }
+}
+
+/// A thin line on top of row `at`, between `x` and `end`, where the other side has lines. It is only
+/// drawn after the text and keeps away from it.
+fn put_edge(mut g: terminal.Grid, x: u64, end: u64, at: u64, r: Rect, scroll: u64, tint: u32) {
+    if at < scroll || at >= scroll + r.h { return }
+    let y: u64 = r.y + at - scroll
+    let to: u64 = end
+    while to > x {
+        let from: u64 = to
+        while from > x && terminal.cell_text(g, from - 1, y) == " " { from -= 1 }
+        if to - from >= 4 {
+            for i in (if from > x { from + 1 } else { from })..(if to < end { to - 1 } else { to }) { let _ = put(mut g, i, y, i + 1, "▔", ink(tint)) }
+            return
+        }
+        to = std.u64.saturating_sub(from, 1)
+    }
+}
+
+/// How many of `cells` beside a bend the picture draws the line in.
+fn App.beside(a: App, cells: u64) -> u64 { if a.cell.w > 0 { cells } else { 0 } }
+
+fn App.is_code(a: App, row: u64) -> bool {
+    let p: Pair = a.pairs[row]
+    match a.main[p.left ?? p.right ?? 0].kind { .Same | .Add | .Del => true, _ => false }
+}
+
+/// Side by side: the old code and its numbers, a bend, the new numbers and code.
+fn App.paint_two(mut a: App, mut g: terminal.Grid, r: Rect) {
+    let row: u64 = a.scroll
+    while row < a.scroll + r.h && row < a.pairs.len() {
+        if !a.is_code(row) {
+            let p: Pair = a.pairs[row]
+            a.paint_line(mut g, p.left ?? p.right ?? 0, r, r.y + row - a.scroll)
+            row += 1
+            continue
+        }
+        let from: u64 = row
+        while from > 0 && a.is_code(from - 1) { from -= 1 }
+        while row < a.pairs.len() && a.is_code(row) { row += 1 }
+        // A new or deleted file has no other side, so it gets the whole width.
+        if a.changes.find_index({ c => c.row == from && c.rows == row - from && (c.from == c.mid || c.mid == c.to) }) is .Some(_) {
+            for k in std.num.max<u64>(from, a.scroll)..std.num.min<u64>(row, a.scroll + r.h) {
+                a.paint_line(mut g, a.pairs[k].left ?? a.pairs[k].right ?? 0, r, r.y + k - a.scroll)
+            }
+            continue
+        }
+        a.paint_block(mut g, Range { from, to: row }, r)
+    }
+}
+
+/// The new file, with the old code of each change beside it in the margin.
+fn App.paint_margin(mut a: App, mut g: terminal.Grid, row: u64, r: Rect) {
+    let t: Theme = a.theme.clone()
+    let p: Pair = a.pairs[row]
+    let y: u64 = r.y + row - a.scroll
+    if !a.is_code(row) { a.paint_line(mut g, p.left ?? 0, r, y); return }
+    let stop: u64 = r.end() - 1
+    // The code gets the room it needs, and the margin the rest, or what the old code needs.
+    let least: u64 = std.num.max<u64>(50, std.num.min<u64>(a.longest_old + 10, r.w * 2 / 5))
+    let margin: u64 = r.x + std.num.min<u64>(r.w - 1 - least, std.num.max<u64>(a.longest + 13, MIN_SIDE))
+    fill(mut g, Rect { x: margin, y, w: stop - margin, h: 1 }, t.base)
+    let note: Option<u64> = if p.left == p.right { .None } else { p.left }
+    // Lines that were only removed and have no room in the margin.
+    let alone: bool = p.right is .None && a.changes.find_index({ c => c.mid == c.to && c.row <= row && row < c.row + c.rows }) is .Some(_)
+    if (if alone { p.left } else { p.right }) is .Some(k) {
+        // Long lines go on over the margin where it is empty.
+        let w: u64 = margin + 1 - r.x
+        if note is .None || alone { w = std.num.clamp<u64>(std.text.str_width(a.main[k].text) + 14, w, r.w) }
+        a.paint_line(mut g, k, Rect { x: r.x, y, w, h: 1 }, y)
+        // The first line of an edit is in the margin, but its mark is beside the code.
+        if a.change_at(k) is .Some(n) { if a.changes[n].mid == k { a.put_mark(mut g, n, r.x + 1, y) } }
+    }
+    if alone { return }
+    let .Some(k) = note else { return }
+    let end: u64 = std.num.min<u64>(stop, margin + std.num.max<u64>(a.longest_old + 10, 50))
+    fill(mut g, Rect { x: margin, y, w: end - margin, h: 1 }, t.del)
+    let line: DiffLine = a.main[k].clone()
+    if line.no > 0 { let _ = put_right(mut g, margin + 6, y, "${line.no}", ink(t.red)) }
+    a.paint_code(mut g, line, margin + 8, y, end - 1, t.del_hot)
+    let .Some(n) = a.change_at(k) else { return }
+    a.put_current(mut g, n, margin, y)
+    // Where lines were only removed there is no new one to mark.
+    if a.changes[n].mid == a.changes[n].to && a.changes[n].from == k {
+        put_edge(mut g, r.x, margin, row, r, a.scroll, t.red)
+        a.put_current(mut g, n, r.x, y)
+        a.put_mark(mut g, n, r.x + 1, y)
+    }
+}
+
+/// One column. Where lines were edited it splits, with the old ones on the left.
+fn App.paint_seam(mut a: App, mut g: terminal.Grid, row: u64, r: Rect) {
+    let p: Pair = a.pairs[row]
+    let y: u64 = r.y + row - a.scroll
+    let edited: bool = a.changes.find_index({ c => c.from < c.mid && c.mid < c.to && c.row <= row && row < c.row + c.rows }) is .Some(_)
+    if !edited { a.paint_line(mut g, p.left ?? p.right ?? 0, r, y); return }
+    // It splits where the old code ends, so that the new code gets the rest.
+    let w: u64 = std.num.clamp<u64>(a.longest_old + 12, 40, r.w / 2)
+    let right: Rect = Rect { x: r.x + w + 1, y, w: r.w - w - 1, h: 1 }
+    fill(mut g, Rect { x: r.x, y, w, h: 1 }, a.theme.base)
+    fill(mut g, Rect { w: right.w - 1, ..right }, a.theme.base)
+    if p.left is .Some(k) { a.paint_line(mut g, k, Rect { x: r.x, y, w: w + 1, h: 1 }, y) }
+    if p.right is .Some(k) { a.paint_line(mut g, k, right, y) }
+}
+
+/// The row of a block, which starts at `from`, where its sides line up. That is where `]` puts a change:
+/// a quarter down the screen. Towards the start and the end of what there is to scroll it moves to the top
+/// and to the bottom, so that nothing starts or ends in the middle of the screen. It only depends on how
+/// far the diff is scrolled, so that a place looks the same whichever way one comes to it.
+fn App.level(a: App, bands: Vec<Band>, from: u64) -> u64 {
+    if a.scroll <= from { return from }
+    let bottom: u64 = a.scroll + a.page
+    let left: u64 = std.u64.saturating_sub(a.main_rows(), bottom)
+    // The rows in which a side waits. They do not count as a way to the top or the bottom: a side would
+    // go back there instead of waiting, or be empty.
+    let waits: Vec<Band> = []
+    for b in bands { let n: u64 = std.num.min<u64>(b.lens[0], std.num.min<u64>(b.lens[1], b.lens[2])); waits.push(Band { lens: [n, n, n], ..b }) }
+    let all: u64 = gaps(waits, 0, a.main_rows())
+    let top: u64 = a.scroll + a.page / 4
+    while top < bottom && bottom - top + all - gaps(waits, 0, top) > left { top += 1 }
+    while top > a.scroll && top - a.scroll + gaps(waits, 0, top) > a.scroll - from { top -= 1 }
+    top
+}
+
+/// Scrolls to where the sides of the change at `row` are beside each other: as far down as `]` puts a
+/// change, or less if a long change just before it still keeps a side waiting there.
+fn App.scroll_to(mut a: App, row: u64) {
+    let from: u64 = 0
+    let bands: Vec<Band> = []
+    if a.merged { if a.merge is .Some(n) { bands = a.merge_bands(n) } } else if a.laid == .Sides {
+        from = row
+        let to: u64 = row
+        while from > 0 && a.is_code(from - 1) { from -= 1 }
+        while to < a.pairs.len() && a.is_code(to) { to += 1 }
+        for c in a.changes { if c.row >= from && c.row < to { bands.push(Band { row: c.row, rows: c.rows, lens: [c.mid - c.from, c.to - c.mid, c.to - c.mid] }) } }
+    }
+    a.scroll = std.u64.saturating_sub(row, a.page / 4)
+    while a.scroll < row && (a.merged || a.laid == .Sides) {
+        let top: u64 = a.level(bands, from)
+        let at: u64 = slide(bands, 0, top, row)
+        if at == slide(bands, 1, top, row) && at == slide(bands, 2, top, row) { return }
+        a.scroll += 1
+    }
+}
+
+/// The code between two headings, in `rows`.
+fn App.paint_block(mut a: App, mut g: terminal.Grid, rows: Range, r: Rect) {
+    let t: Theme = a.theme.clone()
+    let scroll: u64 = a.scroll
+    let end: u64 = std.num.min<u64>(scroll + r.h, rows.to)
+    let stop: u64 = r.end() - 1
+    // No wider than its lines, so that on a wide screen the sides are not far apart.
+    let side: u64 = std.num.min<u64>((r.w - 20) / 2, std.num.max<u64>(a.longest + 4, MIN_SIDE))
+    let link: u64 = r.x + side + 5
+    let new: u64 = link + BEND
+    let bands: Vec<Band> = []
+    let ids: Vec<u64> = []
+    for n in 0..a.changes.len() {
+        let c: Change = a.changes[n]
+        if c.row < rows.from || c.row >= rows.to { continue }
+        bands.push(Band { row: c.row, rows: c.rows, lens: [c.mid - c.from, c.to - c.mid, c.to - c.mid] })
+        ids.push(n)
+    }
+    let top: u64 = a.level(bands, rows.from)
+    let first: u64 = top
+    while first > rows.from && (slide(bands, 0, top, first - 1) >= scroll || slide(bands, 1, top, first - 1) >= scroll) { first -= 1 }
+    for q in first..rows.to {
+        let (l, h) = (slide(bands, 0, top, q), slide(bands, 1, top, q))
+        if l >= end && h >= end { break }
+        if a.pairs[q].left is .Some(k) && l >= scroll && l < end {
+            let y: u64 = r.y + l - scroll
+            let (tone, band, hot) = a.look(k)
+            fill(mut g, Rect { x: r.x, y, w: link - r.x, h: 1 }, band)
+            let line: DiffLine = a.main[k].clone()
+            a.paint_code(mut g, line, r.x + 2, y, r.x + side, hot)
+            // A combined diff of a merge has no numbers.
+            let no: u64 = if line.kind == .Same { line.other } else { line.no }
+            if no > 0 { let _ = put_right(mut g, link - 1, y, "$no", ink(tone)) }
+            if a.change_at(k) is .Some(n) { a.put_current(mut g, n, r.x, y) }
+        }
+        if a.pairs[q].right is .Some(k) && h >= scroll && h < end {
+            let y: u64 = r.y + h - scroll
+            let (tone, band, hot) = a.look(k)
+            fill(mut g, Rect { x: new, y, w: stop - new, h: 1 }, band)
+            let line: DiffLine = a.main[k].clone()
+            a.paint_code(mut g, line, new + 9, y, stop - 1, hot)
+            if line.no > 0 { let _ = put_right(mut g, new + 7, y, "${line.no}", ink(tone)) }
+            if a.change_at(k) is .Some(n) { a.put_current(mut g, n, new, y) }
+        }
+    }
+    let links: Vec<Link> = []
+    for i in 0..bands.len() {
+        let b: Band = bands[i]
+        let (tone, band, _) = a.look(a.changes[ids[i]].from)
+        let color: u32 = tint(t, band, tone)
+        let l: u64 = slide(bands, 0, top, b.row)
+        let h: u64 = slide(bands, 1, top, b.row)
+        if l >= end && h >= end { break }
+        if l + b.lens[0] < scroll && h + b.lens[1] < scroll { continue }
+        let (old, now) = (Range { from: l, to: l + b.lens[0] }, Range { from: h, to: h + b.lens[1] })
+        links.push(Link { l: old, h: now, tint: color })
+        if old.len() == 0 { put_edge(mut g, r.x, link - a.beside(5), l, r, scroll, color) }
+        if now.len() == 0 { put_edge(mut g, new + a.beside(8), stop, h, r, scroll, color) }
+        if h >= scroll && h < end { a.put_mark(mut g, ids[i], new + 1, r.y + h - scroll) }
+    }
+    a.ribbons(mut g, link, links, r, 5, 8)
+}
+
+/// The colours of line `i` side by side: its number, its surface and its changed words.
+fn App.look(a: App, i: u64) -> (u32, u32, u32) {
+    let t: Theme = a.theme.clone()
+    let .Some(n) = a.change_at(i) else { return (t.faint, t.card, t.card) }
+    let c: Change = a.changes[n]
+    if c.from == c.mid { (t.green, t.add, t.add) } else if c.mid == c.to { (t.muted, t.gone, t.gone) } else { (t.blue, t.edit, t.edit_hot) }
+}
+
+/// Where things go in a row that shows a conflicted file: three columns of text `w` wide, starting at
+/// `left`, `mid` and `right`, with numbers beside them and the bends `to_mid` and `from_right` between.
+@derive(Copy)
+struct MergeCols { w: u64, left: u64, to_mid: u64, mid: u64, from_right: u64, right: u64 }
+
+fn merge_cols(r: Rect) -> MergeCols {
+    let w: u64 = (r.w - 28 - 2 * BEND) / 3
+    let to_mid: u64 = r.x + 2 + w + 8
+    let mid: u64 = to_mid + BEND + 6
+    let from_right: u64 = mid + w + 1
+    MergeCols { w, left: r.x + 2, to_mid, mid, from_right, right: from_right + BEND + 9 }
+}
+
+/// The surface of our side, the result and their side in part `i`, and the colour of their numbers.
+/// The result looks like what went into it.
+fn App.merge_look(a: App, n: u64, i: u64) -> ([u32; 3], [u32; 3]) {
+    let t: Theme = a.theme.clone()
+    let p: Part = a.merges[n].parts[i].clone()
+    if p.block is .Some(b) {
+        let pick: str = a.merges[n].picks[b].clone()
+        if pick.is_empty() { return ([t.del, t.del, t.del], [t.red, t.red, t.red]) }
+        let (ours, theirs) = (pick.contains("o"), pick.contains("t"))
+        return ([if ours { t.edit } else { t.gone }, t.edit, if theirs { t.edit } else { t.gone }],
+            [if ours { t.blue } else { t.faint }, t.blue, if theirs { t.blue } else { t.faint }])
+    }
+    if !p.from_ours && !p.from_theirs { return ([t.card, t.card, t.card], [t.faint, t.faint, t.faint]) }
+    let was: Range = if p.from_ours { p.right } else { p.left }
+    let (band, tone) = if p.from_ours && p.from_theirs { (t.edit, t.blue) } else if was.len() == 0 { (t.add, t.green) } else if p.mid.len() == 0 { (t.gone, t.muted) } else { (t.edit, t.blue) }
+    ([if p.from_ours { band } else { t.card }, band, if p.from_theirs { band } else { t.card }],
+        [if p.from_ours { tone } else { t.faint }, tone, if p.from_theirs { tone } else { t.faint }])
+}
+
+/// The parts of a merge.
+fn App.merge_bands(a: App, n: u64) -> Vec<Band> {
+    let bands: Vec<Band> = []
+    for i in 0..a.merge_rows.len() {
+        let m: MergeRow = a.merge_rows[i]
+        let p: Part = a.merges[n].parts[m.part].clone()
+        // A conflict always has a row in the result, which says what to do or what was done.
+        if m.k == 0 { bands.push(Band { row: i, rows: 0, lens: [p.left.len(), if p.block is .Some(_) { 1 } else { 0 }, p.right.len()] }) }
+        let last: u64 = bands.len() - 1
+        bands[last].rows += 1
+        if m.mid is .Some(_) { bands[last].lens[1] = m.k + 1 }
+    }
+    bands
+}
+
+/// A conflicted file: our side, the result and their side.
+fn App.paint_merge_rows(mut a: App, mut g: terminal.Grid, n: u64, r: Rect) {
+    let t: Theme = a.theme.clone()
+    let c: MergeCols = merge_cols(r)
+    let stop: u64 = r.end() - 1
+    let scroll: u64 = a.scroll
+    let end: u64 = scroll + r.h
+    let bands: Vec<Band> = a.merge_bands(n)
+    let top: u64 = a.level(bands, 0)
+    let first: u64 = top
+    while first > 0 && (slide(bands, 0, top, first - 1) >= scroll || slide(bands, 1, top, first - 1) >= scroll || slide(bands, 2, top, first - 1) >= scroll) { first -= 1 }
+    for q in first..a.merge_rows.len() {
+        let at: [u64; 3] = [slide(bands, 0, top, q), slide(bands, 1, top, q), slide(bands, 2, top, q)]
+        if at[0] >= end && at[1] >= end && at[2] >= end { break }
+        let m: MergeRow = a.merge_rows[q]
+        let p: Part = a.merges[n].parts[m.part].clone()
+        let (surface, tone) = a.merge_look(n, m.part)
+        if m.k < p.left.len() && at[0] >= scroll && at[0] < end {
+            let y: u64 = r.y + at[0] - scroll
+            fill(mut g, Rect { x: r.x, y, w: c.to_mid - r.x, h: 1 }, surface[0])
+            let line: DiffLine = a.merges[n].left[p.left.from + m.k].clone()
+            a.paint_code(mut g, line, c.left, y, c.left + c.w, t.card)
+            let _ = put_right(mut g, c.to_mid - 3, y, "${line.no}", ink(tone[0]))
+            if p.block is .Some(b) { a.put_current(mut g, b, r.x, y) }
+        }
+        if (m.mid is .Some(_) || (p.block is .Some(_) && m.k == 0)) && at[1] >= scroll && at[1] < end {
+            let y: u64 = r.y + at[1] - scroll
+            fill(mut g, Rect { x: c.to_mid + BEND, y, w: c.from_right - c.to_mid - BEND, h: 1 }, surface[1])
+            if m.mid is .Some(k) {
+                let line: DiffLine = a.merges[n].mid[k].clone()
+                a.paint_code(mut g, line, c.mid, y, c.mid + c.w, t.card)
+                let _ = put_right(mut g, c.mid - 2, y, "${m.no}", ink(tone[1]))
+            } else if p.block is .Some(b) {
+                let open: bool = a.merges[n].picks[b].is_empty()
+                let _ = put(mut g, c.mid, y, c.mid + c.w, if open { "conflict ${b + 1}: take a side" } else if a.merges[n].picks[b] == "x" { "neither side" } else { "nothing: that side has no lines" }, ink(if open { t.red } else { t.muted }))
+            }
+            if p.block is .Some(b) { a.put_current(mut g, b, c.to_mid + BEND, y) }
+        }
+        if m.k < p.right.len() && at[2] >= scroll && at[2] < end {
+            let y: u64 = r.y + at[2] - scroll
+            fill(mut g, Rect { x: c.from_right + BEND, y, w: stop - c.from_right - BEND, h: 1 }, surface[2])
+            let line: DiffLine = a.merges[n].right[p.right.from + m.k].clone()
+            a.paint_code(mut g, line, c.right, y, stop - 1, t.card)
+            let _ = put_right(mut g, c.right - 2, y, "${line.no}", ink(tone[2]))
+        }
+    }
+    let ours: Vec<Link> = []
+    let theirs: Vec<Link> = []
+    for i in 0..bands.len() {
+        let b: Band = bands[i]
+        let p: Part = a.merges[n].parts[i].clone()
+        if p.block is .None && !p.from_ours && !p.from_theirs { continue }
+        let at: [u64; 3] = [slide(bands, 0, top, b.row), slide(bands, 1, top, b.row), slide(bands, 2, top, b.row)]
+        if at[0] >= end && at[1] >= end && at[2] >= end { break }
+        let (surface, tone) = a.merge_look(n, i)
+        let mid: Range = Range { from: at[1], to: at[1] + b.lens[1] }
+        // Only a side that is in the result, or still can be, is linked to it.
+        for side in [(0u64, r.x, c.to_mid - a.beside(7)), (2u64, c.from_right + BEND + a.beside(8), stop)] {
+            if surface[side.0] != surface[1] { continue }
+            let own: Range = Range { from: at[side.0], to: at[side.0] + b.lens[side.0] }
+            let color: u32 = tint(t, surface[1], tone[1])
+            if side.0 == 0 { ours.push(Link { l: own, h: mid, tint: color }) } else { theirs.push(Link { l: mid, h: own, tint: color }) }
+            if own.len() == 0 { put_edge(mut g, side.1, side.2, own.from, r, scroll, color) }
+        }
+        if mid.len() == 0 { put_edge(mut g, c.to_mid + BEND + a.beside(5), c.from_right, mid.from, r, scroll, tint(t, surface[1], tone[1])) }
+        let .Some(k) = p.block else { continue }
+        let pick: str = a.merges[n].picks[k].clone()
+        for side in [(true, c.to_mid - 2, "»", "o", at[0]), (false, c.from_right + BEND + 1, "«", "t", at[2])] {
+            if side.4 < scroll || side.4 >= end { continue }
+            let y: u64 = r.y + side.4 - scroll
+            let taken: bool = pick.contains(side.3)
+            let _ = put(mut g, side.1, y, stop, if taken { "●" } else { side.2 }, bold(ink(if taken { t.green } else { t.text })))
+            a.hits.push(Hit { x0: side.1 - 1, x1: side.1 + 2, y, click: .Pick { i: k, ours: side.0 } })
+        }
+    }
+    a.ribbons(mut g, c.to_mid, ours, r, 7, 5)
+    a.ribbons(mut g, c.from_right, theirs, r, 0, 8)
+}
+
+fn App.paint_merge(mut a: App, mut g: terminal.Grid, n: u64, r: Rect) {
+    let t: Theme = a.theme.clone()
+    let c: MergeCols = merge_cols(r)
+    let all: u64 = a.merges[n].picks.len()
+    let open: u64 = a.merges[n].open()
+    fill(mut g, Rect { x: r.x, y: r.y, w: r.w - 1, h: 1 }, t.raised)
+    let x: u64 = put(mut g, c.left, r.y, c.to_mid, "Ours ", bold(ink(t.text)))
+    let _ = put(mut g, x, r.y, c.to_mid, a.merges[n].ours, ink(t.muted))
+    x = put(mut g, c.mid, r.y, c.from_right, "Result ", bold(ink(t.text)))
+    let _ = put(mut g, x, r.y, c.from_right, if open == 0 { "ready: space saves it" } else { "${all - open} of $all settled" }, ink(if open == 0 { t.green } else { t.muted }))
+    x = put(mut g, c.right, r.y, r.end() - 2, "Theirs ", bold(ink(t.text)))
+    let _ = put(mut g, x, r.y, r.end() - 2, a.merges[n].theirs, ink(t.muted))
+    let rows: Rect = Rect { y: r.y + 1, h: r.h - 1, ..r }
+    a.paint_merge_rows(mut g, n, rows)
+    a.paint_scrollbar(mut g, rows, a.scroll, a.merge_rows.len())
+}
+
+fn App.paint_main(mut a: App, mut g: terminal.Grid, r: Rect) {
+    fill(mut g, r, a.theme.card)
+    if a.merged { if a.merge is .Some(n) { a.paint_merge(mut g, n, r); return } }
+    if a.laid == .Sides { a.paint_two(mut g, r) } else {
+        for k in a.scroll..std.num.min<u64>(a.scroll + r.h, a.main_rows()) {
+            match a.laid { .Margin => a.paint_margin(mut g, k, r), .Seam => a.paint_seam(mut g, k, r), _ => a.paint_line(mut g, k, r, r.y + k - a.scroll) }
+        }
+    }
+    a.paint_scrollbar(mut g, r, a.scroll, a.main_rows())
+}
+
+fn App.paint_footer(mut a: App, mut g: terminal.Grid, r: Rect) {
+    let keys: Vec<(str, str, u32)> = []
+    if a.modal is .Input { ask: .Seek, .. } { keys = [("enter", "keep", terminal.KEY_ENTER), ("↓", "next", terminal.KEY_DOWN), ("esc", "clear", terminal.KEY_ESCAPE)] }
+    else if a.in_main { 
+        if a.merged {
+            let open: u64 = if a.merge is .Some(n) { a.merges[n].open() } else { 0 }
+            if open == 0 { keys.push(("space", "save and stage", ' ')) }
+            let more: [(str, str, u32); 6] = [("o", "ours", 'o'), ("t", "theirs", 't'), ("x", "neither", 'x'), ("]", "next", ']'), ("[", "previous", '['), ("e", "edit", 'e')]
+            for k in more { keys.push((k.0.clone(), k.1.clone(), k.2)) }
+        } else if a.cur < a.own_changes() {
+            let l: DiffLine = a.main[a.changes[a.cur].from].clone()
+            if l.owner is .Some(_) { keys.push(("space", if l.staged { "unstage change" } else { "stage change" }, ' ')) }
+            keys.push(("]", "next", ']'))
+            keys.push(("[", "previous", '['))
+        }
+        keys.push(("h", "back", 'h'))
+    }
+    else if a.at < a.rows.len() {
+        keys = match a.rows[a.at].kind {
+            .File => [("space", if a.files[a.rows[a.at].i].unstaged() { "stage" } else { "unstage" }, ' '), ("e", "edit", 'e'), ("d", "discard", 'd'), ("s", "shelve", 's')],
+            .Stash => [("u", "unshelve", 'u'), ("space", "apply", ' '), ("d", "drop", 'd')],
+            .Commit => [("l", "read", 'l'), ("t", "revert", 't'), ("space", "check out", ' ')],
+            .Branch => [("space", "check out", ' '), ("M", "merge", 'M'), ("d", "delete", 'd'), ("n", "new", 'n')],
+            .Heading => [],
+        }
+    }
+    let end: u64 = r.end()
+    if !(a.modal is .Input { .. }) {
+        // The way to everything else is always there, on the right.
+        let from: u64 = end - 12
+        let _ = a.put_key(mut g, from, r.y, end, "?", "commands", '?')
+        end = from - 2
+        if !a.in_main && a.merge is .Some(_) { keys = [("l", "settle", 'l'), ("e", "edit", 'e')] }
+        if a.view != .Branches && a.merge is .None { keys.push(("v", "style", 'v')) }
+        if !a.in_main { keys.push(("/", "seek", '/')) }
+    }
+    let x: u64 = r.x
+    if a.fetching {
+        let wheel: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+        x = put(mut g, x + 1, r.y, end, "${wheel[a.spin % 10]} Fetching", ink(a.theme.cyan)) + 2
+    }
+    for k in keys {
+        let to: u64 = a.put_key(mut g, x, r.y, end, k.0, k.1, k.2)
+        if to == x { break }
+        x = to + 2
+    }
+}
+
+/// Sets everything back and opens a card in the middle for `w` by `h` cells of content.
+/// `rgb` under `alpha` of 255 of `base`, as the terminal package fades cells.
+fn faded(rgb: u32, base: u32, alpha: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] { out |= (((rgb >> shift) & 255) * (255 - alpha) + ((base >> shift) & 255) * alpha + 127) / 255 << shift }
+    out
+}
+
+fn App.open_dialog(mut a: App, mut g: terminal.Grid, title: str, w: u64, h: u64, dim: u8 = 150) -> Rect {
+    a.hits.clear()
+    terminal.hide_cursor(mut g)
+    terminal.blend_rect(mut g, terminal.rect(0, 0, g.cols, g.rows), a.theme.base, dim, a.theme.base)
+    let r: Rect = Rect { x: 0, y: 0, w: std.num.min<u64>(w + 6, g.cols), h: std.num.min<u64>(h + 4, g.rows) }
+    r.x = (g.cols - r.w) / 2
+    // Above the middle, where the eye is.
+    r.y = (g.rows - r.h) / 3
+    a.over.push(r)
+    for i in 0..a.strips.len() { for k in 0..a.strips[i].links.len() { a.strips[i].links[k].tint = faded(a.strips[i].links[k].tint, a.theme.base, dim.to_u32()) } }
+    fill(mut g, r, a.theme.card)
+    for i in 0..r.w { let _ = put(mut g, r.x + i, r.y, r.end(), "▔", ink(a.theme.accent)) }
+    let _ = put(mut g, r.x + 3, r.y + 1, r.end() - 3, title, bold(ink(a.theme.text)))
+    Rect { x: r.x + 3, y: r.y + 3, w: r.w - 6, h: r.h - 4 }
+}
+
+/// A text field with the cursor at its end. Shows the end of a text that is too long.
+fn App.paint_field(a: App, mut g: terminal.Grid, r: Rect, text: str, hint: str) {
+    fill(mut g, Rect { h: 1, ..r }, a.theme.raised)
+    let from: u64 = 0
+    while std.text.str_width(text[from..text.len()]) + 3 > r.w {
+        from += 1
+        while !text.is_char_boundary(from) { from += 1 }
+    }
+    let x: u64 = put(mut g, r.x + 1, r.y, r.end() - 1, text[from..text.len()], ink(a.theme.text))
+    if text.is_empty() { let _ = put(mut g, x, r.y, r.end() - 1, hint, ink(a.theme.faint)) }
+    terminal.set_cursor(mut g, x, r.y, true)
+}
+
+fn App.paint_palette(mut a: App, mut g: terminal.Grid, text: str, at: u64) {
+    let t: Theme = a.theme.clone()
+    let found: Vec<Command> = a.palette(text)
+    let all: u64 = a.palette("").len()
+    let r: Rect = a.open_dialog(mut g, "Commands", 62, std.num.min<u64>(all + 5, std.u64.saturating_sub(g.rows, 6)))
+    a.paint_field(mut g, r, text, "Type to find a command")
+    // The last three lines are for what the list cannot say.
+    let room: u64 = std.u64.saturating_sub(r.h, 5)
+    let from: u64 = std.num.min<u64>(std.u64.saturating_sub(at, room / 2), std.u64.saturating_sub(found.len(), room))
+    for k in 0..std.num.min<u64>(room, found.len()) {
+        let i: u64 = from + k
+        let y: u64 = r.y + 2 + k
+        if i == at { fill(mut g, Rect { x: r.x, y, w: r.w, h: 1 }, t.select) }
+        let _ = put(mut g, r.x + 1, y, r.end() - 8, found[i].label, if i == at { bold(ink(t.text)) } else { ink(t.text) })
+        let _ = put_right(mut g, r.end() - 1, y, found[i].key, ink(if i == at { t.accent } else { t.muted }))
+        a.hits.push(Hit { x0: r.x, x1: r.end(), y, click: .Row { i } })
+    }
+    if found.is_empty() { let _ = put(mut g, r.x + 1, r.y + 2, r.end(), "No command matches", ink(t.muted)) }
+    if r.h >= 6 {
+        let _ = put(mut g, r.x + 1, r.bottom() - 2, r.end(), "j k move   l h diff   J K scroll   tab next group", ink(t.faint))
+        let _ = put(mut g, r.x + 1, r.bottom() - 1, r.end(), "○ ◐ ● staged   ◆ only on this computer   ◇ pushed", ink(t.faint))
+    }
+}
+
+fn App.paint_input(mut a: App, mut g: terminal.Grid, title: str, text: str, hint: str, limit: u64) {
+    let r: Rect = a.open_dialog(mut g, title, 72, 4)
+    a.paint_field(mut g, r, text, hint)
+    let y: u64 = r.y + 2
+    let x: u64 = a.put_key(mut g, r.x, y, r.end(), "enter", "done", terminal.KEY_ENTER)
+    let _ = a.put_key(mut g, x + 2, y, r.end(), "esc", "cancel", terminal.KEY_ESCAPE)
+    let n: u64 = std.text.str_width(text)
+    // Other tools cut a commit title that is longer than this.
+    if limit > 0 { let _ = put_right(mut g, r.end(), y, "$n/$limit", ink(if n > limit { a.theme.yellow } else { a.theme.faint })) }
+}
+
+fn App.paint_styles(mut a: App, mut g: terminal.Grid) {
+    let t: Theme = a.theme.clone()
+    // The diff stays readable, to see what a style looks like.
+    let r: Rect = a.open_dialog(mut g, "Style of diffs", 56, STYLES.len() + 4, 50)
+    for i in 0..STYLES.len() {
+        let s: Style = STYLES[i]
+        let y: u64 = r.y + i
+        let here: bool = s == a.style
+        if here { fill(mut g, Rect { x: r.x, y, w: r.w, h: 1 }, t.select) }
+        let _ = put(mut g, r.x + 1, y, r.end(), "${i + 1}", ink(if here { t.accent } else { t.muted }))
+        let _ = put(mut g, r.x + 4, y, r.end(), s.name(), if here { bold(ink(t.text)) } else { ink(t.text) })
+        let _ = put(mut g, r.x + 19, y, r.end(), s.about(), ink(t.muted))
+        a.hits.push(Hit { x0: r.x, x1: r.end(), y, click: .Key { code: '1' + i.to_u32() } })
+    }
+    // What is behind this is in one column for now.
+    let need: u64 = a.style.needs()
+    let why: str = if a.merge is .Some(_) { "A conflict keeps its own style" } else if a.cols < need { "Needs a window of $need columns; this one has ${a.cols}" } else if a.laid != a.style { "Press l to read a diff in this style" } else { "" }
+    let _ = put(mut g, r.x + 1, r.bottom() - 3, r.end(), why, ink(t.yellow))
+    let x: u64 = a.put_key(mut g, r.x, r.bottom() - 1, r.end(), "enter", "keep", terminal.KEY_ENTER)
+    x = a.put_key(mut g, x + 2, r.bottom() - 1, r.end(), "j k", "look", 'j')
+    let _ = a.put_key(mut g, x + 2, r.bottom() - 1, r.end(), "esc", "back", terminal.KEY_ESCAPE)
+}
+
+/// What the last command said, over the bottom right corner until the next key.
+fn App.paint_toast(mut a: App, mut g: terminal.Grid, area: Rect) {
+    let lines: Vec<str> = clean(a.message).lines()
+    let w: u64 = 0
+    for l in lines { w = std.num.max<u64>(w, std.text.str_width(l)) }
+    w = std.num.min<u64>(w + 5, std.u64.saturating_sub(area.w, 4))
+    let h: u64 = std.num.min<u64>(lines.len(), 8)
+    let r: Rect = Rect { x: area.end() - w - 2, y: std.u64.saturating_sub(area.bottom(), h + 3), w, h: h + 2 }
+    a.over.push(r)
+    fill(mut g, r, a.theme.raised)
+    for i in 0..r.h { let _ = put(mut g, r.x, r.y + i, r.end(), "▌", ink(a.theme.yellow)) }
+    for i in 0..h { let _ = put(mut g, r.x + 3, r.y + 1 + i, r.end() - 1, lines[i], ink(a.theme.text)) }
+}
+
+/// Draws one frame, and records what later input needs: what is where, and how many diff rows fit.
+pub fn App.paint(mut a: App, mut g: terminal.Grid) {
+    let t: Theme = a.theme.clone()
+    terminal.clear(mut g)
+    terminal.hide_cursor(mut g)
+    a.hits.clear()
+    a.strips.clear()
+    a.over.clear()
+    fill(mut g, Rect { x: 0, y: 0, w: g.cols, h: g.rows }, t.base)
+    if g.cols < MIN_COLS || g.rows < MIN_ROWS {
+        let _ = put(mut g, 0, 0, g.cols, "gitseeker needs a ${MIN_COLS}x${MIN_ROWS} window", ink(t.text))
+        return
+    }
+    let split: bool = g.cols >= SPLIT_COLS
+    // Between the header and the footer, up to every edge: the room is for code.
+    let gap: u64 = if g.rows >= GAP_ROWS { 1 } else { 0 }
+    let body: Rect = Rect { x: 0, y: 1, w: g.cols, h: g.rows - 2 - gap }
+    let w: u64 = if split { list_width(g.cols) } else { body.w }
+    // Two sides need the room, so reading them hides the list.
+    let whole: bool = a.in_main && (!split || (a.style != .One && body.w >= a.style.needs()) || (a.merge is .Some(_) && body.w >= MERGE_COLS))
+    let room: u64 = if whole || !split { body.w } else { body.w - w - 1 }
+    a.cols = g.cols
+    let was: bool = a.merged
+    a.merged = a.merge is .Some(_) && room >= MERGE_COLS
+    if a.merged != was { a.scroll = 0; a.reveal = true }
+    let wide: bool = a.cols >= MERGE_COLS
+    if a.merge is .Some(_) && !a.merged && !a.main.is_empty() { a.main[0].text = if wide { "Conflict: press l to settle it, or e to edit" } else { "Conflict: e edits it, l needs ${MERGE_COLS} columns" } }
+    // A conflicted file has its own headings.
+    a.page = body.h - (if a.merged { 1 } else { 0 })
+    a.lay_out(if !a.merged && room >= a.style.needs() { a.style } else { .One })
+    a.main_x = if split { body.x + w + 1 } else { body.end() }
+    let line: Rect = Rect { x: 1, w: body.w - 2, y: 0, h: 1 }
+    a.paint_header(mut g, Rect { x: 2, w: body.w - 3, ..line })
+    if whole { a.paint_main(mut g, body) } else {
+        a.paint_list(mut g, Rect { w, ..body })
+        if split { a.paint_main(mut g, Rect { x: a.main_x, w: body.end() - a.main_x, ..body }) }
+    }
+    // Terminals pad the window below the last row, so without this the footer hangs high in its bar.
+    if gap > 0 { for x in 0..g.cols { if whole || !split || x != w { let _ = put(mut g, x, body.bottom(), g.cols, "▀", ink(t.card)) } } }
+    a.paint_footer(mut g, Rect { y: body.bottom() + gap, ..line })
+    if !a.message.is_empty() { a.paint_toast(mut g, body) }
+
+    match a.modal {
+        .None | .Input { ask: .Seek, .. } => (),
+        .Palette { text, at } => { let s: str = text.clone(); let i: u64 = at; a.paint_palette(mut g, s, i) },
+        .Styles { .. } => a.paint_styles(mut g),
+        .Confirm { question, .. } => {
+            let q: str = clean(question)
+            let r: Rect = a.open_dialog(mut g, "Are you sure?", std.num.max<u64>(std.text.str_width(q), 40), 4)
+            let _ = put(mut g, r.x, r.y, r.end(), q, ink(t.muted))
+            let x: u64 = a.put_key(mut g, r.x, r.y + 2, r.end(), "y", "yes", 'y')
+            let _ = a.put_key(mut g, x + 2, r.y + 2, r.end(), "n", "no", 'n')
+        },
+        .Input { ask, text } => {
+            let s: str = text.clone()
+            let n: u64 = 0
+            for f in a.files { if f.staged() { n += 1 } }
+            match ask {
+                .Commit => a.paint_input(mut g, "Commit ${plural(n, "file")}", s, "What does this change do?", 72),
+                .Branch => a.paint_input(mut g, "New branch from ${clean(a.head.branch)}", s, "feature/name", 0),
+                _ => a.paint_input(mut g, "Shelve ${plural(a.files.len(), "file")}", s, "A note to find it by (optional)", 0),
+            }
+        },
+    }
+}

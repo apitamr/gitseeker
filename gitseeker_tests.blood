@@ -1,0 +1,850 @@
+namespace gitseeker
+
+fn key(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
+
+fn file(x: u8, y: u8, path: str) -> File { File { x, y, path: path.clone(), orig: "" } }
+
+fn app_with(move files: Vec<File>) -> App {
+    let a: App = App { root: "/r", files }
+    a.rebuild("")
+    a
+}
+
+fn commit(hash: str, subject: str, pushed: bool) -> Commit {
+    Commit { hash: hash.clone(), short: hash.clone(), author: "Al", age: "9 days ago", subject: subject.clone(), pushed }
+}
+
+test "status: branch, spaces in names, renames, conflicts" {
+    let (head, files) = parse_status("## main...origin/main [ahead 1]\u{0} M a b.txt\u{0}R  new\u{0}old\u{0}?? x\u{0}UU c\u{0}")
+    assert head.branch == "main" && head.upstream == "origin/main" && head.ahead == 1 && head.behind == 0
+    assert files.len() == 4
+    assert files[0].path == "a b.txt" && files[0].unstaged() && !files[0].staged()
+    assert files[1].path == "new" && files[1].orig == "old" && files[1].staged()
+    assert files[2].untracked() && !files[2].staged()
+    assert files[3].conflicted() && !files[3].staged()
+}
+
+test "commits: an empty subject stays, a broken line is dropped" {
+    let v: Vec<Commit> = parse_commits("H\u{0}h\u{0}Al\u{0}now\u{0}\nbad\n")
+    assert v.len() == 1
+    assert v[0].hash == "H" && v[0].subject == ""
+}
+
+fn first(f: File) -> str { match discard_commands(f) { .Some(c) => c[0][0].clone(), .None => "refused" } }
+
+test "discard: each kind of change gets the command that undoes it" {
+    assert first(file('?', '?', "a")) == "clean"
+    assert first(file('A', 'M', "a")) == "rm"
+    assert first(file(' ', 'M', "a")) == "restore"
+    assert first(file('U', 'U', "a")) == "refused"
+    let .Some(renamed) = discard_commands(File { x: 'R', y: ' ', path: "new", orig: "old" }) else { return }
+    assert renamed.len() == 2 && renamed[0][0] == "rm" && renamed[1].contains("old")
+}
+
+test "head: behind, gone upstream, no commits, detached" {
+    let h: Head = parse_head("a...o/a [ahead 12, behind 3]")
+    assert h.ahead == 12 && h.behind == 3
+    assert parse_head("a...o/a [gone]").upstream == "o/a"
+    assert parse_head("No commits yet on main").branch == "main"
+    assert parse_head("HEAD (no branch)").upstream == ""
+}
+
+test "stats: plain, renamed and binary files" {
+    let files: Vec<File> = [file(' ', 'M', "a"), file('R', ' ', "new"), file(' ', 'M', "b.png")]
+    add_stats(mut files, "3\t1\ta\u{0}2\t0\t\u{0}old\u{0}new\u{0}-\t-\tb.png\u{0}")
+    assert files[0].added == 3 && files[0].removed == 1
+    assert files[1].added == 2
+    assert files[2].added == 0
+}
+
+test "ages are short, and unknown ones are left alone" {
+    assert short_age("3 hours ago") == "3h"
+    assert short_age("1 year, 2 months ago") == "1y"
+    assert short_age("vor 3 Stunden") == "vor 3 Stunden"
+}
+
+test "diff: real line numbers, no noise, and a removed line that looks like a header" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x y b/x y\nindex 1..2 100644\n--- a/x y\n+++ b/x y\n@@ -10,2 +20,2 @@ fn f()\n--- old\n+++ new\n same\ndiff --git a/q b/q\n@@ -0,0 +1 @@\n+é\n")
+    assert v[0].kind == .File && v[0].text == "x y"
+    assert v[1].kind == .Hunk && v[1].text == "fn f()"
+    assert v[2].kind == .Del && v[2].no == 10 && v[2].text == "-- old"
+    assert v[3].kind == .Add && v[3].no == 20 && v[3].text == "++ new"
+    assert v[4].kind == .Same && v[4].no == 21
+    assert v[6].kind == .File && v[6].text == "q"
+    assert v[7].kind == .Add && v[7].no == 1 && v[7].text == "é"
+}
+
+test "one list: the cursor skips headings and tab goes to the next group" {
+    let a: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b")])
+    a.commits = [commit("1", "new", false), commit("2", "old", true)]
+    a.rebuild("")
+    assert a.key() == "fa"
+    let _ = a.on_event(key('k'))
+    assert a.key() == "fa"
+    let _ = a.on_event(key('j'))
+    let _ = a.on_event(key('j'))
+    assert a.key() == "c1"
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    assert a.key() == "c2"
+    let _ = a.on_event(key('G'))
+    assert a.key() == "c2"
+    let _ = a.on_event(key('k'))
+    assert a.key() == "c1"
+    let _ = a.on_event(key('g'))
+    assert a.key() == "fa"
+}
+
+test "seek narrows every group, keeps the selection, and esc clears it" {
+    let a: App = app_with([file(' ', 'M', "src/app.c"), file(' ', 'M', "b")])
+    a.commits = [commit("1", "Fix APP start", true), commit("2", "docs", true)]
+    a.rebuild("")
+    let _ = a.on_event(key('/'))
+    let typed: Vec<u32> = ['a', 'p', 'p']
+    for c in typed { let _ = a.on_event(key(c)) }
+    assert a.rows.len() == 4
+    let _ = a.on_event(key(terminal.KEY_DOWN))
+    assert a.key() == "c1"
+    let _ = a.on_event(key(terminal.KEY_ENTER))
+    assert a.filter == "app"
+    let _ = a.on_event(key(terminal.KEY_ESCAPE))
+    assert a.filter == "" && a.key() == "c1"
+    let _ = a.on_event(key('/'))
+    let _ = a.on_event(key('~'))
+    assert a.rows.is_empty() && a.on_event(key(terminal.KEY_ENTER)) is .None
+    assert a.on_event(key('d')) is .None
+}
+
+test "next step follows the work: conflict, commit, stage, pull, push, clear" {
+    let a: App = app_with([file('U', 'U', "a"), file('M', ' ', "b")])
+    assert a.next_step().0 == "" && a.next_step().1 == "1 conflict to fix"
+    a.files = [file('M', ' ', "b"), file(' ', 'M', "c")]
+    assert a.next_step().0 == "c" && a.next_step().1 == "commit 1 file"
+    a.files = [file(' ', 'M', "c")]
+    assert a.next_step().0 == "a"
+    a.files = []
+    a.head = Head { branch: "m", upstream: "o/m", ahead: 2, behind: 1 }
+    assert a.next_step().0 == "p"
+    a.head.behind = 0
+    assert a.next_step().1 == "push 2 commits"
+    a.head.ahead = 0
+    assert a.next_step().0 == ""
+}
+
+test "space stages a changed file and unstages a staged one" {
+    let a: App = app_with([file(' ', 'M', "a"), file('M', ' ', "b")])
+    let .Run { cmds: one } = a.on_event(key(' ')) else { assert false; return }
+    assert one[0][0] == "add"
+    let _ = a.on_event(key('j'))
+    let .Run { cmds: two } = a.on_event(key(' ')) else { assert false; return }
+    assert two[0][0] == "reset"
+}
+
+test "discard runs only after yes" {
+    let a: App = app_with([file(' ', 'M', "a")])
+    assert a.on_event(key('d')) is .None
+    assert a.on_event(key('x')) is .None
+    assert a.modal is .Confirm { .. }
+    assert a.on_event(key('n')) is .None
+    assert a.modal is .None
+    let _ = a.on_event(key('d'))
+    assert a.on_event(key('y')) is .Run { .. }
+}
+
+test "a commit message is typed, not run as keys" {
+    let a: App = app_with([file('M', ' ', "a")])
+    let _ = a.on_event(key('c'))
+    let typed: Vec<u32> = ['q', 0xE9, 'x', terminal.KEY_BACKSPACE, terminal.KEY_BACKSPACE, 'd']
+    for c in typed { assert a.on_event(key(c)) is .None }
+    let .Foreground { args } = a.on_event(key(terminal.KEY_ENTER)) else { assert false; return }
+    assert args == ["commit", "-m", "qd"]
+}
+
+test "keys in the diff do not touch the selected file" {
+    let a: App = app_with([file(' ', 'M', "a")])
+    let _ = a.on_event(key(terminal.KEY_ENTER))
+    assert a.on_event(key('d')) is .None
+    assert a.modal is .None
+}
+
+test "paint fits every size, and hides escape codes in names" {
+    let a: App = app_with([file(' ', 'M', "d/ev\u{1b}[31mil"), file('?', '?', "日本語.txt")])
+    a.modal = .Input { ask: .Commit, text: "日本語".replace("日", "a long message that does not fit in the box at all, not even close to it ") }
+    a.main = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1 +1 @@\n-const a = \"日本\"\n+const b = 2 // no\n")
+    for size in [(1u64, 1u64), (40u64, 10u64), (89u64, 24u64), (200u64, 60u64)] {
+        for focus in [false, true] {
+            a.in_main = focus
+            a.theme = if focus { light() } else { dark() }
+            let g: terminal.Grid = terminal.new_grid(size.0, size.1)
+            a.paint(mut g)
+        }
+    }
+    let g: terminal.Grid = terminal.new_grid(100, 24)
+    a.modal = .None
+    a.in_main = false
+    a.paint(mut g)
+    let row: str = ""
+    for x in 0..40u64 { row.push(terminal.cell_text(g, x, 2)) }
+    assert row.contains(" ev") && row.contains("○")
+    assert !row.contains("\u{1b}")
+}
+
+test "vim_quote doubles quotes" {
+    assert vim_quote("it's") == "'it''s'"
+}
+
+test "the cursor follows its file when staging reorders the list" {
+    let a: App = app_with([file(' ', 'M', "a"), file('?', '?', "*")])
+    let _ = a.on_event(key('j'))
+    let before: str = a.key()
+    a.files = [file('A', ' ', "*"), file(' ', 'M', "a")]
+    a.rebuild(before)
+    assert a.key() == "f*"
+    a.files = []
+    a.rebuild("f*")
+    assert a.key() == "" && a.on_event(key('j')) is .None
+}
+
+test "stashes: the note first, the branch apart" {
+    let v: Vec<Stash> = parse_stashes("stash@{0}\u{0}On a/b: try: this\nstash@{1}\u{0}WIP on main: 12ab fix\nstash@{2}\u{0}odd\n")
+    assert v[0].subject == "try: this" && v[0].branch == "a/b"
+    assert v[1].subject == "12ab fix" && v[1].branch == "main"
+    assert v[2].subject == "odd" && v[2].branch == ""
+}
+
+test "a list that fits does not scroll, and a longer one keeps the cursor in view" {
+    let a: App = app_with([])
+    for i in 0..12u64 { a.commits.push(commit("$i", "subject $i", i > 1)) }
+    let _ = a.on_event(key('2'))
+    let _ = a.on_event(key('G'))
+    let tall: terminal.Grid = terminal.new_grid(100, 24)
+    a.paint(mut tall)
+    assert terminal.cell_text(tall, 2, 1) == "9"
+    let short: terminal.Grid = terminal.new_grid(100, 12)
+    a.paint(mut short)
+    assert terminal.cell_text(short, 0, 10) == "▌"
+}
+
+test "titles: the type and scope come apart, and other titles stay whole" {
+    let t: Title = parse_title("fix(map)!: use a: b")
+    assert t.kind == "fix" && t.scope == "map" && t.text == "use a: b"
+    assert parse_title("chore: x").scope == ""
+    assert parse_title("Note: x").text == "Note: x" && parse_title("Note: x").kind == ""
+    assert parse_title("Merge branch 'fix/a' into 'dev'").text == "fix/a → dev"
+    assert parse_title("Merge remote-tracking branch 'origin/dev' into b").text == "origin/dev → b"
+    assert parse_title("Merge pull request #1 from a/b").text == "pull request #1 from a/b"
+}
+
+test "work shows the latest pushed commits, history all of them by day, and seek finds the rest" {
+    let a: App = app_with([])
+    a.commits.push(commit("new", "mine", false))
+    for i in 0..20u64 { a.commits.push(commit("$i", "subject $i", true)) }
+    a.commits[20].age = "3 weeks ago"
+    a.rebuild("")
+    assert a.rows.len() == 2 + 1 + LATEST
+    let _ = a.on_event(key('/'))
+    let typed: Vec<u32> = ['t', ' ', '1', '9']
+    for c in typed { let _ = a.on_event(key(c)) }
+    assert a.key() == "c19"
+    let _ = a.on_event(key(terminal.KEY_ESCAPE))
+    let _ = a.on_event(key('2'))
+    assert a.rows.len() == 21 + 2
+    let _ = a.on_event(key(terminal.KEY_TAB))
+    assert a.key() == "c19"
+    let _ = a.on_event(key(terminal.KEY_ESCAPE))
+    assert a.view == .Work
+}
+
+test "code is coloured by its language, and each side keeps its own state" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1,2 +1,1 @@\n-/* open\n+const a = 1\n-end */\n")
+    assert v[1].spans[0].tone == .Comment
+    assert v[2].spans[0].tone == .Keyword
+    assert v[3].spans[0].tone == .Comment
+}
+
+test "changed words: only what differs, on whole characters" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1,2 +1,2 @@\n-let size = 5000\n-aé1\n+let size = 10_000\n+aè1\n")
+    assert v[0].no == 2 && v[0].removed == 2
+    assert v[1].text[v[1].from..v[1].to] == "5"
+    assert v[3].text[v[3].from..v[3].to] == "10_"
+    assert v[2].text[v[2].from..v[2].to] == "é" && v[4].text[v[4].from..v[4].to] == "è"
+}
+
+test "palette: only what works on the selection, found by typing, run by enter" {
+    let a: App = app_with([file(' ', 'M', "a")])
+    let _ = a.on_event(key('?'))
+    assert a.palette("revert").is_empty()
+    let typed: Vec<u32> = ['e', 'd', 'i', 't', ' ', 't']
+    for c in typed { let _ = a.on_event(key(c)) }
+    assert a.on_event(key(terminal.KEY_ENTER)) is .Edit { .. }
+    assert a.modal is .None
+}
+
+test "mouse: a click selects, a click on the circle stages, a click outside closes a dialog" {
+    let a: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b")])
+    let g: terminal.Grid = terminal.new_grid(100, 24)
+    a.paint(mut g)
+    // The heading is on line 1, so the second file is on line 3.
+    let click = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 20, row: 3, mods: 0 }
+    assert a.on_event(click) is .None
+    assert a.key() == "fb"
+    assert a.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 2, row: 2, mods: 0 }) is .Run { .. }
+    assert a.key() == "fa"
+    let _ = a.on_event(key('d'))
+    a.paint(mut g)
+    assert a.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 0, row: 0, mods: 0 }) is .None
+    assert a.modal is .None
+}
+
+test "graph: lanes are drawn with lines, and a commit shows its branch and title" {
+    let a: App = app_with([])
+    a.main = [DiffLine { kind: .Graph, text: "|\\" }, DiffLine { kind: .Graph, text: "* \u{1f}abc\u{1f}HEAD -> main\u{1f}fix(ui): x\u{1f}3 days ago" }]
+    let g: terminal.Grid = terminal.new_grid(120, 24)
+    a.paint(mut g)
+    let rows: [str; 2] = ["", ""]
+    for y in 0..2u64 { for x in a.main_x..120u64 { rows[y] = "${rows[y]}${terminal.cell_text(g, x, 1 + y)}" } }
+    assert rows[0].contains("│╲")
+    assert rows[1].contains("● abc  main  fix ui x") && rows[1].contains("3d")
+}
+
+test "side by side: changes sit beside each other, the rest is on both sides" {
+    let a: App = app_with([file(' ', 'M', "x.ts")])
+    a.main = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1,4 +1,5 @@\n one\n-old1\n-old2\n+new1\n+new2\n+new3\n end\n")
+    let p: Vec<Pair> = side_by_side(a.main)
+    // The file, `one`, three rows of changes, `end`.
+    assert p.len() == 6
+    assert p[2].left == .Some(2) && p[2].right == .Some(4)
+    assert p[4].left is .None && p[4].right == .Some(6)
+    assert a.main[7].other == 4 && a.main[7].no == 5
+
+    let _ = a.on_event(key('l'))
+    let g: terminal.Grid = terminal.new_grid(120, 24)
+    a.paint(mut g)
+    let row: str = ""
+    for x in 0..120u64 { row = "$row${terminal.cell_text(g, x, 3)}" }
+    assert row.contains("old1") && row.contains("new1")
+    // The old side goes on right after its two lines, beside the third new one.
+    row = ""
+    for x in 0..120u64 { row = "$row${terminal.cell_text(g, x, 5)}" }
+    assert row.contains(" end ") && row.contains("new3")
+    // Too narrow for two sides: one column again.
+    let small: terminal.Grid = terminal.new_grid(60, 24)
+    a.paint(mut small)
+    assert a.laid == .One
+}
+
+test "side by side keeps your place" {
+    let a: App = app_with([file(' ', 'M', "x")])
+    let text: str = "diff --git a/x b/x\n@@ -1,60 +1,60 @@\n"
+    for i in 0..30u64 { text = "$text-old$i\n+new$i\n same$i\n" }
+    a.main = parse_diff(text)
+    a.in_main = true
+    a.style = .One
+    let g: terminal.Grid = terminal.new_grid(120, 24)
+    a.paint(mut g)
+    a.scroll_by(30)
+    let top: str = a.main[a.scroll].text.clone()
+    a.style = .Sides
+    a.paint(mut g)
+    assert a.main[a.pairs[a.scroll].left ?? 0].text == top
+    a.style = .One
+    a.paint(mut g)
+    assert a.main[a.scroll].text == top
+}
+
+test "every style keeps your place, and v chooses one" {
+    let a: App = app_with([file(' ', 'M', "x")])
+    let text: str = "diff --git a/x b/x\n@@ -1,90 +1,90 @@\n"
+    for i in 0..30u64 { text = "$text-old$i\n+new$i\n same$i\n" }
+    a.main = parse_diff(text)
+    a.main_own = a.main.len()
+    a.in_main = true
+    let g: terminal.Grid = terminal.new_grid(200, 24)
+    a.paint(mut g)
+    for i in 0..30u64 { a.scroll_by(1) }
+    for style in [Style.Margin, Style.Seam, Style.One, Style.Sides, Style.Margin, Style.One] {
+        let row: u64 = a.scroll
+        let line: u64 = if a.laid == .One { row } else { a.pairs[row].left ?? 0 }
+        a.style = style
+        a.paint(mut g)
+        assert a.laid == style
+        let now: u64 = if style == .One { a.scroll } else { a.pairs[a.scroll].left ?? 0 }
+        assert now <= line + 2 && line <= now + 2
+    }
+    // It shows at once, escape goes back, and enter keeps it.
+    a.style = .Sides
+    let _ = a.on_event(key('v'))
+    let _ = a.on_event(key('j'))
+    a.paint(mut g)
+    assert a.laid == .Margin && grid_text(g).contains("Style of diffs")
+    let _ = a.on_event(key(terminal.KEY_ESCAPE))
+    assert a.style == .Sides && a.modal is .None
+    let _ = a.on_event(key('v'))
+    let _ = a.on_event(key('k'))
+    assert a.style == .One
+    assert a.on_event(key(terminal.KEY_ENTER)) is .Keep
+    assert a.style == .One && a.modal is .None
+    let _ = a.on_event(key('v'))
+    assert a.on_event(key('3')) is .Keep && a.style == .Seam
+}
+
+fn grid_text(g: terminal.Grid) -> str {
+    let all: str = ""
+    for y in 0..g.rows { for x in 0..g.cols { all.push(terminal.cell_text(g, x, y)) }; all.push("\n") }
+    all
+}
+
+/// Every line of `text` is on screen exactly as often as it is in the diff, whatever the style.
+test "no style hides or repeats a changed line" {
+    let whole: str = "diff --git a/x b/x\n@@ -1,40 +1,40 @@\n ctx0\n-del1\n-del2\n ctx1\n ctx2\n ctx3\n-old1\n-old2\n-old3\n-old4\n-old5\n+new1\n ctx4\n-gone1\n-gone2\n-gone3\n ctx5\n+more1\n+more2\n ctx6\n-was1\n+now1\n+now2\n ctx7\n"
+    for style in STYLES {
+        for cols in [135u64, 200, 400] {
+            let a: App = app_with([file(' ', 'M', "x")])
+            a.main = parse_diff(whole)
+            a.in_main = true
+            a.style = style
+            let g: terminal.Grid = terminal.new_grid(cols, 50)
+            a.paint(mut g)
+            assert a.laid == style
+            let seen: str = grid_text(g)
+            for word in ["del1", "del2", "old1", "old2", "old3", "old4", "old5", "new1", "gone1", "gone2", "gone3", "more1", "more2", "was1", "now1", "now2"] {
+                assert seen.split(word).len() == 2
+            }
+            for c in a.changes { assert c.rows > 0 && c.row + c.rows <= a.main_rows() }
+        }
+    }
+}
+
+test "the margin: old code is beside its change, and never beside the next one" {
+    let v: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,20 +1,20 @@\n a\n-d1\n-d2\n b\n c\n-o1\n-o2\n-o3\n+n1\n e\n-g1\n-g2\n f\n")
+    let all: Vec<Change> = changes(v)
+    let rows: str = ""
+    for p in with_margin(v, mut all) {
+        let text: str = ""
+        if p.right is .Some(k) { text.push(v[k].text) }
+        if p.left != p.right { if p.left is .Some(k) { text.push("|${v[k].text}") } }
+        rows.push("$text,")
+    }
+    // Two removed lines beside b and c; three old ones for one new, so one has its own row; two removed
+    // ones with room for one only, which are not in the margin.
+    assert rows == "x,a,b|d1,c|d2,n1|o1,e|o2,|o3,|g1,|g2,f,"
+    assert all[0].row == 2 && all[0].rows == 2 && all[1].row == 4 && all[1].rows == 3 && all[2].row == 7 && all[2].rows == 2
+}
+
+test "the list is as wide in every style" {
+    for cols in [90u64, 120, 144, 145, 200, 404] {
+        let a: App = app_with([file(' ', 'M', "x")])
+        let g: terminal.Grid = terminal.new_grid(cols, 24)
+        a.paint(mut g)
+        let at: u64 = a.main_x
+        for style in STYLES {
+            a.style = style
+            a.paint(mut g)
+            assert a.main_x == at
+        }
+    }
+}
+
+test "a line of code that is cut always says so" {
+    let a: App = app_with([])
+    a.main = parse_diff("diff --git a/x.ts b/x.ts\n@@ -0,0 +1 @@\n+f(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)\n")
+    a.in_main = true
+    for w in 40..58u64 {
+        let g: terminal.Grid = terminal.new_grid(w, 12)
+        a.paint(mut g)
+        assert terminal.cell_text(g, w - 3, 2) == "…"
+    }
+}
+
+test "one change: the patch has only it, at the exact line, with git's own bytes" {
+    let diff: str = "diff --git a/x y b/x y\n--- a/x y\t\n+++ b/x y\t\n@@ -2,0 +3 @@\n+-- new\r\n@@ -9 +10,0 @@\n-\tend\n\\ No newline at end of file\n"
+    let head: str = "diff --git a/x y b/x y\n--- a/x y\t\n+++ b/x y\t\n"
+    assert pick_patch(diff, Pick { path: "x y", staged: false, at: 3, lines: ["+-- new"] }) == .Some("$head@@ -2,0 +3,1 @@\n+-- new\r\n")
+    // It starts where the line is, although the diff says 10 because of the change above.
+    assert pick_patch(diff, Pick { path: "x y", staged: false, at: 11, lines: ["-    end"] }) == .Some("$head@@ -9,1 +9,0 @@\n-\tend\n\\ No newline at end of file\n")
+    assert pick_patch(diff, Pick { path: "x y", staged: false, at: 3, lines: ["+-- other"] }) is .None
+    assert pick_patch(diff, Pick { path: "x y", staged: false, at: 4, lines: ["+-- new"] }) is .None
+}
+
+test "a partly staged file shows one diff, unless a staged line was edited again" {
+    let all: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,4 @@\n+a\n one\n-two\n+2\n three\n")
+    let staged: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n")
+    let unstaged: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,4 @@\n+a\n one\n 2\n three\n")
+    assert mark_staged(mut all, staged, unstaged)
+    assert !all[1].staged && all[3].staged && all[4].staged
+    let again: Vec<DiffLine> = parse_diff("diff --git a/x b/x\n@@ -1,3 +1,3 @@\n one\n-2\n+second\n three\n")
+    assert !mark_staged(mut all, staged, again)
+}
+
+test "changes: the keys go through them and on to the next file, and space stages one" {
+    let a: App = app_with([file(' ', 'M', "a"), file(' ', 'M', "b")])
+    a.main = parse_diff("diff --git a/a b/a\n@@ -1,3 +1,4 @@\n-1\n+one\n 2\n 3\n+4\n")
+    for i in 0..a.main.len() { a.main[i].owner = .Some(0) }
+    a.main_own = a.main.len()
+    let g: terminal.Grid = terminal.new_grid(120, 24)
+    a.paint(mut g)
+    let _ = a.on_event(key(']'))
+    assert a.in_main && a.cur == 0
+    let _ = a.on_event(key(']'))
+    assert a.cur == 1
+    let .Stage { pick } = a.on_event(key(' ')) else { assert false; return }
+    assert pick.path == "a" && !pick.staged && pick.at == 4 && pick.lines.len() == 1 && pick.lines[0] == "+4"
+    let _ = a.on_event(key(']'))
+    assert a.key() == "fb"
+    let _ = a.on_event(key('['))
+    assert a.key() == "fa" && a.from_end
+    // A file that is gone is staged whole.
+    a.files[0].y = 'D'
+    assert a.on_event(key(' ')) is .Run { .. }
+}
+
+fn merged() -> App {
+    let a: App = app_with([File { x: 'U', y: 'U', path: "x.ts", orig: "" }])
+    let text: str = "top\n<<<<<<< HEAD\nours\n=======\ntheirs\nmore\n>>>>>>> feat\nend\nadded\n<<<<<<< HEAD\n=======\nb\n>>>>>>> feat\n"
+    let .Some(m) = merge_of("x.ts", Versions { text, ours: "top\nours\nend\n", theirs: "top\ntheirs\nmore\nend\nadded\nb\n" }) else { return a }
+    a.main = [DiffLine { kind: .Title, text: "Conflict" }]
+    a.main_own = 1
+    a.add_merge(m)
+    a
+}
+
+test "merge: the sides line up, and only the blocks are replaced" {
+    let a: App = merged()
+    let m: Merge = a.merges[0].clone()
+    assert m.ours == "HEAD" && m.theirs == "feat" && m.picks.len() == 2
+    // top, conflict, end, what they added, conflict
+    assert m.parts.len() == 5
+    assert m.parts[3].from_theirs && !m.parts[3].from_ours && m.parts[3].left.len() == 0
+    assert m.result() == m.text
+    m.pick(0, "t")
+    m.pick(0, "o")
+    m.pick(1, "x")
+    assert m.open() == 0 && m.result() == "top\ntheirs\nmore\nours\nend\nadded\n"
+    m.pick(0, "t")
+    m.pick(1, "t")
+    assert m.result() == "top\nours\nend\nadded\nb\n"
+}
+
+test "merge: text that looks like a marker is not guessed at" {
+    assert find_blocks(["<<<<<<< a", "Title", "=======", "=======", "x", ">>>>>>> b"]) is .None
+    assert find_blocks(["<<<<<<< a", "x", "======="]) is .None
+    assert find_blocks(["Title", "======="]) is .None
+    let .Some(v) = find_blocks(["<<<<<<< a", "x", "||||||| base", "y", "=======", "z", ">>>>>>> b"]) else { assert false; return }
+    assert v[0].ours.to == 2 && v[0].theirs.from == 5
+}
+
+test "merge: keys take sides, space saves only when all are settled, and quitting asks first" {
+    let a: App = merged()
+    let _ = a.on_event(key('l'))
+    let g: terminal.Grid = terminal.new_grid(160, 30)
+    a.paint(mut g)
+    assert a.merged && a.changes.len() == 2
+    let _ = a.on_event(key('o'))
+    assert a.on_event(key(' ')) is .None
+    assert a.cur == 1
+    assert a.on_event(key('q')) is .None
+    assert a.modal is .Confirm { .. }
+    let _ = a.on_event(key('n'))
+    let _ = a.on_event(key('t'))
+    let .Settle { file } = a.on_event(key(' ')) else { assert false; return }
+    assert file.text == "top\nours\nend\nadded\nb\n"
+    // Too narrow for three columns: no picking blind.
+    let small: terminal.Grid = terminal.new_grid(90, 30)
+    a.paint(mut small)
+    let _ = a.on_event(key('x'))
+    assert a.merges[0].picks[1] == "t"
+}
+
+test "equal lines: a shortest edit, in order" {
+    let .Some(v) = equal_lines(["a", "b", "c", "a", "b", "b", "a"], ["c", "b", "a", "b", "a", "c"]) else { assert false; return }
+    assert v.len() == 4
+    for i in 1..v.len() { assert v[i].0 > v[i - 1].0 && v[i].1 > v[i - 1].1 }
+}
+
+test "slide: no side has gaps, and both line up at the top of the screen" {
+    // Rows 2..5 are only on side 1, and of rows 7..11 side 0 has all and side 1 has one.
+    let bands: Vec<Band> = [Band { row: 2, rows: 3, lens: [0, 3, 0] }, Band { row: 7, rows: 4, lens: [4, 1, 0] }]
+    let has: [Vec<u64>; 2] = [[0, 1, 5, 6, 7, 8, 9, 10, 11, 12], [0, 1, 2, 3, 4, 5, 6, 7, 11, 12]]
+    for top in 0..13u64 {
+        for side in 0..2u64 {
+            let before: Option<u64> = .None
+            for row in has[side] {
+                let at: u64 = slide(bands, side, top, row)
+                if before is .Some(b) { assert at == b + 1 }
+                if row == top { assert at == top }
+                // What is above the top stays above it, and what is below it stays below.
+                assert (row < top) == (at < top)
+                before = .Some(at)
+            }
+        }
+    }
+}
+
+test "side by side: every place in a diff can be drawn, and the selected change stays together" {
+    let a: App = app_with([file(' ', 'M', "x")])
+    let text: str = "diff --git a/x b/x\n@@ -1,40 +1,90 @@\n+first\n same\n"
+    for i in 0..45u64 { text = "$text+long$i\n" }
+    text = "$text one\n-gone1\n-gone2\n two\n-old\n+new\n next\n"
+    for i in 0..30u64 { text = "$text-cut$i\n" }
+    a.main = parse_diff("$text three\n@@ -90,2 +99,1 @@\n-last\n end\n")
+    a.main_own = a.main.len()
+    a.in_main = true
+    for size in [(120u64, 24u64), (104u64, 60u64), (200u64, 12u64)] {
+        let g: terminal.Grid = terminal.new_grid(size.0, size.1)
+        a.paint(mut g)
+        // The fourth one is `old`, now `new`, after 45 lines that only one side has.
+        let old: Vec<u64> = []
+        let new: Vec<u64> = []
+        let at_end: bool = false
+        for n in 0..a.changes.len() {
+            a.cur = n
+            a.reveal = true
+            a.paint(mut g)
+            if n != 3 { continue }
+            for y in 0..size.1 {
+                let row: str = ""
+                for x in 0..size.0 { row = "$row${terminal.cell_text(g, x, y)}" }
+                if row.contains(" old ") { old.push(y) }
+                if row.contains(" new ") { new.push(y) }
+            }
+            at_end = a.scroll + a.page >= a.main_rows()
+        }
+        assert old.len() == 1 && new.len() == 1
+        // At the end of the diff there may be nothing left to scroll that would bring them closer.
+        let far: u64 = a.page / (if at_end { 3 } else { 4 })
+        assert new[0] <= old[0] + far && old[0] <= new[0] + far
+        for at in 0..a.main_rows() {
+            a.scroll = at
+            a.paint(mut g)
+        }
+    }
+}
+
+test "bend: a line that goes up or down to a change has no holes" {
+    let shapes: Vec<(str, u64)> = shapes(true)
+    for d in 1..12u64 {
+        for flip in 0..4u64 {
+            let up: bool = flip % 2 == 1
+            let (line, row): (Range, Range) = if up { (Range { from: d + 1, to: d + 1 }, Range { from: 0, to: 1 }) } else { (Range { from: 0, to: 0 }, Range { from: d, to: d + 1 }) }
+            let link: Link = if flip < 2 { Link { l: line, h: row, tint: 0 } } else { Link { l: row, h: line, tint: 0 } }
+            let (top, bottom): (u64, u64) = (0, 0)
+            for n in 0..8 * BEND {
+                let (a, b) = link.edges(n)
+                assert b > a
+                // It touches the eighth before it.
+                assert n == 0 || (a <= bottom && b >= top)
+                // Only next to its point is it thinner than a row.
+                if n >= 8 && n < 8 * BEND - 8 { assert b >= a + 48 }
+                top = a
+                bottom = b
+            }
+            for k in 0..BEND {
+                for r in 0..d + 2 {
+                    let dots: u64 = 0
+                    for n in 0..8u64 { let (a, b) = link.edges(8 * k + n); for i in 0..8u64 { let y: u64 = 48 * r + 3 * (2 * i + 1); if y >= a && y < b { dots |= 1u64 << (8 * i + n) } } }
+                    let (_, _, wrong) = closest(shapes, dots)
+                    // The point has no character of its own, the rest has.
+                    assert wrong <= if k == 0 || k == BEND - 1 { 20 } else { 0 }
+                }
+            }
+        }
+    }
+}
+
+test "fetch: runs in the background, and asks for the terminal after it failed" {
+    let a: App = app_with([file(' ', 'M', "a")])
+    assert a.on_event(key('f')) is .Fetch
+    // One that started by itself says how it went once someone asks for it.
+    a.asked = false
+    a.fetching = true
+    assert a.on_event(key('f')) is .None && a.asked
+    let g: terminal.Grid = terminal.new_grid(120, 24)
+    let seen: Vec<str> = []
+    for step in 0..6u64 {
+        a.spin = step
+        a.paint(mut g)
+        let row: str = ""
+        for x in 0..40u64 { row.push(terminal.cell_text(g, x, 23)) }
+        assert row.contains(" Fetching ") && row.contains("space")
+        if !seen.contains(row) { seen.push(row) }
+    }
+    assert seen.len() == 6
+    a.fetching = false
+    a.by_hand = true
+    assert a.on_event(key('f')) is .Foreground { .. }
+    assert a.on_event(key('f')) is .Fetch
+}
+
+test "nvim: the size of a cell is only taken as it should be" {
+    assert cell_in_nvim("8x17").w == 8 && cell_in_nvim("8x17").h == 17
+    for s in ["", "8", "x", "0x17", "8x17x1", "ax9", "9999x9"] { assert cell_in_nvim(s).w == 0 }
+}
+
+test "bend: every piece is a character that fits exactly, so there are no steps" {
+    let shapes: Vec<(str, u64)> = shapes(true)
+    for s in shapes { assert std.text.str_width(s.0) == 1 }
+    for d in 0..14u64 {
+        for size in 1..4u64 {
+            for up in [false, true] {
+                let (low, high) = (Range { from: d, to: d + size }, Range { from: 0, to: size })
+                let link: Link = if up { Link { l: low, h: high, tint: 0 } } else { Link { l: high, h: low, tint: 0 } }
+                for k in 0..BEND {
+                    for row in 0..d + size {
+                        let dots: u64 = 0
+                        for n in 0..8u64 {
+                            let (a, b) = link.edges(8 * k + n)
+                            // Never thinner than a row.
+                            assert b >= a + 48
+                            for i in 0..8u64 {
+                                let y: u64 = 48 * row + 3 * (2 * i + 1)
+                                if y >= a && y < b { dots |= 1u64 << (8 * i + n) }
+                            }
+                        }
+                        let (_, _, wrong) = closest(shapes, dots)
+                        assert wrong == 0
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "context: a long addition keeps what fills the other side, the rest is as usual" {
+    let text: str = "diff --git a/x b/x\n@@ -1,60 +1,71 @@\n"
+    for i in 1..11u64 { text = "$text line$i\n" }
+    text = "$text-old\n+new\n"
+    for i in 12..31u64 { text = "$text line$i\n" }
+    for i in 0..10u64 { text = "$text+more$i\n" }
+    for i in 31..60u64 { text = "$text line$i\n" }
+    let all: Vec<DiffLine> = parse_diff(text)
+    let v: Vec<DiffLine> = trim_context(all, 20)
+    // The file, 3 lines hidden above, 3 before and after `old`, a fold, 3 before the ten, 20 after.
+    assert changes(v).len() == 2
+    assert v[1].kind == .Hunk && v[1].text == "line7"
+    assert v[2].text == "line8" && v[5].text == "old" && v[9].text == "line14"
+    assert v[10].kind == .Hunk && v[10].text == "line27"
+    assert v[11].text == "line28" && v[11].no == 28
+    assert v.len() == 14 + 10 + 20 && v[v.len() - 1].text == "line50"
+    // Nothing leaves a hole on a screen this high.
+    assert trim_context(all, 80).len() == 14 + 10 + 3
+}
+
+test "side by side: a new file has the whole width" {
+    let a: App = app_with([file('?', '?', "x")])
+    a.main = parse_diff("diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,2 @@\n+one\n+two\n")
+    a.in_main = true
+    let g: terminal.Grid = terminal.new_grid(160, 24)
+    a.paint(mut g)
+    assert a.laid == .Sides
+    let row: str = ""
+    for x in 0..30u64 { row = "$row${terminal.cell_text(g, x, 3)}" }
+    assert row.contains("two")
+}
+
+test "picture: a link is one smooth piece that meets the lines on both sides" {
+    let (cw, ch): (u64, u64) = (8, 17)
+    let w: u64 = BEND * cw
+    for size in [(0u64, 1u64), (0u64, 8u64), (1u64, 1u64), (2u64, 2u64), (1u64, 6u64)] {
+        for d in [0u64, 1u64, 3u64, 9u64, 30u64] {
+            for up in [false, true] {
+                let (near, far) = (Range { from: 2, to: 2 + size.0 }, Range { from: 2 + d, to: 2 + d + size.1 })
+                let link: Link = if up { Link { l: far, h: near, tint: 0x102030 } } else { Link { l: near, h: far, tint: 0x102030 } }
+                let s: Strip = Strip { x: 0, y: 0, rows: 45, scroll: 0, links: [link] }
+                let px: Vec<u8> = s.pixels(cw, ch, [])
+                let (first, last): (u64, u64) = (0, 0)
+                for x in 0..w {
+                    // The rows of this column with colour, which have no gap and touch those before.
+                    let (from, to, rows): (u64, u64, u64) = (45 * ch, 0, 0)
+                    for y in 0..45 * ch { if px[4 * (y * w + x) + 3] > 0 { from = std.num.min<u64>(from, y); to = y + 1; rows += 1 } }
+                    assert rows > 0 && rows == to - from
+                    assert x == 0 || (from <= last && to >= first)
+                    // At the sides it is as high as the lines there, give or take the start of a steep bend.
+                    if x == 0 || x == w - 1 {
+                        let side: Range = if x == 0 { link.l } else { link.h }
+                        assert from + 3 >= side.from * ch && from <= side.from * ch + 3
+                        if side.len() > 0 { assert to + 3 >= side.to * ch && to <= side.to * ch + 3 }
+                    }
+                    first = from
+                    last = to
+                }
+            }
+        }
+    }
+}
+
+test "picture: a long bend is faint in the middle, a short one is not, and the thin line passes the numbers" {
+    // How strong the strongest pixel of each row is.
+    let w: u64 = 8 * (5 + BEND + 8)
+    for far in [3u64, 30] {
+        let link: Link = Link { l: Range { from: 2, to: 2 }, h: Range { from: 2 + far, to: 4 + far }, tint: 0x40C080 }
+        let s: Strip = Strip { x: 0, y: 0, rows: 40, scroll: 0, links: [link], before: 5, after: 8 }
+        let px: Vec<u8> = s.pixels(8, 17, [])
+        let most: Vec<u64> = []
+        for y in 0..40 * 17u64 {
+            let top: u64 = 0
+            for x in 40..40 + 8 * BEND { top = std.num.max<u64>(top, px[4 * (y * w + x) + 3].to_u64()) }
+            most.push(top)
+        }
+        // Strong at both ends.
+        assert most[2 * 17 + 1] > 240 && most[(3 + far) * 17] > 240
+        let middle: u64 = most[(2 + far / 2) * 17 + 8]
+        assert if far == 3 { middle > 200 } else { middle > 30 && middle < 100 }
+        // The line of the empty side goes on to the left edge, and only there.
+        for x in 0..40u64 { assert px[4 * ((2 * 17 + 1) * w + x) + 3] == 255 && px[4 * ((2 * 17 + 8) * w + x) + 3] == 0 }
+        for x in w - 64..w { assert px[4 * ((3 + far) * 17 * w + x) + 3] == 0 }
+    }
+}
+
+test "picture: what covers a strip stays open, and it is sent once" {
+    let a: App = app_with([file(' ', 'M', "a")])
+    let shown: str = ""
+    assert a.pictures(mut shown) == ""
+    a.cell = Cell { w: 8, h: 17 }
+    let row: Range = Range { from: 5, to: 8 }
+    a.strips = [Strip { x: 10, y: 1, rows: 6, scroll: 4, links: [Link { l: row, h: row, tint: 0xFF8040 }] }]
+    a.over = [Rect { x: 0, y: 3, w: 12, h: 1 }]
+    let px: Vec<u8> = a.strips[0].pixels(8, 17, a.over)
+    // Row 5 is on the second row of the strip. The third is covered for two cells.
+    assert px[4 * (16 * 40 + 0) + 3] == 0 && px[4 * (17 * 40 + 0) + 3] == 255
+    assert px[4 * (17 * 40 + 0)] == 0xFF && px[4 * (17 * 40 + 0) + 1] == 0x80 && px[4 * (17 * 40 + 0) + 2] == 0x40
+    assert px[4 * (40 * 40 + 15) + 3] == 0 && px[4 * (40 * 40 + 16) + 3] == 255
+    let sent: str = a.pictures(mut shown)
+    assert sent.contains("[2;11H") && sent.contains("s=80,v=204,c=5,r=6,") && sent.contains(wipe(1))
+    assert a.pictures(mut shown) == ""
+    a.strips.clear()
+    assert a.pictures(mut shown).contains(wipe(0))
+}
+
+test "side by side: no side is empty at the top, wherever one scrolls" {
+    // A long addition 3 lines into the hunk, then a long removal, then another addition.
+    let text: str = "diff --git a/x b/x\n@@ -100,143 +100,133 @@\n"
+    for part in [(" ", 3u64), ("+", 60u64), (" ", 40u64), ("-", 50u64), (" ", 40u64), ("+", 40u64), (" ", 10u64)] {
+        for i in 0..part.1 { text = "$text${part.0}line$i\n" }
+    }
+    let a: App = app_with([file(' ', 'M', "x")])
+    a.main = parse_diff(text)
+    a.in_main = true
+    a.cols = 160
+    a.page = 30
+    a.lay_out(.Sides)
+    let bands: Vec<Band> = []
+    for c in a.changes { bands.push(Band { row: c.row, rows: c.rows, lens: [c.mid - c.from, c.to - c.mid, c.to - c.mid] }) }
+    assert bands.len() == 3
+    // The rows of the hunk start after the file and the fold.
+    let from: u64 = 2
+    let before: [u64; 2] = [from, from]
+    let last: u64 = a.main_rows() - a.page
+    for s in from..last + 1 {
+        a.scroll = s
+        let top: u64 = a.level(bands, from)
+        for side in 0..2u64 {
+            let first: u64 = slide(bands, side, top, from)
+            assert first <= s
+            // How far this side has come. It never goes back.
+            let come: u64 = s - first
+            assert s == from || come + from >= before[side]
+            // Nor does it leap.
+            assert come + from <= before[side] + 2
+            before[side] = come + from
+        }
+    }
+}

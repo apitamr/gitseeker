@@ -1,0 +1,752 @@
+/// What is on screen, and what each key does. No I/O: `on_event` returns the work to do.
+namespace gitseeker
+
+pub enum Act {
+    None,
+    Quit,
+    Refresh,
+    Fetch,
+    /// Quick commands run in the background, in order, up to the first failure.
+    Run { cmds: Vec<Vec<str>> },
+    /// Stage or unstage one change of a file.
+    Stage { pick: Pick },
+    /// A command that may ask for a password, run hooks or open an editor: it gets the terminal.
+    Foreground { args: Vec<str> },
+    Edit { path: str },
+    /// Remember the style of diffs.
+    Keep,
+    /// Write a conflicted file that is settled, and stage it.
+    Settle { file: Settled },
+}
+
+@derive(Copy, Eq)
+pub enum Ask { Commit, Branch, Stash, Seek }
+
+pub enum Modal {
+    None,
+    /// Every command that works on the selected item, narrowed by `text`.
+    Palette { text: str, at: u64 },
+    Input { ask: Ask, text: str },
+    Confirm { question: str, act: Act },
+    /// The styles of diffs. Each shows as soon as it is selected, and `was` is what escape goes back to.
+    Styles { was: Style },
+}
+
+/// How a diff is laid out: in one column; with the old file beside the new one; the new file, with the
+/// old code in the margin; or in one column that splits where lines were edited.
+@derive(Copy, Eq)
+pub enum Style { One, Sides, Margin, Seam }
+
+const STYLES: [Style; 4] = [Style.Sides, Style.Margin, Style.Seam, Style.One]
+
+pub fn Style.name(s: Style) -> str { match s { .One => "One column", .Sides => "Side by side", .Margin => "Margin", .Seam => "Seam" } }
+
+fn Style.about(s: Style) -> str {
+    match s {
+        .One => "old lines above the new ones",
+        .Sides => "both files, with bends between them",
+        .Margin => "the new file, old code at the side",
+        .Seam => "one column, splits where edited",
+    }
+}
+
+/// How many columns it takes.
+pub fn Style.needs(s: Style) -> u64 { match s { .One => 0, .Sides | .Seam => SIDE_COLS, .Margin => MARGIN_COLS } }
+
+/// Work is what needs you now; the other two are for looking things up.
+@derive(Copy, Eq)
+pub enum View { Work, History, Branches }
+
+/// Commits already pushed that Work shows, for context.
+const LATEST: u64 = 5
+
+@derive(Copy, Eq)
+pub enum Kind { Heading, File, Stash, Commit, Branch }
+
+/// A line of the list: a heading with its `label` and `i` items (0 when that says nothing), or item
+/// `i` of its kind.
+pub struct Row { kind: Kind, i: u64 = 0, label: str = "" }
+
+/// What a click does: press a key, select a row, select it and press space, stage a change, or
+/// take a side of a conflict.
+@derive(Copy)
+pub enum Click { Key { code: u32 }, Row { i: u64 }, Toggle { i: u64 }, Change { i: u64 }, Pick { i: u64, ours: bool } }
+
+/// Screen cells `x0..x1` of line `y` that can be clicked.
+@derive(Copy)
+pub struct Hit { x0: u64, x1: u64, y: u64, click: Click }
+
+pub struct App {
+    root: str,
+    head: Head = Head {},
+    files: Vec<File> = [],
+    stashes: Vec<Stash> = [],
+    /// Commits no remote has come first.
+    commits: Vec<Commit> = [],
+    branches: Vec<Branch> = [],
+    view: View = View.Work,
+    rows: Vec<Row> = [],
+    at: u64 = 0,
+    filter: str = "",
+    /// The diff has the focus instead of the list.
+    in_main: bool = false,
+    main: Vec<DiffLine> = [],
+    /// Where the selected item ends in `main`; the files after it follow.
+    main_own: u64 = 0,
+    theme: Theme = dark(),
+    /// Set while drawing: what can be clicked, and the first column of the diff.
+    hits: Vec<Hit> = [],
+    main_x: u64 = 0,
+    /// The terminal has slanted blocks, so changes can bend without steps.
+    slants: bool = false,
+    /// Set if the terminal shows pictures. Changes then bend in those: `strips` is what drawing left for
+    /// them, and `over` what covers them.
+    cell: Cell = Cell {},
+    strips: Vec<Strip> = [],
+    over: Vec<Rect> = [],
+    scroll: u64 = 0,
+    /// How many lines it takes to fill a side, or 0 in one column. It stays as it is while a diff is
+    /// shown, since it decides which lines are in it.
+    fill: u64 = 0,
+    /// The longest line of code in the diff, in bytes, and the longest removed one.
+    longest: u64 = 0,
+    longest_old: u64 = 0,
+    /// The style that is wanted, and the one that the window has room for. Except in one column `pairs`
+    /// has its rows, and `scroll` counts those instead of the lines of `main`.
+    style: Style = Style.Sides,
+    laid: Style = Style.One,
+    pairs: Vec<Pair> = [],
+    /// The conflicted files seen so far, with what was picked in them, and the selected one. While
+    /// the window has room for it, `merged` is set and `merge_rows` are the rows of the diff.
+    merges: Vec<Merge> = [],
+    merge: Option<u64> = Option<u64>.None,
+    merged: bool = false,
+    merge_rows: Vec<MergeRow> = [],
+    /// The changes in `main`, and the one that keys work on. That one is always in the selected item.
+    changes: Vec<Change> = [],
+    cur: u64 = 0,
+    /// For the next `lay_out`: scroll to `cur`, after moving it to the last change if `from_end`.
+    reveal: bool = false,
+    from_end: bool = false,
+    /// The width of the window.
+    cols: u64 = 0,
+    /// Rows the diff shows at once.
+    page: u64 = 20,
+    modal: Modal = Modal.None,
+    message: str = "",
+    /// A fetch runs in the background, and the step of its spinner. If nobody asked for it, it ends
+    /// without a word.
+    fetching: bool = false,
+    asked: bool = false,
+    spin: u64 = 0,
+    /// The last fetch failed, so the next one gets the terminal, where git can ask for a password.
+    by_hand: bool = false,
+}
+
+/// What seeking looks at.
+fn App.text_of(a: App, kind: Kind, i: u64) -> str {
+    match kind {
+        .File => "${a.files[i].path} ${a.files[i].orig}",
+        .Stash => a.stashes[i].subject.clone(),
+        .Commit => "${a.commits[i].subject} ${a.commits[i].author} ${a.commits[i].hash}",
+        .Branch => a.branches[i].name.clone(),
+        .Heading => "",
+    }
+}
+
+/// Names the selected item, so it can be found again after a reload.
+fn App.lines_to_fill(a: App) -> u64 { if a.style == .Sides && a.cols >= SIDE_COLS { a.page } else { 0 } }
+
+pub fn App.key(a: App) -> str {
+    if a.at >= a.rows.len() { return "" }
+    let i: u64 = a.rows[a.at].i
+    match a.rows[a.at].kind {
+        .File => "f${a.files[i].path}",
+        .Stash => "s${a.stashes[i].name}",
+        .Commit => "c${a.commits[i].hash}",
+        .Branch => "b${a.branches[i].name}",
+        .Heading => "",
+    }
+}
+
+fn App.matches(a: App, kind: Kind, i: u64) -> bool {
+    std.text.ascii_lower_str(a.text_of(kind, i)).contains(std.text.ascii_lower_str(a.filter))
+}
+
+fn App.section(mut a: App, kind: Kind, label: str, from: u64, to: u64) {
+    let hits: Vec<Row> = []
+    for i in from..to { if a.matches(kind, i) { hits.push(Row { kind, i }) } }
+    if hits.is_empty() { return }
+    a.rows.push(Row { kind: .Heading, i: if label == "Latest" { 0 } else { hits.len() }, label: label.clone() })
+    for h in move hits { a.rows.push(h) }
+}
+
+/// Rebuilds the list and puts the cursor back on the item `key` names: git reorders files when
+/// they are staged.
+pub fn App.rebuild(mut a: App, key: str) {
+    a.rows = []
+    let n: u64 = a.commits.len()
+    match a.view {
+        .Work => {
+            a.section(.File, "Changes", 0, a.files.len())
+            a.section(.Stash, "Shelved", 0, a.stashes.len())
+            // With no commit on a remote, "not pushed" would say nothing.
+            let local: u64 = if a.unpushed() == n { 0 } else { a.unpushed() }
+            a.section(.Commit, "Not pushed", 0, local)
+            if a.filter.is_empty() { a.section(.Commit, "Latest", local, std.num.min<u64>(n, local + LATEST)) }
+            else { a.section(.Commit, "History", local, n) }
+        },
+        .History => {
+            let group: str = ""
+            for i in 0..n {
+                if !a.matches(.Commit, i) { continue }
+                let g: str = age_group(a.commits[i].age)
+                if g != group { a.rows.push(Row { kind: .Heading, label: g.clone() }); group = g }
+                a.rows.push(Row { kind: .Commit, i })
+            }
+        },
+        .Branches => a.section(.Branch, "Branches", 0, a.branches.len()),
+    }
+    let keep: u64 = a.at
+    for i in 0..a.rows.len() {
+        a.at = i
+        if a.key() == key && !key.is_empty() { return }
+    }
+    a.at = keep
+    a.move_by(0)
+}
+
+pub fn App.unpushed(a: App) -> u64 {
+    a.commits.find_index({ c => c.pushed }) ?? a.commits.len()
+}
+
+fn step(at: u64, by: i64, count: u64) -> u64 {
+    let to: u64 = if by < 0 { std.u64.saturating_sub(at, (-by).to_u64()) } else { at + by.to_u64() }
+    std.num.min<u64>(to, std.u64.saturating_sub(count, 1))
+}
+
+/// Moves the list cursor, stepping over headings. Every heading has an item after it.
+fn App.move_by(mut a: App, by: i64) {
+    let to: u64 = step(a.at, by, a.rows.len())
+    if to < a.rows.len() && a.rows[to].kind == .Heading { to = if by < 0 && to > 0 { to - 1 } else { to + 1 } }
+    a.at = to
+}
+
+pub fn App.main_rows(a: App) -> u64 { if a.merged { a.merge_rows.len() } else if a.laid != .One { a.pairs.len() } else { a.main.len() } }
+
+/// How many of the changes are in the selected item.
+pub fn App.own_changes(a: App) -> u64 { a.changes.find_index({ c => c.from >= a.main_own }) ?? a.changes.len() }
+
+/// Lays the diff out in a style, and keeps the line at the top where it is.
+pub fn App.lay_out(mut a: App, style: Style) {
+    let top: u64 = if a.laid != .One && a.scroll < a.pairs.len() {
+        let p: Pair = a.pairs[a.scroll]
+        // What is in the margin is from further up.
+        if a.laid == .Margin { p.right ?? p.left ?? 0 } else { p.left ?? p.right ?? 0 }
+    } else { a.scroll }
+    a.changes = changes(a.main)
+    a.pairs = match style { .One => [], .Margin => with_margin(a.main, mut a.changes), _ => side_by_side(a.main) }
+    a.longest = 0
+    a.longest_old = 0
+    for l in a.main {
+        match l.kind { .Same | .Add | .Del => { a.longest = std.num.max<u64>(a.longest, l.text.len()) }, _ => () }
+        if l.kind == .Del { a.longest_old = std.num.max<u64>(a.longest_old, l.text.len()) }
+    }
+    if style != a.laid { a.scroll = if style == .One { top } else { a.pairs.find_index({ p => p.left == .Some(top) || p.right == .Some(top) }) ?? 0 } }
+    a.laid = style
+    // Side by side, each change is shorter by the lines that share a row.
+    let saved: u64 = 0
+    a.merge_rows = []
+    if a.merged {
+        let .Some(n) = a.merge else { return }
+        a.merge_rows = a.merges[n].rows()
+        // Here the changes are the conflicts.
+        a.changes = []
+        for i in 0..a.merge_rows.len() {
+            if a.merges[n].parts[a.merge_rows[i].part].block is .None { continue }
+            if a.merge_rows[i].k == 0 { a.changes.push(Change { from: 0, mid: 0, to: 0, row: i }) }
+            let last: u64 = a.changes.len() - 1
+            a.changes[last].rows += 1
+        }
+    }
+    for i in 0..a.changes.len() {
+        // In the margin style they have their rows already.
+        if a.merged || style == .Margin { break }
+        let c: Change = a.changes[i]
+        a.changes[i].row = c.from - saved
+        a.changes[i].rows = if style != .One { std.num.max<u64>(c.mid - c.from, c.to - c.mid) } else { c.to - c.from }
+        saved += c.to - c.from - a.changes[i].rows
+    }
+    let last: u64 = std.u64.saturating_sub(a.own_changes(), 1)
+    a.cur = if a.from_end { last } else { std.num.min<u64>(a.cur, last) }
+    if a.reveal && a.own_changes() > 0 {
+        let c: Change = a.changes[a.cur]
+        // Below a long change its sides are far apart, unless it is where they line up.
+        let apart: bool = a.merged || (a.laid == .Sides && a.changes[0..a.cur].find_index({ b => b.row + b.rows > a.scroll && leaves_hole(b, a.page) }) is .Some(_))
+        if apart || c.row < a.scroll || c.row + std.num.min<u64>(c.rows, a.page) > a.scroll + a.page { a.scroll_to(c.row) }
+    }
+    a.reveal = false
+    a.from_end = false
+    a.clamp_scroll()
+}
+
+/// Keeps the last page full.
+fn App.clamp_scroll(mut a: App) { a.scroll = std.num.min<u64>(a.scroll, std.u64.saturating_sub(a.main_rows(), a.page)) }
+
+/// Scrolls the diff. The current change comes along: when it leaves the screen, the first one that
+/// is visible takes over.
+pub fn App.scroll_by(mut a: App, by: i64) {
+    a.scroll = step(a.scroll, by, a.main_rows())
+    a.clamp_scroll()
+    let end: u64 = a.scroll + a.page
+    let own: u64 = a.own_changes()
+    if own == 0 { return }
+    let c: Change = a.changes[a.cur]
+    if c.row < end && c.row + c.rows > a.scroll { return }
+    for i in 0..own { if a.changes[i].row >= a.scroll && a.changes[i].row < end { a.cur = i; return } }
+}
+
+/// Goes to the next or previous change, and on to the next or previous file after the last one.
+fn App.go_to_change(mut a: App, forward: bool) -> Act {
+    a.reveal = true
+    // From the list, the first press goes into the diff.
+    if !a.in_main { a.in_main = true; return .None }
+    if forward && a.cur + 1 < a.own_changes() { a.cur += 1; return .None }
+    if !forward && a.cur > 0 { a.cur -= 1; return .None }
+    let to: u64 = if forward { a.at + 1 } else { std.u64.saturating_sub(a.at, 1) }
+    if to >= a.rows.len() || a.rows[to].kind != .File || a.rows[a.at].kind != .File { return a.say(if forward { "That was the last change" } else { "This is the first change" }) }
+    a.at = to
+    a.cur = 0
+    a.from_end = !forward
+    .None
+}
+
+/// Remembers a conflicted file. What was picked in it stays while it is the same text.
+pub fn App.add_merge(mut a: App, move m: Merge) {
+    let .Some(n) = a.merges.find_index({ k => k.path == m.path }) else {
+        a.merge = .Some(a.merges.len())
+        a.merges.push(m)
+        return
+    }
+    a.merge = .Some(n)
+    if a.merges[n].text != m.text { a.merges[n] = m }
+}
+
+/// Picks that are not in a file yet, which quitting would lose.
+fn App.unsaved(a: App) -> bool { a.merges.find_index({ m => m.open() < m.picks.len() }) is .Some(_) }
+
+fn App.pick(mut a: App, i: u64, side: str) -> Act {
+    let .Some(n) = a.merge else { return .None }
+    if !a.merged { return a.say("This needs a wider window, or press l first to give it the whole one") }
+    if i < a.merges[n].picks.len() { a.merges[n].pick(i, side) }
+    .None
+}
+
+/// Saves the conflicted file once every conflict in it has a side.
+fn App.settle(mut a: App) -> Act {
+    let .Some(n) = a.merge else { return .None }
+    let open: u64 = a.merges[n].open()
+    if open == 0 { return .Settle { file: Settled { path: a.merges[n].path.clone(), old: a.merges[n].text.clone(), text: a.merges[n].result() } } }
+    a.cur = a.merges[n].picks.find_index({ p => p.is_empty() }) ?? 0
+    a.reveal = true
+    a.say("${plural(open, "conflict")} left. o takes ours, t takes theirs, x neither")
+}
+
+/// Stages change `n`, or unstages it. A file that is new or gone is one change, so it goes whole.
+fn App.toggle_change(mut a: App, n: u64) -> Act {
+    if a.merge is .Some(_) { return a.settle() }
+    if n >= a.changes.len() { return a.say("There is no change to stage here") }
+    let c: Change = a.changes[n]
+    let .Some(i) = a.main[c.from].owner else { return a.say("Only changes in your files can be staged") }
+    if i >= a.files.len() { return .None }
+    let on: bool = !a.main[c.from].staged
+    let state: u8 = if on { a.files[i].y } else { a.files[i].x }
+    if state == '?' || state == 'A' || state == 'D' || state == 'T' { return a.stage_file(i, on) }
+    .Stage { pick: pick_of(a.main, c, a.files[i]) }
+}
+
+fn App.stage_file(a: App, i: u64, on: bool) -> Act {
+    let path: str = a.files[i].path.clone()
+    if on { return .Run { cmds: [["add", "--", path]] } }
+    let cmd: Vec<str> = ["reset", "-q", "--", path]
+    if !a.files[i].orig.is_empty() { cmd.push(a.files[i].orig.clone()) }
+    .Run { cmds: [cmd] }
+}
+
+fn App.next_section(mut a: App) {
+    for i in a.at + 1..a.rows.len() {
+        if a.rows[i].kind == .Heading { a.at = i + 1; return }
+    }
+    a.at = 0
+    a.move_by(0)
+}
+
+/// The one thing most worth doing now, as a key and what it does. The key works wherever the cursor
+/// is; without such a key it is empty.
+pub fn App.next_step(a: App) -> (str, str) {
+    let conflicts: u64 = 0
+    let staged: u64 = 0
+    for f in a.files {
+        if f.conflicted() { conflicts += 1 }
+        if f.staged() { staged += 1 }
+    }
+    let local: u64 = a.unpushed()
+    if conflicts > 0 { ("", "${plural(conflicts, "conflict")} to fix") }
+    else if staged > 0 { ("c", "commit ${plural(staged, "file")}") }
+    else if !a.files.is_empty() { ("a", "stage ${plural(a.files.len(), "file")}") }
+    else if a.head.behind > 0 { ("p", "pull ${plural(a.head.behind, "commit")}") }
+    else if a.head.ahead > 0 { ("P", "push ${plural(a.head.ahead, "commit")}") }
+    else if a.head.upstream.is_empty() && local > 0 && local < a.commits.len() { ("P", "publish this branch") }
+    else { ("", "all clear") }
+}
+
+pub fn plural(n: u64, word: str) -> str { if n == 1 { "1 $word" } else { "$n ${word}s" } }
+
+fn App.confirm(mut a: App, question: str, move act: Act) -> Act {
+    a.modal = .Confirm { question: question.clone(), act }
+    .None
+}
+
+fn App.ask(mut a: App, ask: Ask) -> Act {
+    a.modal = .Input { ask, text: "" }
+    .None
+}
+
+fn App.say(mut a: App, text: str) -> Act {
+    a.message = text.clone()
+    .None
+}
+
+fn App.seek(mut a: App, text: str) {
+    let key: str = a.key()
+    a.filter = text.clone()
+    a.rebuild(key)
+}
+
+fn App.show(mut a: App, view: View) {
+    a.view = view
+    a.in_main = false
+    a.filter = ""
+    a.at = 0
+    a.rebuild("")
+}
+
+/// A key and what it does. `on` limits it to one kind of item.
+pub struct Command { code: u32, key: str, label: str, on: Option<Kind> = Option<Kind>.None }
+
+fn commands() -> Vec<Command> {
+    [
+        Command { code: ' ', key: "space", label: "Stage or unstage this file", on: .Some(.File) },
+        Command { code: 'e', key: "e", label: "Edit this file", on: .Some(.File) },
+        Command { code: 'd', key: "d", label: "Discard this file's changes", on: .Some(.File) },
+        Command { code: 'u', key: "u", label: "Unshelve: apply and remove", on: .Some(.Stash) },
+        Command { code: ' ', key: "space", label: "Apply this shelf and keep it", on: .Some(.Stash) },
+        Command { code: 'd', key: "d", label: "Drop this shelf", on: .Some(.Stash) },
+        Command { code: ' ', key: "space", label: "Check out this commit", on: .Some(.Commit) },
+        Command { code: 't', key: "t", label: "Revert this commit", on: .Some(.Commit) },
+        Command { code: ' ', key: "space", label: "Check out this branch", on: .Some(.Branch) },
+        Command { code: 'M', key: "M", label: "Merge this branch into the current one", on: .Some(.Branch) },
+        Command { code: 'd', key: "d", label: "Delete this branch", on: .Some(.Branch) },
+        Command { code: 'a', key: "a", label: "Stage or unstage everything" },
+        Command { code: 'c', key: "c", label: "Commit" },
+        Command { code: 'C', key: "C", label: "Commit in your editor" },
+        Command { code: 'A', key: "A", label: "Amend the last commit" },
+        Command { code: 's', key: "s", label: "Shelve all changes (stash)" },
+        Command { code: 'n', key: "n", label: "New branch" },
+        Command { code: 'P', key: "P", label: "Push" },
+        Command { code: 'p', key: "p", label: "Pull" },
+        Command { code: 'f', key: "f", label: "Fetch" },
+        Command { code: '/', key: "/", label: "Seek files, commits and authors" },
+        Command { code: 'l', key: "l", label: "Read the diff, or settle conflicts", on: .Some(.File) },
+        Command { code: ']', key: "]", label: "Next change" },
+        Command { code: '[', key: "[", label: "Previous change" },
+        Command { code: 'v', key: "v", label: "Choose the style of diffs" },
+        Command { code: '1', key: "1", label: "Go to Work" },
+        Command { code: '2', key: "2", label: "Go to History" },
+        Command { code: '3', key: "3", label: "Go to Branches" },
+        Command { code: 'R', key: "R", label: "Refresh" },
+        Command { code: 'q', key: "q", label: "Quit" },
+    ]
+}
+
+/// The commands that work now and match `text`.
+pub fn App.palette(a: App, text: str) -> Vec<Command> {
+    let want: str = std.text.ascii_lower_str(text)
+    let v: Vec<Command> = []
+    for c in commands() {
+        let fits: bool = match c.on { .Some(k) => a.at < a.rows.len() && a.rows[a.at].kind == k, .None => true }
+        if fits && std.text.ascii_lower_str(c.label).contains(want) { v.push(c.clone()) }
+    }
+    v
+}
+
+fn App.on_palette(mut a: App, text: str, at: u64, code: u32, ctrl: bool) -> Act {
+    if code == terminal.KEY_ESCAPE { return .None }
+    let found: Vec<Command> = a.palette(text)
+    if code == terminal.KEY_ENTER {
+        // The command is about the list, even when the diff had the focus.
+        a.in_main = false
+        return if at < found.len() { a.on_key(found[at].code, false) } else { .None }
+    }
+    if code == terminal.KEY_DOWN || code == terminal.KEY_TAB || (ctrl && code == 'n') { a.modal = .Palette { text: text.clone(), at: step(at, 1, found.len()) }; return .None }
+    if code == terminal.KEY_UP || (ctrl && code == 'p') { a.modal = .Palette { text: text.clone(), at: step(at, -1, found.len()) }; return .None }
+    a.modal = .Palette { text: typed(text, code, ctrl), at: 0 }
+    .None
+}
+
+/// `text` after a key in a text field.
+fn typed(text: str, code: u32, ctrl: bool) -> str {
+    if ctrl { return if code == 'u' { "" } else { text.clone() } }
+    if code == terminal.KEY_BACKSPACE { return if text.is_empty() { "" } else { text[0..text.floor_char_boundary(text.len() - 1)].clone() } }
+    let next: str = text.clone()
+    if std.text.Char.check(code) is .Some(c) {
+        if !terminal.is_term_hazard(code) { std.text.push_char(mut next, c) }
+    }
+    next
+}
+
+fn press(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
+
+fn App.on_mouse(mut a: App, kind: u8, x: u64, y: u64) -> Act {
+    let open: bool = !(a.modal is .None)
+    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+        let by: i64 = if kind == terminal.MOUSE_SCROLL_UP { -1 } else { 1 }
+        if open { return .None }
+        if a.in_main || x >= a.main_x { a.scroll_by(by * 3) } else { a.move_by(by) }
+        return .None
+    }
+    if kind != terminal.MOUSE_PRESS { return .None }
+    let .Some(n) = a.hits.find_index({ h => h.y == y && h.x0 <= x && x < h.x1 }) else {
+        // A click beside an open dialog closes it.
+        return if open { a.on_event(press(terminal.KEY_ESCAPE)) } else { .None }
+    }
+    let hit: Hit = a.hits[n]
+    match hit.click {
+        .Key { code } => a.on_event(press(code)),
+        .Row { i } => {
+            if a.modal is .Palette { text, .. } {
+                a.modal = .Palette { text: text.clone(), at: i }
+                return a.on_event(press(terminal.KEY_ENTER))
+            }
+            a.at = i
+            a.in_main = false
+            .None
+        },
+        .Change { i } => {
+            if i < a.own_changes() { a.cur = i }
+            a.toggle_change(i)
+        },
+        .Pick { i, ours } => { a.cur = i; a.pick(i, if ours { "o" } else { "t" }) },
+        .Toggle { i } => { a.at = i; a.in_main = false; a.on_event(press(' ')) },
+    }
+}
+
+pub fn App.on_event(mut a: App, ev: terminal.Event) -> Act {
+    if ev is terminal.Event.Mouse { kind, button, col, row, .. } {
+        return if button == 0 || kind != terminal.MOUSE_PRESS { a.on_mouse(kind, col.to_u64(), row.to_u64()) } else { .None }
+    }
+    let terminal.Event.Key { code, mods, kind, .. } = ev else { return .None }
+    if kind == terminal.KEY_RELEASE { return .None }
+    let ctrl: bool = (mods & terminal.MOD_CTRL) != 0
+    if ctrl && code == 'c' { return .Quit }
+    if (mods & (terminal.MOD_ALT | terminal.MOD_SUPER)) != 0 { return .None }
+    a.message = ""
+    match std.mem.replace(mut a.modal, Modal.None) {
+        // F7 and shift-F7, as in JetBrains editors.
+        .None if code == terminal.KEY_F1 + 6 => a.on_key(if (mods & terminal.MOD_SHIFT) != 0 { '[' } else { ']' }, false),
+        .None => a.on_key(code, ctrl),
+        .Palette { text, at } => a.on_palette(text, at, code, ctrl),
+        .Confirm { question, act } => {
+            if code == 'y' || code == terminal.KEY_ENTER { return act }
+            if code != 'n' && code != 'q' && code != terminal.KEY_ESCAPE { a.modal = .Confirm { question, act } }
+            .None
+        },
+        .Input { ask, text } => a.on_input(ask, text, code, ctrl),
+        .Styles { was } => a.on_styles(was, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
+    }
+}
+
+fn App.on_styles(mut a: App, was: Style, code: u32) -> Act {
+    let at: u64 = STYLES.find_index({ s => s == a.style }) ?? 0
+    let by: u64 = match code {
+        'j' | 'v' => 1,
+        'k' => STYLES.len() - 1,
+        k if k == terminal.KEY_ENTER || k == ' ' => return .Keep,
+        k if k == terminal.KEY_ESCAPE || k == 'q' => { a.style = was; return .None },
+        _ => 0,
+    }
+    if code >= '1' && code < '1' + STYLES.len().to_u32() { a.style = STYLES[(code - '1').to_u64()]; return .Keep }
+    a.style = STYLES[(at + by) % STYLES.len()]
+    a.modal = .Styles { was }
+    .None
+}
+
+fn App.on_input(mut a: App, ask: Ask, text: str, code: u32, ctrl: bool) -> Act {
+    if code == terminal.KEY_ESCAPE {
+        if ask == .Seek { a.seek("") }
+        return .None
+    }
+    if code == terminal.KEY_ENTER {
+        let said: str = text.trim()
+        return match ask {
+            .Seek => .None,
+            .Stash => .Run { cmds: [if said.is_empty() { ["stash", "push", "-u"] } else { ["stash", "push", "-u", "-m", said] }] },
+            _ if said.is_empty() => a.say("Cancelled: nothing typed"),
+            .Commit => .Foreground { args: ["commit", "-m", said] },
+            .Branch => .Run { cmds: [["switch", "-c", said]] },
+        }
+    }
+    if ask == .Seek && (code == terminal.KEY_DOWN || code == terminal.KEY_UP) {
+        a.move_by(if code == terminal.KEY_DOWN { 1 } else { -1 })
+        a.modal = .Input { ask, text: text.clone() }
+        return .None
+    }
+    let next: str = typed(text, code, ctrl)
+    if ask == .Seek && next != text { a.seek(next) }
+    a.modal = .Input { ask, text: next }
+    .None
+}
+
+/// The vim key that does the same as a named key.
+fn vim_key(code: u32) -> u32 {
+    if code == terminal.KEY_DOWN { 'j' }
+    else if code == terminal.KEY_UP { 'k' }
+    else if code == terminal.KEY_LEFT { 'h' }
+    else if code == terminal.KEY_RIGHT || code == terminal.KEY_ENTER { 'l' }
+    else if code == terminal.KEY_HOME { 'g' }
+    else if code == terminal.KEY_END { 'G' }
+    else { code }
+}
+
+fn App.on_key(mut a: App, typed: u32, ctrl: bool) -> Act {
+    let half: i64 = std.num.max<u64>(a.page / 2, 1).to_i64()
+    if typed == terminal.KEY_PAGE_DOWN || (ctrl && typed == 'd') { a.scroll_by(half); return .None }
+    if typed == terminal.KEY_PAGE_UP || (ctrl && typed == 'u') { a.scroll_by(-half); return .None }
+    if typed == terminal.KEY_TAB { if !a.in_main { a.next_section() }; return .None }
+    if typed == terminal.KEY_ESCAPE {
+        // One step back at a time.
+        if a.in_main { a.in_main = false }
+        else if !a.filter.is_empty() { a.seek("") }
+        else if a.view != .Work { a.show(.Work) }
+        return .None
+    }
+    if ctrl && typed != 'p' { return .None }
+    let code: u32 = if ctrl { '?' } else { vim_key(typed) }
+    let far: i64 = 1_000_000_000
+    let by: i64 = match code { 'j' => 1, 'k' => -1, 'G' => far, 'g' => -far, _ => 0 }
+    if by != 0 {
+        if a.in_main { a.scroll_by(by) } else { a.move_by(by) }
+        return .None
+    }
+    match code {
+        'q' => return if a.unsaved() { a.confirm("Quit? What you picked in a conflicted file is not saved yet.", .Quit) } else { .Quit },
+        '?' | ':' => { a.modal = .Palette { text: "", at: 0 }; return .None },
+        'R' => return .Refresh,
+        'J' => { a.scroll_by(3); return .None },
+        'K' => { a.scroll_by(-3); return .None },
+        'l' => { a.in_main = true; return .None },
+        'v' => {
+            a.modal = .Styles { was: a.style }
+            return .None
+        },
+        'h' => { a.in_main = false; return .None },
+        ']' => return a.go_to_change(true),
+        '[' => return a.go_to_change(false),
+        '1' => { a.show(.Work); return .None },
+        '2' => { a.show(.History); return .None },
+        '3' => { a.show(.Branches); return .None },
+        '/' => { a.in_main = false; a.modal = .Input { ask: .Seek, text: a.filter.clone() }; return .None },
+        'c' => {
+            if a.files.find_index({ f => f.staged() }) is .None { return a.say("Nothing staged. Press space to stage a file, a for all") }
+            return a.ask(.Commit)
+        },
+        'C' => return .Foreground { args: ["commit"] },
+        'A' => return a.confirm("Amend the last commit with the staged changes?", .Foreground { args: ["commit", "--amend", "--no-edit"] }),
+        'a' => {
+            let any: bool = a.files.find_index({ f => f.unstaged() }) is .Some(_)
+            if a.files.find_index({ f => f.conflicted() }) is .Some(_) { return a.confirm("Stage everything? Files with conflicts are then marked as resolved.", .Run { cmds: [["add", "-A"]] }) }
+            // With a path, `reset` keeps a merge in progress.
+            return .Run { cmds: [if any { ["add", "-A"] } else { ["reset", "-q", "--", "."] }] }
+        },
+        's' => return if a.files.is_empty() { a.say("Nothing to shelve") } else { a.ask(.Stash) },
+        'n' => return a.ask(.Branch),
+        'p' => return .Foreground { args: ["pull"] },
+        'P' => {
+            if !a.head.upstream.is_empty() { return .Foreground { args: ["push"] } }
+            return a.confirm("Publish this branch to origin and track it?", .Foreground { args: ["push", "-u", "origin", "HEAD"] })
+        },
+        'f' => {
+            a.asked = true
+            if a.fetching { return .None }
+            if !a.by_hand { return .Fetch }
+            a.by_hand = false
+            return .Foreground { args: ["fetch", "--all", "--prune"] }
+        },
+        _ => (),
+    }
+    if a.at >= a.rows.len() { return .None }
+    if a.in_main {
+        return match code {
+            ' ' => a.toggle_change(a.cur),
+            'o' => a.pick(a.cur, "o"),
+            't' => a.pick(a.cur, "t"),
+            'x' => a.pick(a.cur, "x"),
+            'e' if a.merge is .Some(_) => a.on_file_key(code, a.rows[a.at].i),
+            _ => .None,
+        }
+    }
+    let i: u64 = a.rows[a.at].i
+    match a.rows[a.at].kind {
+        .File => a.on_file_key(code, i),
+        .Stash => a.on_stash_key(code, a.stashes[i].name.clone()),
+        .Commit => a.on_commit_key(code, a.commits[i].hash.clone(), a.commits[i].short.clone()),
+        .Branch => a.on_branch_key(code, a.branches[i].name.clone()),
+        .Heading => .None,
+    }
+}
+
+fn App.on_file_key(mut a: App, code: u32, i: u64) -> Act {
+    let path: str = a.files[i].path.clone()
+    match code {
+        ' ' => {
+            if a.merge is .Some(n) {
+                if a.merges[n].open() == 0 { return a.settle() }
+                let left: str = plural(a.merges[n].open(), "conflict")
+                return a.confirm("$path still has $left. Mark it as resolved as it is on disk?", a.stage_file(i, true))
+            }
+            a.stage_file(i, a.files[i].unstaged())
+        },
+        'd' => match discard_commands(a.files[i]) {
+            .Some(cmds) => a.confirm("Discard ALL changes to $path? This cannot be undone.", .Run { cmds }),
+            .None => a.say("Resolve the conflict first: press e to edit, then space to stage"),
+        },
+        'e' => if a.unsaved() { a.confirm("Edit $path? What you picked in a conflicted file is not saved yet and can be lost.", .Edit { path }) } else { .Edit { path } },
+        _ => .None,
+    }
+}
+
+fn App.on_branch_key(mut a: App, code: u32, name: str) -> Act {
+    match code {
+        ' ' => .Run { cmds: [["switch", name.clone()]] },
+        'd' => a.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
+        'M' => a.confirm("Merge $name into the current branch?", .Foreground { args: ["merge", "--no-edit", name.clone()] }),
+        _ => .None,
+    }
+}
+
+fn App.on_commit_key(mut a: App, code: u32, hash: str, short: str) -> Act {
+    match code {
+        ' ' => a.confirm("Check out $short? You will not be on a branch.", .Run { cmds: [["switch", "--detach", hash.clone()]] }),
+        't' => a.confirm("Revert $short with a new commit?", .Foreground { args: ["revert", "--no-edit", hash.clone()] }),
+        _ => .None,
+    }
+}
+
+fn App.on_stash_key(mut a: App, code: u32, name: str) -> Act {
+    match code {
+        ' ' => .Run { cmds: [["stash", "apply", name.clone()]] },
+        'u' => a.confirm("Unshelve $name? It is applied, then removed from the shelf.", .Run { cmds: [["stash", "pop", name.clone()]] }),
+        'd' => a.confirm("Drop $name? This cannot be undone.", .Run { cmds: [["stash", "drop", name.clone()]] }),
+        _ => .None,
+    }
+}
