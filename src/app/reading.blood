@@ -2,7 +2,7 @@ namespace gitseeker
 
 /// Whether the keys move a cursor through the lines of a pull request, as in vim.
 pub fn App.reads_request(app: App) -> bool {
-    app.in_diff && !app.in_blame() && !app.diff.is_empty() && app.request_here() is .Some(_)
+    app.in_diff && !app.in_blame() && !app.in_check_log() && !app.diff.is_empty() && app.request_here() is .Some(_)
 }
 
 /// Whether the keys move a cursor through lines: those of a request, or those to stage one by one.

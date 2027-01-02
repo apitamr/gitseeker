@@ -1,0 +1,99 @@
+namespace gitseeker
+
+/// What a check wrote, while it is open. Without `lines` it is still on its way.
+/// `at` counts the errors up to the one that is shown.
+pub struct CheckLog { name: str = "", page: str = "", lines: Vec<DiffLine> = [], at: u64 = 0 }
+
+/// Enough to see what went wrong. The rest is on the page of the check.
+const MOST_LOG: u64 = 3000
+
+/// What prints the end of its log, or nothing if that is not on the server of the request.
+pub fn RequestCheck.log_args(c: RequestCheck, r: Request) -> Option<Vec<str>> {
+    let (host, project): (str, str) = r.place()?
+    let (there, path): (str, str) = host_and_path(c.page)?
+    if there != host { return .None }
+    let parts: Vec<str> = path.split("/")
+    let id: str = parts[parts.len() - 1].split("?")[0].split("#")[0].clone()
+    if (std.num.parse_u64(id) ?? 0) == 0 { return .None }
+    let args: Vec<str> = ["sh", "-c", "\"$$@\" | tail -n $MOST_LOG", "sh"]
+    if r.site == .Gitlab {
+        // The pipeline can be one of a fork.
+        let (owner, _): (str, str) = halves(path, "/-/jobs/")?
+        append(mut args, ["glab", "api", "--hostname", host, "projects/${owner.replace("/", "%2F")}/jobs/$id/trace"])
+    } else {
+        if !path.contains("/job/") { return .None }
+        append(mut args, ["gh", "run", "view", "--job", id, "--log-failed", "-R", "$host/$project"])
+    }
+    .Some(args)
+}
+
+/// How common tools start a line that says what went wrong. The servers only mark the end of it all.
+/// shortcut: a short list, to grow when a tool is missed.
+const WRONG: [str; 8] = ["--- FAIL", "FAIL", "error:", "error[", "Error:", "ERROR", "fatal:", "✗"]
+
+/// Without the colours, and without what a progress bar wrote before the last time it went back.
+pub fn plain_line(s: str) -> str {
+    let v: Vec<str> = s.split("\u{1b}[")
+    let out: str = v[0].clone()
+    for i in 1..v.len() {
+        let end: u64 = 0
+        while end < v[i].len() && (v[i].byte(end) < 0x40u8 || v[i].byte(end) > 0x7eu8) { end += 1 }
+        if end < v[i].len() { out = "$out${v[i][end + 1..]}" }
+    }
+    let said: str = ""
+    for part in out.split("\r") { if !part.trim().is_empty() { said = part.clone() } }
+    said
+}
+
+/// A line without the time at its start, and whether it had one.
+fn without_time(s: str) -> (str, bool) {
+    let end: u64 = s.find(" ") ?? 0
+    if end < 20 || s.byte(4) != '-' || s.byte(10) != 'T' || s.byte(end - 1) != 'Z' { return (s.clone(), false) }
+    (s[end + 1..].clone(), true)
+}
+
+/// The log of a check, with the name of each step, and a mark at what the server calls an error.
+pub fn log_lines(said: str, site: Site) -> Vec<DiffLine> {
+    let v: Vec<DiffLine> = []
+    let step: str = ""
+    for l in said.lines() {
+        let text: str = l.replace("\u{feff}", "")
+        if site == .Github {
+            let parts: Vec<str> = text.split("\t")
+            if parts.len() > 2 {
+                if parts[1] != step {
+                    step = parts[1].clone()
+                    if !v.is_empty() { v.push(note_line(.Text, "")) }
+                    v.push(note_line(.Title, clean(step)))
+                }
+                text = std.text.join(parts[2..].to_vec(), "\t")
+            }
+        }
+        let (rest, timed): (str, bool) = without_time(text)
+        // After the time GitLab says which stream it is, as in `00O `.
+        if timed && site == .Gitlab && rest.len() >= 4 && rest.byte(0) == '0' { rest = rest[4..].clone() }
+        if rest.starts_with("section_") {
+            rest = if halves(rest, "\r") is .Some(h) { h.1.clone() } else { "" }
+            if plain_line(rest).is_empty() { continue }
+        }
+        text = plain_line(rest)
+        if text.starts_with("##[endgroup]") { continue }
+        let start: str = text.trim_start()
+        let wrong: bool = text.starts_with("##[error]") || WRONG.any({ w => start.starts_with(w) })
+        if text.starts_with("##[") { text = if halves(text, "]") is .Some(h) { h.1.clone() } else { text } }
+        v.push(if wrong {
+            note_line(.Check, "✗ ${clean(text.replace("✗ ", ""))}")
+        } else {
+            note_line(.Text, clean(text))
+        })
+    }
+    v
+}
+
+/// The first lines of an open log, with `about` if there is something to say.
+pub fn log_title(name: str, about: str) -> Vec<DiffLine> {
+    let v: Vec<DiffLine> = [note_line(.Title, clean(name))]
+    if !about.is_empty() { v.push(note_line(.Text, about)) }
+    v.push(note_line(.Text, ""))
+    v
+}

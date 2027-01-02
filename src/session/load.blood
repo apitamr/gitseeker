@@ -236,6 +236,7 @@ fn App.branch_side(app: App, ref: str) -> Vec<DiffLine> needs { std.sys.Process 
 
 fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     if app.in_blame() { return load_blame(app.root, app.blame, app.no_space) }
+    if app.in_check_log() { return app.check_log.lines.clone() }
     let i: u64 = app.rows[app.cursor].i
     match app.rows[app.cursor].kind {
         .Folder => folder_diff(app),
@@ -325,6 +326,7 @@ fn App.stamp(app: App, cmds: Vec<Vec<str>>) -> str needs { std.sys.Fs } {
 fn App.shown_key(app: App) -> str {
     let key: str = app.selected_key()
     if app.in_blame() { return "$key blame ${app.blame.path}" }
+    if app.in_check_log() { return "$key log ${app.check_log.page} ${app.check_log.lines.len()}" }
     if app.base is .Some(c) { if key.starts_with("c") { return "$key from ${c.hash}" } }
     match app.compare { .Off => key, .Mine => "$key mine", .Theirs => "$key theirs" }
 }
@@ -400,6 +402,7 @@ fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process,
     load_diff(mut app)
     if other && app.in_code_log() && !app.in_blame() { app.show_code() }
     if app.in_blame() { app.move_blame(0) }
+    if other && app.in_check_log() { app.show_error() }
 }
 
 /// Reads older commits once the cursor comes near the last one.

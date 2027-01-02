@@ -3,7 +3,12 @@ namespace gitseeker
 @derive(Copy, Eq)
 pub enum CheckState { Passed, Failed, Waiting }
 
-pub struct RequestCheck { state: CheckState, name: str }
+/// `page` is the one of its server.
+pub struct RequestCheck { state: CheckState, name: str, page: str = "" }
+
+/// Which of the open ones to list.
+@derive(Copy, Eq)
+pub enum Whose { All, Mine, Waiting }
 
 /// A pull request that is open, or a merge request, as GitLab calls it.
 pub struct Request {
@@ -31,14 +36,28 @@ const REQUEST_ARGS: [str; 6] = [
     "--json",
     "number,title,author,headRefName,isDraft,reviewDecision,url,statusCheckRollup,body,headRefOid,baseRefOid,baseRefName",
     "--jq",
-    ".[] | [(.number | tostring), .title, .author.login, .headRefName, (.isDraft | tostring), .reviewDecision, .url, ([.statusCheckRollup[]? | (if .state then .state elif .status != \"COMPLETED\" then \"PENDING\" else .conclusion end) + \" \" + (.name // .context)] | join(\"\\u0001\")), (.body // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\")), .headRefOid, .baseRefOid, .baseRefName, \"\"] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")",
+    ".[] | [(.number | tostring), .title, .author.login, .headRefName, (.isDraft | tostring), .reviewDecision, .url, ([.statusCheckRollup[]? | (if .state then .state elif .status != \"COMPLETED\" then \"PENDING\" else .conclusion end) + \" \" + (.name // .context) + \"\\u0002\" + (.detailsUrl // .targetUrl // \"\")] | join(\"\\u0001\")), (.body // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\")), .headRefOid, .baseRefOid, .baseRefName, \"\"] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")",
 ]
 
-const GITLAB_QUERY: str = "query($$path: ID!, $$most: Int!) { project(fullPath: $$path) { mergeRequests(state: opened, first: $$most) { nodes { iid title author { username } sourceBranch draft approved approvedBy(first: 1) { nodes { username } } detailedMergeStatus webUrl description targetBranch diffRefs { headSha baseSha startSha } headPipeline { status jobs(first: 100, retried: false) { nodes { name status allowFailure } } } } } } }"
+const GITLAB_FIELDS: str = "nodes { iid title author { username } sourceBranch draft approved approvedBy(first: 1) { nodes { username } } detailedMergeStatus webUrl description targetBranch diffRefs { headSha baseSha startSha } headPipeline { status jobs(first: 100, retried: false) { nodes { name status allowFailure webPath } } } }"
+
+/// GitLab only knows by the name of the account whose they are, so the account is asked for its own.
+fn gitlab_query(whose: Whose) -> str {
+    let (list, more): (str, str) = match whose {
+        .All => return "query($$path: ID!, $$most: Int!) { project(fullPath: $$path) { mergeRequests(state: opened, first: $$most) { $GITLAB_FIELDS } } }",
+        .Mine => ("authoredMergeRequests", ""),
+        .Waiting => (
+            "reviewRequestedMergeRequests",
+            " nodes { reviewers(first: 100) { nodes { username mergeRequestInteraction { reviewState } } } }",
+        ),
+    }
+    "query($$path: String!, $$most: Int!) { currentUser { username mergeRequests: $list(projectPath: $$path, state: opened, first: $$most) { $GITLAB_FIELDS$more } } }"
+}
 
 /// Makes the same of its answer as `REQUEST_ARGS` does. A job that may fail does not count, and neither do those after
 /// one that waits for somebody to start it.
-const GITLAB_FILTER: str = ".data.project // error(\"no such project\") | .mergeRequests.nodes[] | .headPipeline as $$p | [.iid, .title, .author.username, .sourceBranch, (.draft | tostring), (if .detailedMergeStatus == \"REQUESTED_CHANGES\" then \"CHANGES_REQUESTED\" elif .detailedMergeStatus == \"NOT_APPROVED\" then \"REVIEW_REQUIRED\" elif .approved and (.approvedBy.nodes | length) > 0 then \"APPROVED\" else \"\" end), .webUrl, ([$$p.jobs.nodes[]? | (if (.status == \"FAILED\" and .allowFailure) or (.status == \"CREATED\" and $$p.status == \"MANUAL\") then \"SKIPPED\" else .status end) + \" \" + .name] | if . == [] and $$p then [$$p.status + \" pipeline\"] else . end | join(\"\\u0001\")), (.description // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\")), (.diffRefs.headSha // \"\"), (.diffRefs.baseSha // \"\"), .targetBranch, (.diffRefs.startSha // \"\")] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")"
+/// The account does not have to review again what it has said something about.
+const GITLAB_FILTER: str = ".data | .currentUser.username as $$me | (.project // .currentUser // error(\"no such project\")) | .mergeRequests.nodes[] | select(.reviewers == null or any(.reviewers.nodes[]; .username == $$me and (.mergeRequestInteraction.reviewState | IN(\"UNREVIEWED\", \"REVIEW_STARTED\", \"UNAPPROVED\")))) | .headPipeline as $$p | [.iid, .title, .author.username, .sourceBranch, (.draft | tostring), (if .detailedMergeStatus == \"REQUESTED_CHANGES\" then \"CHANGES_REQUESTED\" elif .detailedMergeStatus == \"NOT_APPROVED\" then \"REVIEW_REQUIRED\" elif .approved and (.approvedBy.nodes | length) > 0 then \"APPROVED\" else \"\" end), .webUrl, ([$$p.jobs.nodes[]? | (if (.status == \"FAILED\" and .allowFailure) or (.status == \"CREATED\" and $$p.status == \"MANUAL\") then \"SKIPPED\" else .status end) + \" \" + .name + \"\\u0002\" + (.webPath // \"\")] | if . == [] and $$p then [$$p.status + \" pipeline\"] else . end | join(\"\\u0001\")), (.description // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\")), (.diffRefs.headSha // \"\"), (.diffRefs.baseSha // \"\"), .targetBranch, (.diffRefs.startSha // \"\")] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")"
 
 /// The server and the project, from the page of a project.
 pub fn host_and_path(page: str) -> Option<(str, str)> {
@@ -46,7 +65,7 @@ pub fn host_and_path(page: str) -> Option<(str, str)> {
     halves(parts.1, "/")
 }
 
-fn gitlab_command(root: str, page: str, most: u64) -> Option<std.sys.Command> {
+fn gitlab_command(root: str, page: str, most: u64, whose: Whose) -> Option<std.sys.Command> {
     let .Some(at) = host_and_path(page) else { return .None }
     let cmd: std.sys.Command = std.sys.command("env")
     cmd.cwd = root.clone()
@@ -59,7 +78,7 @@ fn gitlab_command(root: str, page: str, most: u64) -> Option<std.sys.Command> {
         "--hostname",
         at.0.clone(),
         "-f",
-        "query=$GITLAB_QUERY",
+        "query=${gitlab_query(whose)}",
         "-f",
         "path=${at.1}",
         "-F",
@@ -80,12 +99,17 @@ pub fn gitlab_problem(page: str, error: str) -> str {
     ""
 }
 
-fn request_command(root: str, most: u64) -> std.sys.Command {
+fn request_command(root: str, most: u64, whose: Whose) -> std.sys.Command {
     let cmd: std.sys.Command = std.sys.command("env")
     cmd.cwd = root.clone()
     cmd.args = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GIT_TERMINAL_PROMPT=0", "gh"]
     append(mut cmd.args, REQUEST_ARGS.to_vec())
     append(mut cmd.args, ["--limit", "$most"])
+    match whose {
+        .All => (),
+        .Mine => append(mut cmd.args, ["--search", "author:@me"]),
+        .Waiting => append(mut cmd.args, ["--search", "review-requested:@me"]),
+    }
     cmd
 }
 
@@ -99,7 +123,8 @@ fn parse_check(text: str) -> Option<RequestCheck> {
             "WAITING_FOR_CALLBACK" | "CANCELING" => .Waiting,
         _ => .Failed,
     }
-    .Some(RequestCheck { state, name: text[end..text.len()].trim() })
+    let (name, page): (str, str) = halves(text[end..].clone(), "\u{2}") ?? (text[end..].clone(), "")
+    .Some(RequestCheck { state, name: name.trim(), page })
 }
 
 pub fn parse_requests(out: str, site: Site) -> Vec<Request> {
@@ -109,6 +134,9 @@ pub fn parse_requests(out: str, site: Site) -> Vec<Request> {
         if !f[7].is_empty() {
             for c in f[7].split("\u{1}") { if parse_check(c) is .Some(known) { checks.push(known.clone()) } }
         }
+        // GitLab leaves out its own address.
+        let server: str = if host_and_path(f[6]) is .Some(at) { "https://${at.0}" } else { "" }
+        for c in mut checks { if c.page.starts_with("/") { c.page = "$server${c.page}" } }
         v.push(Request {
             site,
             number: std.num.parse_u64(f[0]) ?? 0,

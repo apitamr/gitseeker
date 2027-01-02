@@ -188,8 +188,13 @@ fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64
             app.mark_found(mut grid, x, y, end, l, l.text)
         },
         .Check => {
+            if l.more {
+                let _ = put(mut grid, x, y, end, l.text, fg(theme.text))
+                return
+            }
             let at: u64 = put(mut grid, x, y, end, l.text[0..3], fg(app.check_tone(l.text[0..3])))
             let _ = put(mut grid, at, y, end, l.text[3..l.text.len()], fg(theme.text))
+            app.mark_found(mut grid, x, y, end, l, l.text)
         },
         .Remark => app.paint_remark(mut grid, l, Rect { x, y, w: end - x, h: 1 }, here),
         .Hunk => { let _ = put(mut grid, x + 3, y, end, "⋯ ${l.text}", fg(theme.faint)) },

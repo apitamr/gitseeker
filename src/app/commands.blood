@@ -71,6 +71,8 @@ fn commands() -> Vec<Command> {
         },
         Command { code: '}', key: "}", label: "Go to the next open comment", on: .Some(.Request) },
         Command { code: '{', key: "{", label: "Go to the open comment before", on: .Some(.Request) },
+        Command { code: 'e', key: "e", label: "Show why a check failed", on: .Some(.Request) },
+        Command { code: 'o', key: "o", label: "Show all, yours, or those waiting for you", on: .Some(.Request) },
         Command { code: 'M', key: "M", label: "Merge this pull or merge request", on: .Some(.Request) },
         Command { code: 'O', key: "O", label: "Open this pull or merge request in the browser", on: .Some(.Request) },
         Command { code: 'e', key: "e", label: "Change the address of this server", on: .Some(.Server) },

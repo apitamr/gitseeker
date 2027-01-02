@@ -97,8 +97,8 @@ pub fn App.rebuild(mut app: App, key: str) {
             app.add_group(.Tag, "Tags", 0, app.tags.len())
         },
         .Reviews => {
-            let merges: bool = !app.requests.is_empty() && app.requests[0].site == .Gitlab
-            app.add_group(.Request, if merges { "Merge requests" } else { "Pull requests" }, 0, app.requests.len())
+            let title: str = app.requests_title()
+            app.add_group(.Request, title, 0, app.requests.len())
         },
     }
     app.keep_marks()

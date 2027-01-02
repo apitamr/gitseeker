@@ -64,11 +64,94 @@ pub fn App.wants_more_requests(app: App) -> bool {
 pub fn App.why_no_requests(app: App) -> str {
     if app.servers.is_empty() { return "No server yet. @ adds one" }
     if !app.requests_problem.is_empty() { return app.requests_problem.clone() }
+    if app.requests_from is .Some(_) && app.whose != .All {
+        return "${if app.whose == .Mine { "No open one is yours" } else { "None waits for your review" }}. o shows all"
+    }
     match app.requests_from {
         .Some(.Gitlab) => "No open merge requests. O on a branch starts one",
         .Some(_) => "No open pull requests. O on a branch starts one",
         .None => "Asking the server ...",
     }
+}
+
+pub fn App.requests_title(app: App) -> str {
+    let merges: bool = !app.requests.is_empty() && app.requests[0].site == .Gitlab
+    match app.whose {
+        .All => if merges { "Merge requests" } else { "Pull requests" },
+        .Mine => if merges { "Your merge requests" } else { "Your pull requests" },
+        .Waiting => "Waiting for your review",
+    }
+}
+
+fn App.offer_whose(mut app: App) -> Act {
+    app.offer("Which ones do you want to see?", [
+        Choice.new("All", "every open one", .Only { whose: .All }),
+        Choice.new("To review", "those that wait for you", .Only { whose: .Waiting }),
+        Choice.new("Yours", "you started them", .Only { whose: .Mine }),
+    ])
+}
+
+pub fn App.in_check_log(app: App) -> bool { app.in_diff && !app.check_log.name.is_empty() }
+
+/// The failed check with the cursor, if it is on one.
+fn App.check_here(app: App, r: Request) -> Option<RequestCheck> {
+    if !app.reads_request() || app.spot >= app.diff.len() || app.diff[app.spot].kind != .Check { return .None }
+    let text: str = app.diff[app.first_row(app.spot)].text.clone()
+    r.checks.find({ c => c.state == .Failed && text.ends_with(clean(c.name)) })
+}
+
+/// Opens the log of a check that failed, or the page of one that has none here.
+fn App.offer_logs(mut app: App, r: Request) -> Act {
+    let failed: Vec<RequestCheck> = if app.check_here(r) is .Some(c) { [c.clone()] } else {
+        r.checks.filter({ c => c.state == .Failed })
+    }
+    if failed.is_empty() { return app.say("No check failed here") }
+    let all: Vec<Choice> = []
+    for c in failed {
+        let (about, act): (str, Act) = if c.log_args(r) is .Some(args) {
+            ("its log", .ReadLog { name: c.name.clone(), page: c.page.clone(), args: args.clone() })
+        } else if c.page.starts_with("https://") {
+            ("its page, in the browser", .OpenPage { page: c.page.clone() })
+        } else {
+            ("", .Say { text: "The server does not say where its log is. O opens the request in the browser" })
+        }
+        all.push(Choice.new(clean(c.name), about, act))
+    }
+    if all.len() > 1 { return app.offer("Which check failed for what reason?", move all) }
+    match all[0].act.clone() { .Say { text } => app.say(text), act => act }
+}
+
+/// The keys that work differently in the log of a check. None for the others.
+fn App.on_check_log_key(mut app: App, code: u32) -> Option<Act> {
+    match code {
+        'h' => app.close_check_log(),
+        'O' => return .Some(.OpenPage { page: app.check_log.page.clone() }),
+        ']' | '[' => {
+            let n: u64 = app.diff.count({ l => l.kind == .Check && !l.more })
+            let at: u64 = app.check_log.at
+            if code == ']' && at + 1 >= n { return .Some(app.say("That was the last error")) }
+            if code == '[' && at == 0 { return .Some(app.say("This is the first error")) }
+            app.check_log.at = if code == ']' { at + 1 } else { at - 1 }
+            app.show_error()
+        },
+        'l' | ' ' | 'v' | 'x' | 'r' | 'b' | '{' | '}' => (),
+        _ => return .None,
+    }
+    .Some(.None)
+}
+
+/// Shows the error with what led to it above, or the end of a log without one.
+fn App.show_error(mut app: App) {
+    let all: Vec<u64> = []
+    for i in 0..app.diff.len() { if app.diff[i].kind == .Check && !app.diff[i].more { all.push(i) } }
+    let i: u64 = if app.check_log.at < all.len() { all[app.check_log.at] } else { app.diff.len() }
+    app.scroll = std.u64.saturating_sub(i, app.page * 2 / 3)
+    app.clamp_scroll()
+}
+
+fn App.close_check_log(mut app: App) {
+    app.check_log = CheckLog {}
+    app.in_diff = false
 }
 
 fn App.on_request_key(mut app: App, code: u32, r: Request) -> Act {
@@ -81,6 +164,7 @@ fn App.on_request_key(mut app: App, code: u32, r: Request) -> Act {
         'O' => .OpenPage { page: r.page.clone() },
         'r' => app.review(r),
         'M' => app.offer_to_merge(r),
+        'e' => app.offer_logs(r),
         _ => .None,
     }
 }

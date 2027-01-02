@@ -171,6 +171,14 @@ fn carry_out(
             propose(mut app, mut b, n)
             return .Stay
         },
+        .Only { whose } => {
+            b.list_only(mut app, whose)
+            return .Stay
+        },
+        .ReadLog { name, page, args } => {
+            b.read_log(mut app, name, page, args)
+            return .Stay
+        },
         .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
         .StopAt { c } => return stop_at(mut app, mut b, c),
         .Shell { run, wait } => {

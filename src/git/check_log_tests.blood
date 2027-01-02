@@ -1,0 +1,47 @@
+namespace gitseeker
+
+test "check log: the steps, without times and colours, and a mark at an error" {
+    let at: str = "2027-01-02T03:08:39.7385817Z"
+    let v: Vec<DiffLine> = log_lines(
+        "build\tRun tests\t\u{feff}$at ##[group]Run go test\nbuild\tRun tests\t$at \u{1b}[36;1mgo test\u{1b}[0m\nbuild\tRun tests\t$at ##[endgroup]\nbuild\tRun tests\t$at ok\ta/b\t1s\nbuild\tRun tests\t$at     --- FAIL: TestDoor (0.00s)\nbuild\tUpload\t$at ##[error]Process completed with exit code 1.\n",
+        .Github,
+    )
+    assert v.map({ l => l.text.clone() }) == [
+        "Run tests", "Run go test", "go test", "ok    a/b    1s", "✗     --- FAIL: TestDoor (0.00s)", "", "Upload", "✗ Process completed with exit code 1.",
+    ]
+    assert v[0].kind == .Title && v[7].kind == .Check && v[3].kind == .Text
+    let w: Vec<DiffLine> = log_lines(
+        "2026-12-30T21:49:34.962673Z 00O \u{1b}[0KRunning\u{1b}[0;m\n2026-12-30T21:49:34.963001Z 00O section_start:1798667374:prepare\r\u{1b}[0K\n2026-12-30T21:49:34.963006Z 00O+\u{1b}[0K\u{1b}[36;1mPreparing\u{1b}[0;m\nsection_start:17:x\r\u{1b}[0KGetting\n 10%\r 50%\r100%\nno time\n\u{1b}[31;1mERROR: Job failed: exit code 2\u{1b}[0;m\n",
+        .Gitlab,
+    )
+    assert w.map({ l => l.text.clone() }) == [
+        "Running",
+        "Preparing",
+        "Getting",
+        "100%",
+        "no time",
+        "✗ ERROR: Job failed: exit code 2",
+    ]
+    assert log_lines("", .Github).is_empty() && plain_line("\u{1b}[") == "" && plain_line("a\u{1b}[3") == "a"
+}
+
+test "check log: only one that is on the server of the request" {
+    let r: Request = request_to_review(.Github, "https://github.com/a/b/pull/7")
+    let of: fn(str) -> RequestCheck = { page => RequestCheck { state: .Failed, name: "t", page: page.clone() } }
+    let args: Vec<str> = of("https://github.com/a/b/actions/runs/5/job/64").log_args(r) ?? []
+    assert args[4..] == ["gh", "run", "view", "--job", "64", "--log-failed", "-R", "github.com/a/b"]
+    for page in [
+        "",
+        "https://ci.example.com/job/64",
+        "https://github.com/a/b/runs/64",
+        "https://github.com/a/b/actions/runs/5/job/x",
+    ] {
+        assert of(page).log_args(r) is .None
+    }
+    let m: Request = request_to_review(.Gitlab, "https://gitlab.com/a/b/-/merge_requests/7")
+    let job: Vec<str> = of("https://gitlab.com/fork/b/-/jobs/64").log_args(m) ?? []
+    assert job[4..] == ["glab", "api", "--hostname", "gitlab.com", "projects/fork%2Fb/jobs/64/trace"]
+    let line: str = "7\u{0}t\u{0}ada\u{0}x\u{0}false\u{0}\u{0}https://gitlab.com/a/b/-/merge_requests/7\u{0}FAILED unit\u{2}/a/b/-/jobs/3\u{0}\u{0}h\u{0}b\u{0}main\u{0}s\n"
+    let c: RequestCheck = parse_requests(line, .Gitlab)[0].checks[0].clone()
+    assert c.name == "unit" && c.page == "https://gitlab.com/a/b/-/jobs/3"
+}

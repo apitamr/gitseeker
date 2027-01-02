@@ -76,6 +76,14 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
             hint("h", "back", 'h'),
         ]
     }
+    if app.in_check_log() {
+        return [
+            hint("j", "down", 'j'),
+            hint("]", "next error", ']'),
+            hint("O", "its page", 'O'),
+            hint("h", "back", 'h'),
+        ]
+    }
     if app.three_way {
         let open: u64 = if app.merge is .Some(n) { app.merges[n].open() } else { 0 }
         let keys: Vec<Hint> = if open == 0 { [hint("space", "save and stage", ' ')] } else { [] }
@@ -120,8 +128,9 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
                 hint("h", if left { "old side" } else { "back" }, 'h'),
             ]
         } }
+        let on_check: bool = if app.request_here() is .Some(r) { app.check_here(r) is .Some(_) } else { false }
         let keys: Vec<Hint> = [
-            hint("r", what, 'r'),
+            if on_check { hint("e", "why it failed", 'e') } else { hint("r", what, 'r') },
             if app.anchor is .Some(_) { hint("esc", "let go", terminal.KEY_ESCAPE) } else { hint("v", "select", 'v') },
         ]
         if app.has_open_comments() { keys.push(hint("}", "next comment", '}')) }
@@ -212,7 +221,9 @@ fn App.mark_hints(app: App) -> Vec<Hint> {
 
 fn App.item_hints(app: App) -> Vec<Hint> {
     if !app.marked.is_empty() { return app.mark_hints() }
-    if app.cursor >= app.rows.len() { return [] }
+    if app.cursor >= app.rows.len() {
+        return if app.view == .Reviews && app.whose != .All { [hint("o", "which ones", 'o')] } else { [] }
+    }
     let row: Row = app.rows[app.cursor].clone()
     if row.kind == .Commit && app.base is .Some(_) {
         return [hint("=", "end comparing", '='), hint("l", "read", 'l')]
@@ -313,7 +324,12 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("O", "browser", 'O'),
             hint("l", "read", 'l'),
             hint("r", "review", 'r'),
-            hint("M", "merge", 'M'),
+            if app.request_here() is .Some(r) && r.state() == .Some(.Failed) {
+                hint("e", "why it failed", 'e')
+            } else {
+                hint("M", "merge", 'M')
+            },
+            hint("o", "which ones", 'o'),
         ],
         .Submodule => [
             hint("enter", "open", terminal.KEY_ENTER),

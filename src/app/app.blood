@@ -27,6 +27,10 @@ pub enum Act {
     Ask { ask: Ask },
     Say { text: str },
     Ignore { lines: Vec<str>, alone: bool },
+    /// Lists only these requests.
+    Only { whose: Whose },
+    /// Opens what a check wrote, which `args` print.
+    ReadLog { name: str, page: str, args: Vec<str> },
     Stage { pick: Pick },
     Foreground { args: Vec<str> },
     /// Sends something to the server of a request.
@@ -183,6 +187,8 @@ pub struct App {
     requests_from: Option<Site> = Option<Site>.None,
     /// Why there is no list of them.
     requests_problem: str = "",
+    whose: Whose = Whose.All,
+    check_log: CheckLog = CheckLog {},
     /// How many to ask for, which grows at the end of the list.
     requests_most: u64 = 30,
     /// What was said about the request with this number.

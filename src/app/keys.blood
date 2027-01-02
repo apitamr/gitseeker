@@ -379,6 +379,7 @@ fn App.step_back(mut app: App) {
     else if app.in_diff && !app.picked.is_empty() { app.picked = [] }
     else if app.reads_code() && app.anchor is .Some(_) { app.anchor = .None }
     else if app.in_blame() { app.close_blame() }
+    else if app.in_check_log() { app.close_check_log() }
     else if app.in_line_mode() { app.by_line = false }
     else if app.in_diff { app.in_diff = false }
     else if !app.filter.is_empty() { app.seek("") }
@@ -448,6 +449,7 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
         'R' => return .Some(.Refresh),
         ']' => return .Some(app.go_to_change(true)),
         '[' => return .Some(app.go_to_change(false)),
+        'o' if app.view == .Reviews => return .Some(app.offer_whose()),
         '}' | '{' if app.request_here() is .Some(_) => return .Some(app.go_to_comment(code == '}')),
         '`' => {
             app.toggle_tree()
@@ -598,6 +600,7 @@ fn App.on_diff_key(mut app: App, code: u32) -> Act {
         'b' if app.merge is .None => app.open_blame(),
         'r' => if app.request_here() is .Some(r) { app.review(r) } else { .None },
         'e' if app.merge is .Some(_) => app.on_file_key(code, app.rows[app.cursor].i),
+        'e' => if app.request_here() is .Some(r) { app.offer_logs(r) } else { .None },
         _ => .None,
     }
 }
@@ -643,6 +646,8 @@ fn App.go_online(mut app: App, args: Vec<str>) -> Act {
 
 fn App.on_key(mut app: App, typed: u32, ctrl: bool) -> Act {
     if app.in_blame() && app.on_blame_key(blame_key(typed, ctrl)) is .Some(act) { return act }
+    if !app.in_diff { app.check_log = CheckLog {} }
+    if app.in_check_log() && !ctrl && app.on_check_log_key(vim_key(typed)) is .Some(act) { return act }
     if app.on_place_key(typed) is .Some(act) { return act }
     if app.on_navigation_key(typed, ctrl) || (ctrl && typed != 'p') { return .None }
     let code: u32 = if ctrl { '?' } else { vim_key(typed) }

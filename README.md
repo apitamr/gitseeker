@@ -115,7 +115,8 @@ gitseeker PATH
 | Servers | in `3` branches: `e` address, `r` rename, `d` remove; `@` adds one from anywhere |
 | Worktrees, submodules | in `3` branches: `enter` open, `esc` back; worktree: `d` remove; submodule: `u` get or update |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it. `/` also searches a long list to choose from |
-| Reviews | `4` lists the open pull or merge requests: ✓ all checks passed, ✗ one failed, ● one still runs. `l` read the code, `r` comment, approve or ask for changes, `M` merge, `space` check out, `O` open in the browser |
+| Reviews | `4` lists the open pull or merge requests: ✓ all checks passed, ✗ one failed, ● one still runs. `l` read the code, `r` comment, approve or ask for changes, `M` merge, `space` check out, `O` open in the browser, `o` list all, yours, or those that wait for your review |
+| Failed checks | `e` on a request, or on a check in it, opens the log at the first error. `]` `[` go to the next or previous error, `O` opens the page of the check |
 | Code of a request | `j` `k` go to a line, `h` `l` to the old or new side, `v` selects lines, `r` comments on them, and `tab` keeps the comment to send all of them as one review, also after you quit. `}` `{` go to the next or previous open comment, where `r` answers and `x` resolves |
 | Start a request | `O` on a branch in `3`: here, as a draft, or in the browser |
 | Search in code | `I` from anywhere: you type a part of a line, and get the commits that added or removed it, whatever the case, each open at that place; `esc` goes back |

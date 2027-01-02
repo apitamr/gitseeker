@@ -52,6 +52,9 @@ struct Background {
     talk_of: u64 = 0,
     talk_said: str = "",
     talk_at: u64 = 0,
+    // The log of a check, and for which one.
+    log: Vec<std.sys.IoChild> = [],
+    log_of: str = "",
 }
 
 fn online_kind(args: Vec<str>) -> Online { match args[0] { "pull" => .Pulling, "push" => .Pushing, _ => .Fetching } }
@@ -172,8 +175,8 @@ fn Background.ask_for_requests(mut b: Background, mut app: App) needs { std.sys.
     b.requests_site = site
     b.requests_page = page.clone()
     let cmd: std.sys.Command = match site {
-        .Github => request_command(app.root, app.requests_most),
-        .Gitlab => gitlab_command(app.root, page, app.requests_most) ?? return,
+        .Github => request_command(app.root, app.requests_most, app.whose),
+        .Gitlab => gitlab_command(app.root, page, app.requests_most, app.whose) ?? return,
         .Bitbucket => {
             app.requests_problem = "gitseeker cannot list pull requests of Bitbucket yet. O on a branch opens its page"
             return
@@ -332,6 +335,63 @@ fn Background.take_sent(mut b: Background, mut app: App) -> bool needs { std.sys
     true
 }
 
+/// Lists other requests from now on.
+fn Background.list_only(mut b: Background, mut app: App, whose: Whose) needs { std.sys.Process } {
+    for child in move std.mem.take(mut b.requests) { child.abort() }
+    b.requests_said = ""
+    b.requests_at = 0
+    app.whose = whose
+    app.requests = []
+    app.requests_from = .None
+    app.requests_most = 30
+    app.cursor = 0
+    app.in_diff = false
+    app.rebuild("")
+}
+
+fn Background.read_log(
+    mut b: Background,
+    mut app: App,
+    name: str,
+    page: str,
+    args: Vec<str>,
+) needs { std.sys.Process } {
+    for child in move std.mem.take(mut b.log) { child.abort() }
+    app.check_log = CheckLog { name: name.clone(), page: page.clone(), lines: log_title(name, "Getting its log ...") }
+    app.in_diff = true
+    app.by_line = false
+    app.find = ""
+    b.log_of = page.clone()
+    match started(tool_command(app.root, args)) {
+        .Ok(child) => { b.log.push(move child) },
+        .Err(e) => { app.check_log.lines = log_title(name, e) },
+    }
+}
+
+/// True if the log that is open has come.
+fn Background.take_log(mut b: Background, mut app: App) -> bool needs { std.sys.Process } {
+    if b.log.is_empty() { return false }
+    let ended: bool = try { b.log[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended { return false }
+    let (said, wrong): (str, str) = ("", "")
+    for child in move std.mem.take(mut b.log) {
+        try {
+            let o: std.sys.Output = child.close()?
+            said = o.stdout
+            wrong = o.stderr
+        } catch { std.sys.IoError { path, kind } => { wrong = "$path: $kind" } }
+    }
+    if app.check_log.page != b.log_of { return false }
+    let lines: Vec<DiffLine> = log_lines(said, app.requests_from ?? .Github)
+    let first: str = if !lines.is_empty() { "" } else if wrong.trim().is_empty() {
+        "It left no log. O opens its page"
+    } else { "No log: ${clean(wrong.trim().replace("\n", " "))}. O opens its page" }
+    if said.lines().len() >= MOST_LOG { first = "Only its last $MOST_LOG lines. O opens all of it" }
+    app.check_log.lines = log_title(app.check_log.name, first)
+    append(mut app.check_log.lines, lines)
+    true
+}
+
 fn Background.wants_talk(b: Background, app: App, now: u64) -> bool {
     if !b.talk.is_empty() { return false }
     if app.request_here() is .Some(r) { b.talk_of != r.number || now >= b.talk_at } else { false }
@@ -457,6 +517,7 @@ fn Background.tick(
     if b.take_code(mut app, now, quiet_at) { marks = true }
     if b.take_sent(mut app) { marks = true }
     if b.take_talk(mut app, now, quiet_at) { marks = true }
+    if b.take_log(mut app) { marks = true }
     if app.wants_more_requests() {
         app.requests_most = 100
         b.requests_at = 0
@@ -487,7 +548,7 @@ fn Background.wake(b: Background, app: App, now: u64, quiet_at: u64) -> u64 {
     else if app.request_here() is .Some(_) { at = std.num.min<u64>(at, std.num.max<u64>(b.talk_at, now)) }
     let searching: bool = !b.search.is_empty() && app.log.commits.len() < app.commit_limit
     if searching || !b.trying.is_empty() || !b.requests.is_empty() || !b.code.is_empty() ||
-        !b.sending.is_empty() || !b.talk.is_empty() {
+        !b.sending.is_empty() || !b.talk.is_empty() || !b.log.is_empty() {
         std.num.min<u64>(at, now + FOUND_NS)
     } else {
         at
@@ -501,12 +562,13 @@ fn Background.wait(mut b: Background) {
 
 /// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
 fn Background.leave(move b: Background) needs { std.sys.Process } {
-    let Background { child: online, counting, status, search, trying, requests, code, sending, talk, .. } = move b
+    let Background { child: online, counting, status, search, trying, requests, code, sending, talk, log, .. } = move b
     for child in move status { child.abort() }
     for child in move search { child.abort() }
     for child in move counting { child.abort() }
     for child in move requests { child.abort() }
     for child in move talk { child.abort() }
+    for child in move log { child.abort() }
     // These clean up after themselves.
     for child in move trying { online.push(move child) }
     for child in move code { online.push(move child) }
