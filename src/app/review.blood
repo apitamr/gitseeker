@@ -117,6 +117,8 @@ pub struct Sending {
     drafts: u64 = 0,
     each: bool = false,
     starts: bool = false,
+    /// What was typed and not sent has nothing to do with this.
+    keeps: bool = false,
 }
 
 fn with_body(args: Vec<str>, text: str) -> Vec<str> { append_all(args, ["-f", "body=$text"]) }
@@ -134,6 +136,8 @@ fn Request.send_args(r: Request, method: str, what: str) -> Vec<str> {
         "projects/${project.replace("/", "%2F")}/merge_requests/${r.number}$what"
     } else if what == "/talk" {
         "repos/$project/issues/${r.number}/comments"
+    } else if what.starts_with("/issues/") || what.starts_with("/pulls/") {
+        "repos/$project$what"
     } else {
         "repos/$project/pulls/${r.number}$what"
     }
@@ -359,7 +363,49 @@ fn App.settle_thread(mut app: App) -> Act {
             "query=mutation($$id: ID!) { $what(input: { threadId: $$id }) { thread { id } } }",
         ]
     }
-    .Send { what: Sending { steps: [args], done: if t.done { "Open again" } else { "Resolved" } } }
+    .Send { what: Sending { steps: [args], keeps: true, done: if t.done { "Open again" } else { "Resolved" } } }
+}
+
+/// Offers to delete the last comment that the user wrote in the thread with the cursor, or opens it to change it.
+fn App.change_own(mut app: App, deletes: bool) -> Act {
+    let .Some(r) = app.request_here() else { return .None }
+    let .Some(t) = app.thread_here(r) else { return app.say("Go to one of your comments first") }
+    if t.mine { return app.say("This is not sent yet. x drops it") }
+    let .Some(c) = t.own() else {
+        return app.say("Only your own comments can be changed here. For the text of a review, O opens the browser")
+    }
+    if deletes {
+        let said: str = clean(c.text.trim().replace("\n", " "))
+        let end: u64 = said.floor_char_boundary(60)
+        let short: str = if end < said.len() { "${said[0..end]}…" } else { said }
+        let answered: bool = !t.done && t.remarks[t.remarks.len() - 1].own != c.own
+        let hint: str = if answered { " It has an answer, so you may want to resolve it with x instead." } else { "" }
+        return app.confirm(
+            "Delete your comment \"$short\"? It cannot be brought back.$hint",
+            .Send { what: Sending { steps: [r.send_args("DELETE", c.own)], done: "Deleted", keeps: true } },
+        )
+    }
+    let own: Vec<str> = r.send_args(if r.site == .Gitlab { "PUT" } else { "PATCH" }, c.own)
+    let old: Note = app.suggestion.clone()
+    app.modal = .Note {n: if old.own == own && old.was == c.raw { old } else {
+        Note { own, body: c.raw.clone(), was: c.raw.clone(), at: c.raw.len(), in_body: true }
+    }}
+    .None
+}
+
+fn App.send_change(mut app: App, move n: Note) -> Act {
+    let empty: bool = n.body.trim().is_empty()
+    if empty || n.body == n.was {
+        app.modal = .Note { n }
+        return app.say(if empty {
+            "Nothing is left of it. To delete it, press esc and then d"
+        } else {
+            "It is still the same"
+        })
+    }
+    let args: Vec<str> = with_body(n.own, n.body)
+    app.suggestion = n
+    .Send { what: Sending { steps: [args], done: "Changed" } }
 }
 
 /// Forgets the first `n` drafts of the request with this page.

@@ -42,6 +42,13 @@ test "review: a comment goes to the lines that are chosen, in one file" {
     assert lab[8].contains("\"start_sha\":\"s1\"") && lab[8].ends_with("\"new_path\":\"new.txt\",\"old_line\":4}")
     // Both numbers for a line that is the same, and a code with both for each end, as GitLab describes it.
     let lab7: Request = request_to_review(.Gitlab, "https://git.a.org/g/s/b/-/merge_requests/7")
+    assert lab7.send_args(
+        "DELETE",
+        "/discussions/d/notes/5",
+    )[6] == "projects/g%2Fs%2Fb/merge_requests/7/discussions/d/notes/5"
+    let hub7: Request = request_to_review(.Github, "https://github.com/a/b/pull/7")
+    assert hub7.send_args("DELETE", "/issues/comments/5")[6] == "repos/a/b/issues/comments/5"
+    assert hub7.send_args("PATCH", "/pulls/comments/5")[6] == "repos/a/b/pulls/comments/5"
     let file: str = "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8"
     let same3: Numbers = Numbers { kind: .Same, was: 2, now: 3 }
     let added: Spot = Spot {

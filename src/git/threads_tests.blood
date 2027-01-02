@@ -1,7 +1,7 @@
 namespace gitseeker
 
 fn said(id: str, path: str, line: str, side: str, state: str, text: str) -> str {
-    "$id\u{0}5\u{0}$path\u{0}$line\u{0}$side\u{0}$state\u{0}\u{0}ada\u{0}2027-01-02\u{0}$text\n"
+    "$id\u{0}5\u{0}$path\u{0}$line\u{0}$side\u{0}$state\u{0}\u{0}ada\u{0}2027-01-02\u{0}$text\u{0}\n"
 }
 
 test "comments: each is below its line, a resolved one is short, and the rest is above the code" {
@@ -22,6 +22,17 @@ test "comments: each is below its line, a resolved one is short, and the rest is
     }
     assert parse_threads("").is_empty() && parse_threads("no such thing\n").is_empty()
     assert weave(code.clone(), [], 0).len() == code.len()
+}
+
+test "comments: the last one that the user wrote can be changed, with all of its text" {
+    let one: fn(str, str, str) -> str = { who, text, own =>
+        "A\u{0}5\u{0}f\u{0}2\u{0}\u{0}\u{0}\u{0}$who\u{0}2027-01-02\u{0}$text\u{0}$own\n"
+    }
+    let all: str = "${one("me", "First", "/pulls/comments/5")}${one("me", "<!-- x -->\u{1}Second", "/pulls/comments/6")}${one("ada", "No", "")}"
+    let t: Thread = parse_threads(all)[0].clone()
+    let own: Remark = t.own() ?? t.remarks[0].clone()
+    assert own.own == "/pulls/comments/6" && own.text == "Second" && own.raw == "<!-- x -->\nSecond"
+    assert parse_threads(one("ada", "No", ""))[0].own() is .None
 }
 
 test "comments: notes that a web page hides are left out" {

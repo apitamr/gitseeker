@@ -71,9 +71,12 @@ fn App.paint_note(mut app: App, mut grid: terminal.Grid, n: Note) {
     let staged: u64 = app.files.count({ f => f.staged() })
     let is_new: bool = n.hash.is_empty()
     let tall: u64 = std.num.clamp<u64>(std.u64.saturating_sub(grid.rows, 12), 2, 10)
+    let has_title: bool = n.own.is_empty()
     let r: Rect = app.open_dialog(
         mut grid,
-        if !n.place.is_empty() {
+        if !has_title {
+            "Change your comment"
+        } else if !n.place.is_empty() {
             "Suggest other code for ${n.place}"
         } else if !n.branch.is_empty() {
             "${if n.draft { "Draft pull request" } else { "Pull request" }} of ${clean(n.branch)}"
@@ -83,29 +86,35 @@ fn App.paint_note(mut app: App, mut grid: terminal.Grid, n: Note) {
             "Message of ${n.short}"
         },
         n.width(),
-        tall + 5,
+        if has_title { tall + 5 } else { tall + 3 },
     )
-    app.paint_note_title(mut grid, n, r)
-    let box: Rect = Rect { y: r.y + 2, h: tall, ..r }
+    if has_title { app.paint_note_title(mut grid, n, r) }
+    let box: Rect = Rect { y: if has_title { r.y + 2 } else { r.y }, h: tall, ..r }
     app.paint_note_body(mut grid, n, box)
     let y: u64 = box.bottom() + 1
     let (key, code): (str, u32) = if n.in_body { ("ctrl-s", SEND) } else { ("enter", terminal.KEY_ENTER) }
     let keys: Vec<Hint> = [
         hint(
             key,
-            if !n.branch.is_empty() || !n.place.is_empty() { "send" } else if is_new { "commit" } else { "save" },
+            if !n.branch.is_empty() || !n.place.is_empty() {
+                "send"
+            } else if is_new && has_title {
+                "commit"
+            } else {
+                "save"
+            },
             code,
         ),
     ]
-    if n.place.is_empty() {
+    if has_title && n.place.is_empty() {
         keys.push(hint("tab", if n.in_body { "title" } else { "description" }, terminal.KEY_TAB))
-    } else {
+    } else if has_title {
         keys.push(hint("ctrl-k", "keep for your review", KEEP))
         keys.push(hint("tab", if n.in_body { "say why" } else { "the code" }, terminal.KEY_TAB))
     }
     keys.push(hint("esc", "cancel", terminal.KEY_ESCAPE))
     app.put_hints(mut grid, Rect { y, ..r }, keys)
-    if !n.place.is_empty() { return }
+    if n.is_code() { return }
     let w: u64 = std.text.str_width(n.title)
     let _ = put_right(
         mut grid,

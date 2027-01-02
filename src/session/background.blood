@@ -280,7 +280,7 @@ fn Background.send_next(mut b: Background, mut app: App) needs { std.sys.Process
 }
 
 fn Background.not_sent(mut b: Background, mut app: App, why: str) {
-    app.unsent = b.sent.text.clone()
+    if !b.sent.text.is_empty() { app.unsent = b.sent.text.clone() }
     app.message = "Not sent: $why"
 }
 
@@ -326,8 +326,10 @@ fn Background.take_sent(mut b: Background, mut app: App) -> bool needs { std.sys
         b.send_next(mut app)
         return true
     }
-    app.unsent = ""
-    app.suggestion = Note {}
+    if !b.sent.keeps {
+        app.unsent = ""
+        app.suggestion = Note {}
+    }
     app.picked = []
     app.let_go()
     app.message = b.sent.done.clone()

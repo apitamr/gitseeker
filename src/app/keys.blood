@@ -600,13 +600,16 @@ fn App.on_diff_key(mut app: App, code: u32) -> Act {
         'o' => app.pick_side(app.change, "o"),
         't' => app.pick_side(app.change, "t"),
         'x' if app.reads_request() => app.settle_thread(),
+        'd' if app.reads_request() => app.change_own(true),
         'x' if app.merge is .None => app.pick_part(),
         'x' => app.pick_side(app.change, "x"),
         'b' if app.merge is .None => app.open_blame(),
         'r' => if app.request_here() is .Some(r) { app.review(r) } else { .None },
         'e' if app.merge is .Some(_) => app.on_file_key(code, app.rows[app.cursor].i),
         'e' => if app.request_here() is .Some(r) {
-            if app.reads_request() && !app.read_code().is_empty() { app.suggest(r) } else { app.offer_logs(r) }
+            if app.thread_here(r) is .Some(_) { app.change_own(false) }
+            else if app.reads_request() && !app.read_code().is_empty() { app.suggest(r) }
+            else { app.offer_logs(r) }
         } else { .None },
         _ => .None,
     }
