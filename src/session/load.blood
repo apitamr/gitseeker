@@ -260,7 +260,7 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
             note_line(.Title, app.servers[i].name),
             note_line(.Text, app.servers[i].shown()),
         ],
-        .Request => app.requests[i].diff(app.root, app.look(), app.said),
+        .Request => app.requests[i].diff(app.root, app.look(), app.said, app.threads_on(app.requests[i].number)),
         .File | .Heading => [],
     }
 }
@@ -332,14 +332,12 @@ fn App.shown_key(app: App) -> str {
 fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.merge = .None
     app.merge_rows = []
-    // What is above the code changes when a check ends, so the cursor keeps its distance to the end.
-    let after: u64 = count_lines(app.diff, std.num.min<u64>(app.spot, app.diff.len()), app.diff.len())
+    // Checks and comments come and go above and between the code, so the cursor counts its lines from the end.
+    let below: u64 = lines_after(app.diff, app.own_lines)
+    let after: u64 = std.u64.saturating_sub(lines_after(app.diff, app.spot), below)
     let on: str = if app.spot < app.diff.len() { app.diff[app.spot].text.clone() } else { "" }
-    let chosen: u64 = if app.anchor is .Some(i) {
-        count_lines(app.diff, std.num.min<u64>(i, app.diff.len()), app.diff.len())
-    } else {
-        0
-    }
+    let in_talk: bool = app.spot < app.diff.len() && app.diff[app.spot].kind == .Remark
+    let chosen: u64 = if app.anchor is .Some(i) { std.u64.saturating_sub(lines_after(app.diff, i), below) } else { 0 }
     app.diff = []
     app.picked = []
     app.own_lines = 0
@@ -350,10 +348,15 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
         if row.kind == .File && !app.in_blame() { app.load_files() } else {
             app.diff = app.selected_diff()
             app.own_lines = app.diff.len()
-            if app.spot > 0 { app.spot = std.u64.saturating_sub(app.diff.len(), after) }
-            let stays: bool = chosen > 0 && app.spot < app.diff.len() && app.diff[app.spot].text.starts_with(on)
-            app.anchor = if stays { .Some(std.u64.saturating_sub(app.diff.len(), chosen)) } else { .None }
         }
+        below = lines_after(app.diff, app.own_lines)
+        if app.spot > 0 {
+            app.spot = line_before_end(app.diff, after + below)
+            // The last one of the thread is right above that.
+            if in_talk && app.spot > 0 && app.diff[app.spot - 1].kind == .Remark { app.spot -= 1 }
+        }
+        let stays: bool = chosen > 0 && app.spot < app.diff.len() && app.diff[app.spot].text.starts_with(on)
+        app.anchor = if stays { .Some(line_before_end(app.diff, chosen + below)) } else { .None }
         if row.kind == .File && app.files[row.i].conflicted() && !app.in_blame() {
             new_conflict = app.load_conflict(app.files[row.i].clone())
             // A file to settle has the page for itself.
@@ -377,7 +380,7 @@ fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process,
     if other {
         app.scroll = 0
         app.change = 0
-        app.line = 0
+        app.find_spot = true
         app.find_at = 0
         app.spot = 0
         app.anchor = .None

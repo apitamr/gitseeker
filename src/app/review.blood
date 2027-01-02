@@ -1,8 +1,16 @@
 namespace gitseeker
 
-/// The lines `from` to `to` of a file, counted as they were before with `old`. `was` is the name it had then, and
-/// `beside` the number that the last line has on the other side, if it is there.
-pub struct Spot { path: str, was: str, from: u64, to: u64, old: bool, beside: u64 = 0 }
+/// One line of a diff with its number before and after. A line that is only on one side has the number there that the
+/// next one has.
+@derive(Copy)
+pub struct Numbers { kind: LineKind, was: u64, now: u64 }
+
+/// The lines `first` to `last` of a file, counted as they were before with `old`. `was` is the name it had then.
+pub struct Spot { path: str, was: str, first: Numbers, last: Numbers, old: bool }
+
+fn Spot.from(s: Spot) -> u64 { if s.old { s.first.was } else { s.first.now } }
+
+fn Spot.to(s: Spot) -> u64 { if s.old { s.last.was } else { s.last.now } }
 
 /// Where the lines `heads` of a diff are, or nothing if they are in several files. With `old` it is the old side, as it
 /// is if the last one was removed. Lines of the other side do not count.
@@ -19,97 +27,343 @@ pub fn spot_of(v: Vec<DiffLine>, heads: Vec<u64>, left: bool) -> Option<Spot> {
     let title: str = v[file].text.clone()
     let path: str = new_path(title)
     let was: str = if path == title { title } else { title[2..title.len() - path.len() - 3].clone() }
-    let same: bool = v[last].kind == .Same
     .Some(Spot {
         path, was, old,
-        from: if old { old_no(v[first]) } else { v[first].no },
-        to: if old { old_no(v[last]) } else { v[last].no },
-        beside: if !same { 0 } else if old { v[last].no } else { v[last].other },
+        first: numbers_of(v[first]), last: numbers_of(v[last]),
     })
 }
 
-fn old_no(l: DiffLine) -> u64 { if l.kind == .Same { l.other } else { l.no } }
+fn numbers_of(l: DiffLine) -> Numbers {
+    if l.kind == .Del { Numbers { kind: l.kind, was: l.no, now: l.other } }
+    else { Numbers { kind: l.kind, was: l.other, now: l.no } }
+}
 
 fn Spot.name(s: Spot) -> str {
-    let lines: str = if s.from == s.to { "line ${s.to}" } else { "lines ${s.from} to ${s.to}" }
+    let lines: str = if s.from() == s.to() { "line ${s.to()}" } else { "lines ${s.from()} to ${s.to()}" }
     "${clean(s.path)}, ${if s.old { "old " } else { "" }}$lines"
 }
 
-fn json_text(s: str) -> str { s.replace("\\", "\\\\").replace("\"", "\\\"") }
+pub fn json_text(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "").replace("\t", "\\t")
+}
 
-/// What `gh` or `glab` needs to send something to `what` of this request.
-fn Request.send_args(r: Request, what: str) -> Option<Vec<str>> {
-    let .Some(at) = host_and_path(r.page) else { return .None }
-    let gitlab: bool = r.site == .Gitlab
-    let .Some(project) = halves(at.1, if gitlab { "/-/" } else { "/pull/" }) else { return .None }
-    let path: str = if gitlab {
-        "projects/${project.0.replace("/", "%2F")}/merge_requests/${r.number}/$what"
+/// A comment that waits for the rest of a review.
+pub struct Draft { number: u64, spot: Spot, text: str }
+
+/// What goes to a server, one step after another. `text` is there again if it fails, and `done` is said after it.
+/// The first `drafts` of the request `review` go with it, and with `each` one of them in every step. With `starts` it
+/// starts a request.
+pub struct Sending {
+    steps: Vec<Vec<str>>,
+    text: str = "",
+    done: str = "Sent",
+    review: u64 = 0,
+    drafts: u64 = 0,
+    each: bool = false,
+    starts: bool = false,
+}
+
+fn with_body(args: Vec<str>, text: str) -> Vec<str> { append_all(args, ["-f", "body=$text"]) }
+
+fn append_all(v: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = v.clone()
+    append(mut all, more.clone())
+    all
+}
+
+/// What `gh` or `glab` needs to change `what` of this request, still without the values.
+fn Request.send_args(r: Request, method: str, what: str) -> Vec<str> {
+    let (host, project): (str, str) = r.place() ?? ("", "")
+    let path: str = if r.site == .Gitlab {
+        "projects/${project.replace("/", "%2F")}/merge_requests/${r.number}$what"
+    } else if what == "/talk" {
+        "repos/$project/issues/${r.number}/comments"
     } else {
-        "repos/${project.0}/pulls/${r.number}/$what"
+        "repos/$project/pulls/${r.number}$what"
     }
-    .Some([if gitlab { "glab" } else { "gh" }, "api", "--hostname", at.0.clone(), path])
+    [if r.site == .Gitlab { "glab" } else { "gh" }, "api", "--hostname", host, "--method", method.clone(), path]
+}
+
+/// Where a line is for GitLab, which wants both numbers of one that did not change.
+fn Numbers.json(n: Numbers) -> str {
+    match n.kind {
+        .Del => "\"old_line\":${n.was}",
+        .Add => "\"new_line\":${n.now}",
+        _ => "\"old_line\":${n.was},\"new_line\":${n.now}",
+    }
+}
+
+/// The same for an end of several lines. `file` is the SHA-1 of its name.
+fn Numbers.end_json(n: Numbers, file: str) -> str {
+    let side: str = match n.kind { .Del => "\"type\":\"old\",", .Add => "\"type\":\"new\",", _ => "" }
+    "{\"line_code\":\"${file}_${n.was}_${n.now}\",$side${n.json()}}"
 }
 
 /// For a comment on these lines, still without its text.
-pub fn Request.remark_args(r: Request, s: Spot) -> Option<Vec<str>> {
+pub fn Request.remark_args(r: Request, s: Spot) -> Vec<str> {
     if r.site == .Gitlab {
-        let .Some(args) = r.send_args("discussions") else { return .None }
-        let (here, there): (str, str) = if s.old { ("old_line", "new_line") } else { ("new_line", "old_line") }
-        // GitLab wants both numbers of a line that did not change.
-        let line: str = if s.beside > 0 { "\"$here\":${s.to},\"$there\":${s.beside}" } else { "\"$here\":${s.to}" }
-        append(mut args, [
+        let line: str = s.last.json()
+        if s.from() < s.to() {
+            let file: str = std.enc.hex_str(std.crypto.sha1(s.path))
+            line = "$line,\"line_range\":{\"start\":${s.first.end_json(file)},\"end\":${s.last.end_json(file)}}"
+        }
+        return append_all(r.send_args("POST", "/discussions"), [
             "-F",
             "position={\"position_type\":\"text\",\"base_sha\":\"${r.base}\",\"start_sha\":\"${r.start}\",\"head_sha\":\"${r.head}\",\"old_path\":\"${json_text(s.was)}\",\"new_path\":\"${json_text(s.path)}\",$line}",
         ])
-        return .Some(args)
     }
-    let .Some(args) = r.send_args("comments") else { return .None }
+    append_all(append_all(r.send_args("POST", "/comments"), ["-f", "commit_id=${r.head}"]), s.fields())
+}
+
+/// Where the comment goes, as GitHub names it.
+fn Spot.fields(s: Spot) -> Vec<str> {
     let side: str = if s.old { "LEFT" } else { "RIGHT" }
-    append(mut args, ["-f", "commit_id=${r.head}", "-f", "path=${s.path}", "-F", "line=${s.to}", "-f", "side=$side"])
-    if s.from < s.to { append(mut args, ["-F", "start_line=${s.from}", "-f", "start_side=$side"]) }
-    .Some(args)
+    let v: Vec<str> = ["-f", "path=${s.path}", "-F", "line=${s.to()}", "-f", "side=$side"]
+    if s.from() < s.to() { append(mut v, ["-F", "start_line=${s.from()}", "-f", "start_side=$side"]) }
+    v
+}
+
+fn Draft.json(d: Draft) -> str {
+    let side: str = if d.spot.old { "LEFT" } else { "RIGHT" }
+    let start: str = if d.spot.from() < d.spot.to() {
+        ",\"start_line\":${d.spot.from()},\"start_side\":\"$side\""
+    } else {
+        ""
+    }
+    "{\"path\":\"${json_text(d.spot.path)}\",\"line\":${d.spot.to()},\"side\":\"$side\"$start,\"body\":\"${json_text(d.text)}\"}"
+}
+
+/// What GitHub gets for a review with these comments.
+pub fn review_json(head: str, event: str, text: str, drafts: Vec<Draft>) -> str {
+    let all: str = std.text.join(drafts.map({ d => d.json() }), ",")
+    "{\"commit_id\":\"$head\",\"event\":\"$event\",\"body\":\"${json_text(text)}\",\"comments\":[$all]}"
+}
+
+/// What was said about this request, and after that what is not sent yet.
+fn App.threads_on(app: App, number: u64) -> Vec<Thread> {
+    let v: Vec<Thread> = if app.threads_of == number { app.threads.clone() } else { [] }
+    for d in app.drafts {
+        if d.number != number { continue }
+        v.push(Thread {
+            id: "", reply: "", path: d.spot.path.clone(), line: d.spot.to(), old: d.spot.old, mine: true,
+            remarks: [Remark { author: "", date: "", text: d.text.clone() }],
+        })
+    }
+    v
+}
+
+fn App.thread_here(app: App, r: Request) -> Option<Thread> {
+    if !app.reads_request() || app.spot >= app.diff.len() || app.diff[app.spot].kind != .Remark { return .None }
+    let all: Vec<Thread> = app.threads_on(r.number)
+    let n: u64 = app.diff[app.spot].at
+    if n < all.len() { .Some(all[n].clone()) } else { .None }
 }
 
 fn App.comment_here(mut app: App, r: Request) -> Act {
     let .Some(s) = spot_of(app.diff, app.read_code(), app.has_sides() && app.on_old) else {
         return app.say("One comment can only be on lines of one file. esc lets go of them")
     }
-    // shortcut: GitLab wants a code for each end of a range; add it if several lines are missed there.
-    if r.site == .Gitlab && s.from < s.to {
-        return app.say("On GitLab a comment is on one line. esc lets go of the others")
-    }
-    let .Some(args) = r.remark_args(s) else { return app.say("gitseeker does not know the address of this request") }
     app.about = ["Comment on ${s.name()}"]
-    append(mut app.about, args)
+    append(mut app.about, r.remark_args(s))
+    app.aim = .Some(Draft { number: r.number, spot: s, text: "" })
     app.ask(.Remark)
 }
 
-fn App.review(mut app: App, r: Request) -> Act {
-    if app.reads_request() && !app.read_code().is_empty() { return app.comment_here(r) }
-    let gitlab: bool = r.site == .Gitlab
-    let .Some(args) = r.send_args(if gitlab { "notes" } else { "reviews" }) else {
-        return app.say("gitseeker does not know the address of this request")
-    }
-    let approve: Vec<str> = if gitlab {
-        append_all(r.send_args("approve") ?? [], ["-f", "sha=${r.head}"])
-    } else {
-        append_all(args, ["-f", "commit_id=${r.head}", "-f", "event=APPROVE"])
-    }
-    let all: Vec<Choice> = [
-        Choice.new("Comment", "on all of it. For a line, press l and go to it", .Ask { ask: .Remark }),
-        Choice.new("Approve", "it can be merged as it is", .Send { args: approve, text: "" }),
-    ]
-    app.about = ["Comment on ${r.name()}"]
-    append(
-        mut app.about,
-        if gitlab { args } else { append_all(args, ["-f", "commit_id=${r.head}", "-f", "event=COMMENT"]) },
-    )
-    if !gitlab { all.push(Choice.new("Needs changes", "say what has to change first", .Ask { ask: .Changes })) }
-    app.offer("Review ${r.name()}", move all)
+fn App.keep_draft(mut app: App, text: str) -> Act {
+    let .Some(d) = app.aim.clone() else { return .None }
+    if text.is_empty() { return app.say("Cancelled: nothing typed") }
+    app.drafts.push(Draft { text: text.clone(), ..d })
+    app.unsent = ""
+    app.anchor = .None
+    app.message = "Kept for your review. Go back with h, and r sends all of it"
+    .Refresh
 }
 
-fn append_all(v: Vec<str>, more: Vec<str>) -> Vec<str> {
-    let all: Vec<str> = v.clone()
-    append(mut all, more.clone())
-    all
+fn App.reply_to(mut app: App, r: Request, t: Thread) -> Act {
+    if t.mine { return app.say("This is not sent yet. x drops it, and r in the list sends your review") }
+    app.about = ["Answer ${clean(t.remarks[0].author)}"]
+    append(mut app.about, if t.reply.is_empty() { r.send_args("POST", "/talk") }
+    else if r.site == .Gitlab { r.send_args("POST", "/discussions/${t.reply}/notes") }
+    else { r.send_args("POST", "/comments/${t.reply}/replies") })
+    app.ask(.Remark)
+}
+
+/// Resolves the thread with the cursor or opens it again, or drops a comment that is not sent yet.
+fn App.settle_thread(mut app: App) -> Act {
+    let .Some(r) = app.request_here() else { return .None }
+    let .Some(t) = app.thread_here(r) else {
+        return app.say("x resolves a comment: go to one first. v selects lines, and r comments on them")
+    }
+    if t.mine {
+        let n: u64 = app.diff[app.spot].at - if app.threads_of == r.number { app.threads.len() } else { 0 }
+        let own: Vec<Draft> = app.drafts.filter({ d => d.number == r.number })
+        app.drafts.retain({ d => d.number != r.number })
+        for i in 0..own.len() { if i != n { app.drafts.push(own[i].clone()) } }
+        return .Refresh
+    }
+    if t.reply.is_empty() || (r.site == .Gitlab && t.path.is_empty() && t.remarks.is_empty()) {
+        return app.say("Only comments on code can be resolved")
+    }
+    let args: Vec<str> = if r.site == .Gitlab {
+        append_all(
+            r.send_args("PUT", "/discussions/${t.id}"),
+            ["-F", "resolved=${if t.done { "false" } else { "true" }}"],
+        )
+    } else {
+        let what: str = if t.done { "unresolveReviewThread" } else { "resolveReviewThread" }
+        let (host, _): (str, str) = r.place() ?? ("", "")
+        [
+            "gh",
+            "api",
+            "graphql",
+            "--hostname",
+            host,
+            "-f",
+            "id=${t.id}",
+            "-f",
+            "query=mutation($$id: ID!) { $what(input: { threadId: $$id }) { thread { id } } }",
+        ]
+    }
+    .Send { what: Sending { steps: [args], done: if t.done { "Open again" } else { "Resolved" } } }
+}
+
+/// Forgets the first `n` drafts of a request.
+fn App.drop_drafts(mut app: App, number: u64, n: u64) {
+    let left: u64 = n
+    let v: Vec<Draft> = []
+    for d in app.drafts { if left > 0 && d.number == number { left -= 1 } else { v.push(d.clone()) } }
+    app.drafts = v
+}
+
+fn App.drafts_of(app: App, r: Request) -> Vec<Draft> { app.drafts.filter({ d => d.number == r.number }) }
+
+fn App.review(mut app: App, r: Request) -> Act {
+    if r.place() is .None { return app.say("gitseeker does not know the address of this request") }
+    app.aim = .None
+    if app.thread_here(r) is .Some(t) { return app.reply_to(r, t) }
+    if app.reads_request() && !app.read_code().is_empty() { return app.comment_here(r) }
+    let n: u64 = app.drafts_of(r).len()
+    let with: str = if n == 0 { "" } else { ", with ${plural(n, "comment")} that you kept" }
+    let about: str = if n == 0 { "on all of it. For a line, press l and go to it" } else { "only say something" }
+    let all: Vec<Choice> = [
+        Choice.new("Comment", about, .Ask { ask: .Opinion }),
+        Choice.new("Approve", "it can be merged as it is", app.send_review("APPROVE", "")),
+        Choice.new("Needs changes", "say what has to change first", .Ask { ask: .Changes }),
+    ]
+    app.about = ["Comment on ${r.name()}"]
+    app.offer("Review ${r.name()}$with", move all)
+}
+
+/// Says to GitLab that this request needs changes. What it refuses is in an answer that looks fine otherwise.
+fn Request.refuse_args(r: Request) -> Vec<str> {
+    let (host, project): (str, str) = r.place() ?? ("", "")
+    [
+        "glab", "api", "graphql", "--hostname", host, "-f", "path=$project", "-f", "number=${r.number}", "-f",
+        "query=mutation($$path: ID!, $$number: String!) { mergeRequestRequestChanges(input: { projectPath: $$path, iid: $$number }) { errors } }",
+        "--jq",
+        "(.errors[0].message // .data.mergeRequestRequestChanges.errors[0]) | if . then error(.) else empty end",
+    ]
+}
+
+/// Sends all that was kept for the selected request together with `event`.
+fn App.send_review(mut app: App, event: str, text: str) -> Act {
+    let .Some(r) = app.request_here() else { return .None }
+    let own: Vec<Draft> = app.drafts_of(r)
+    if own.is_empty() && text.is_empty() && event != "APPROVE" { return app.say("Cancelled: nothing typed") }
+    if event == "REQUEST_CHANGES" && text.is_empty() { return app.say("Say what has to change") }
+    if r.site == .Gitlab {
+        let steps: Vec<Vec<str>> = own.map({ d => with_body(r.remark_args(d.spot), d.text) })
+        // Before the text, as that is there again if this is refused, and would go twice.
+        if event == "REQUEST_CHANGES" { steps.push(r.refuse_args()) }
+        if !text.is_empty() { steps.push(with_body(r.send_args("POST", "/notes"), text)) }
+        if event == "APPROVE" { steps.push(append_all(r.send_args("POST", "/approve"), ["-f", "sha=${r.head}"])) }
+        return .Send { what: Sending { steps, text: text.clone(), review: r.number, drafts: own.len(), each: true } }
+    }
+    // As fields `gh` would mix up the lines of several comments.
+    let args: Vec<str> = [
+        "sh",
+        "-c",
+        "printf %s \"$$1\" | { shift; \"$$@\"; }",
+        "sh",
+        review_json(r.head, event, text, own),
+    ]
+    append(mut args, r.send_args("POST", "/reviews"))
+    append(mut args, ["--input", "-"])
+    .Send { what: Sending { steps: [args], text: text.clone(), review: r.number, drafts: own.len() } }
+}
+
+fn merging(args: Vec<str>, how: Vec<str>, done: str) -> Act {
+    .Send { what: Sending { steps: [append_all(args, how)], done: done.clone() } }
+}
+
+fn App.offer_to_merge(mut app: App, r: Request) -> Act {
+    if r.place() is .None { return app.say("gitseeker does not know the address of this request") }
+    if r.draft { return app.say("${r.name()} is a draft. Its author has to say that it is ready first") }
+    let warning: str = match r.state() {
+        .Some(.Failed) => " ${plural(r.count(.Failed), "check")} FAILED.",
+        .Some(.Waiting) => " ${plural(r.count(.Waiting), "check")} not done yet.",
+        _ => "",
+    }
+    let done: str = "${r.name()} is merged into ${clean(r.target)}"
+    let args: Vec<str> = append_all(r.send_args("PUT", "/merge"), ["-f", "sha=${r.head}"])
+    let gitlab: bool = r.site == .Gitlab
+    let all: Vec<Choice> = [
+        Choice.new(
+            "Merge",
+            "all its commits, and one that joins them",
+            merging(args, if gitlab { ["-F", "squash=false"] } else { ["-f", "merge_method=merge"] }, done),
+        ),
+        Choice.new(
+            "Squash",
+            "its changes as one commit",
+            merging(args, if gitlab { ["-F", "squash=true"] } else { ["-f", "merge_method=squash"] }, done),
+        ),
+    ]
+    if !gitlab {
+        all.push(Choice.new(
+            "Rebase",
+            "its commits on top, without one that joins",
+            merging(args, ["-f", "merge_method=rebase"], done),
+        ))
+    }
+    app.offer("Merge ${r.name()} into ${clean(r.target)} on the server?$warning", move all)
+}
+
+/// `page` is where the browser starts one for this branch.
+fn App.offer_proposal(mut app: App, server: str, branch: str, page: str) -> Act {
+    let there: str = "$server/$branch"
+    let name: str = if app.branches.find({ b => b.upstream == there }) is .Some(b) {
+        b.name.clone()
+    } else {
+        branch.clone()
+    }
+    app.about = [server.clone(), branch.clone(), name.clone()]
+    app.offer("Start a pull request of ${clean(name)}", [
+        Choice.new("Here", "you write a title and a description", .Ask { ask: .Proposal }),
+        Choice.new("Draft", "the same, not ready to be merged", .Ask { ask: .Drafted }),
+        Choice.new(
+            "Browser",
+            "on the page of the server",
+            .OpenPage { page: page.clone() },
+        ),
+    ])
+}
+
+fn App.open_proposal(mut app: App, draft: bool) -> Act {
+    let n: Note = if app.proposal.branch == app.about[1] && app.proposal.server == app.about[0] {
+        app.proposal.clone()
+    } else {
+        // With one commit, its message says it already.
+        let title: str = if app.about[2] == app.head.branch && !app.commits.is_empty() {
+            clean(app.commits[0].subject)
+        } else {
+            ""
+        }
+        Note { server: app.about[0].clone(), branch: app.about[1].clone(), title }
+    }
+    n.draft = draft
+    n.in_body = false
+    n.at = n.title.len()
+    app.modal = .Note { n }
+    .None
 }

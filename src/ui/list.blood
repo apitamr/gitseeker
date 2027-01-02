@@ -161,11 +161,6 @@ fn App.paint_heading(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: R
         x = app.put_key(mut grid, x + 2, y, end, "tab", "", terminal.KEY_TAB, 1)
     }
     if row.label == "Changes" { app.paint_progress(mut grid, x, y, end) }
-    // Else nobody could tell an empty list from one that does not work.
-    if row.label == "Branches" && app.requests.is_empty() && app.requests_from is .Some(site) {
-        let what: str = if site == .Gitlab { "no open merge requests" } else { "no open pull requests" }
-        if x + what.len() + 2 <= end { let _ = put_right(mut grid, end, y, what, fg(theme.faint)) }
-    }
 }
 
 fn App.author_color(app: App, author: str) -> u32 {
@@ -344,7 +339,15 @@ fn App.paint_list(mut app: App, mut grid: terminal.Grid, card: Rect) {
         r = Rect { y: r.y + 2, h: r.h - 2, ..r }
     }
     let n: u64 = app.rows.len()
-    if n == 0 {
+    if n == 0 && app.view == .Reviews && app.filter.is_empty() {
+        let said: str = app.why_no_requests()
+        let room: u64 = std.u64.saturating_sub(r.w, 4)
+        let at: u64 = r.y
+        for c in wrap_ranges(said, room, 0, 8) {
+            if at < r.bottom() { let _ = put(mut grid, r.x + 2, at, r.end() - 2, said[c.0..c.1], fg(theme.muted)) }
+            at += 1
+        }
+    } else if n == 0 {
         let _ = put(
             mut grid,
             r.x + 2,

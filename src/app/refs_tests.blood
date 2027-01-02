@@ -120,7 +120,7 @@ test "pull requests: space checks one out, and O opens its page" {
         "7\u{0}Fix it\u{0}ada\u{0}fix\u{0}false\u{0}\u{0}https://github.com/a/b/pull/7\u{0}SUCCESS ci\u{0}\u{0}h1\u{0}b1\u{0}main\u{0}\n",
         .Github,
     )
-    app.open_view(.Branches)
+    app.open_view(.Reviews)
     app.rebuild("p7")
     assert app.rows[app.cursor].kind == .Request
     let grid: terminal.Grid = terminal.new_grid(140, 30)
@@ -135,17 +135,31 @@ test "pull requests: space checks one out, and O opens its page" {
     assert press(mut app, [' ']) is .Shell { run: "echo 'Checking out !7 ...'; glab mr checkout 7", wait: false }
 }
 
-test "pull requests: says so if none is open, once the server has answered" {
+test "reviews: says why there is no list, and asks for more at its end" {
     let app: App = app_with([])
-    app.branches = [Branch { current: true, name: "main", track: "" }]
-    app.open_view(.Branches)
+    app.open_view(.Reviews)
     let grid: terminal.Grid = terminal.new_grid(140, 30)
     app.paint(mut grid)
-    assert !grid_text(grid).contains("no open")
+    assert grid_text(grid).contains("No server yet")
+    app.servers = [Server { name: "origin", url: "https://github.com/a/b.git" }]
+    app.paint(mut grid)
+    assert grid_text(grid).contains("Asking the server")
     app.requests_from = .Some(Site.Github)
     app.paint(mut grid)
-    assert grid_text(grid).contains("no open pull requests")
+    assert grid_text(grid).contains("No open pull requests")
     app.requests_from = .Some(Site.Gitlab)
     app.paint(mut grid)
-    assert grid_text(grid).contains("no open merge requests")
+    assert grid_text(grid).contains("No open merge requests")
+    app.requests_problem = "run gh auth login"
+    app.paint(mut grid)
+    assert grid_text(grid).contains("run gh auth login")
+
+    for _ in 0..30 { app.requests.push(request_to_review(.Github, "https://github.com/a/b/pull/7")) }
+    app.rebuild("")
+    app.page = 10
+    assert !app.wants_more_requests()
+    let _ = press(mut app, ['G'])
+    assert app.wants_more_requests()
+    app.requests_most = 100
+    assert !app.wants_more_requests()
 }

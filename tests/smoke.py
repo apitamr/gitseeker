@@ -80,7 +80,7 @@ t.shows("five")
 t.press("l")
 t.shows("lines")
 t.press("\r]")  # Pick lines, in the second change.
-t.shows("whole")
+t.shows("old side")
 t.press(" ")
 t.until("space stages one line", lambda: git("diff", "--cached", "-U0").endswith("+four"))
 t.press("\x1b")

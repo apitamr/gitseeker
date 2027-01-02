@@ -82,13 +82,12 @@ fn App.paint_mark(mut app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64)
 }
 
 fn App.paint_cursor(app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64) {
-    if app.reads_request() {
+    if app.reads_code() {
         if app.first_row(i) == app.spot { let _ = put(mut grid, x, y, x + 1, "▌", fg(app.theme.accent)) }
         return
     }
     let .Some(n) = app.change_at(i) else { return }
-    if app.in_diff && n == app.change && (app.cursor_lines.is_empty() || app.is_under_cursor(i)) &&
-            n < app.own_changes() {
+    if app.in_diff && n == app.change && n < app.own_changes() {
         let _ = put(mut grid, x, y, x + 1, "▌", fg(app.theme.accent))
     }
 }
@@ -137,12 +136,44 @@ fn App.check_tone(app: App, mark: str) -> u32 {
     match mark { "✓" => app.theme.green, "✗" => app.theme.red, _ => app.theme.yellow }
 }
 
+/// A thread is a card, in another colour while it is not sent yet. A resolved one is a quiet line.
+fn App.paint_remark(app: App, mut grid: terminal.Grid, l: DiffLine, r: Rect, here: bool) {
+    let theme: Theme = app.theme.clone()
+    let (x, y, end) = (r.x, r.y, r.end())
+    if l.removed == CARD_DONE {
+        let at: u64 = if l.more { x } else { put(mut grid, x, y, end, l.text[0.."✓".len()], fg(theme.green)) }
+        let rest: str = if l.more { l.text.clone() } else { l.text["✓".len()..].clone() }
+        let _ = put(mut grid, at, y, end, rest, fg(theme.muted))
+        return
+    }
+    let color: u32 = if l.staged { theme.blue } else { theme.yellow }
+    if !here { fill(mut grid, r, faded(color, theme.card, 222)) }
+    if l.removed == 0 || l.more {
+        let _ = put(mut grid, x, y, end, "│", fg(color))
+        let _ = put(mut grid, end - 1, y, end, "│", fg(color))
+        let _ = put(mut grid, x + 2, y, end - 2, l.text, fg(theme.text))
+        app.mark_found(mut grid, x + 2, y, end - 2, l, l.text)
+        return
+    }
+    let (left, right): (str, str) = if l.removed == CARD_TOP {
+        ("╭", "╮")
+    } else if l.removed == CARD_END {
+        ("╰", "╯")
+    } else {
+        ("├", "┤")
+    }
+    for k in x + 1..end - 1 { let _ = put(mut grid, k, y, end, "─", fg(color)) }
+    let _ = put(mut grid, x, y, end, left, fg(color))
+    let _ = put(mut grid, end - 1, y, end, right, fg(color))
+    if !l.text.is_empty() { let _ = put(mut grid, x + 2, y, end - 2, " ${l.text} ", bold(fg(color))) }
+}
+
 fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64) {
     let theme: Theme = app.theme.clone()
     let l: DiffLine = app.diff[i].clone()
     let own: bool = i < app.own_lines
     let (x, end) = (r.x + 2, r.end() - 2)
-    let here: bool = app.reads_request() && app.is_under_cursor(i)
+    let here: bool = app.reads_code() && app.is_under_cursor(i)
     if here && !is_code_line(l) {
         fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, theme.select)
         app.paint_cursor(mut grid, i, r.x, y)
@@ -160,6 +191,7 @@ fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64
             let at: u64 = put(mut grid, x, y, end, l.text[0..3], fg(app.check_tone(l.text[0..3])))
             let _ = put(mut grid, at, y, end, l.text[3..l.text.len()], fg(theme.text))
         },
+        .Remark => app.paint_remark(mut grid, l, Rect { x, y, w: end - x, h: 1 }, here),
         .Hunk => { let _ = put(mut grid, x + 3, y, end, "⋯ ${l.text}", fg(theme.faint)) },
         .Blame => app.paint_blame(mut grid, i, r, y),
         .Graph => app.paint_graph(mut grid, l.text, x, y, end),
@@ -242,7 +274,7 @@ fn App.paint_diff_pane(mut app: App, mut grid: terminal.Grid, p: Pane, y: u64, k
     let marked: bool = app.is_chosen(k, p.old)
     let band: u32 = if marked { app.theme.select } else { colors.band }
     app.paint_pane(mut grid, p, y, app.diff[k].clone(), no, PaneColors { band, ..colors })
-    if marked || !app.reads_request() { app.paint_cursor(mut grid, k, p.from, y) }
+    if marked || !app.reads_code() { app.paint_cursor(mut grid, k, p.from, y) }
     let .Some(n) = app.change_at(k) else { return }
     if app.has_line_marks(n) { app.paint_mark(mut grid, k, p.mark, y) }
 }

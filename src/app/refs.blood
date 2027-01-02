@@ -54,6 +54,23 @@ pub fn App.request_here(app: App) -> Option<Request> {
     .Some(app.requests[app.rows[app.cursor].i].clone())
 }
 
+/// Whether the list has as many as were asked for, and the cursor comes near its end.
+pub fn App.wants_more_requests(app: App) -> bool {
+    app.view == .Reviews && app.requests_most < 100 && app.requests.len() >= app.requests_most &&
+        app.cursor + app.page >= app.rows.len()
+}
+
+/// What to say where the list would be.
+pub fn App.why_no_requests(app: App) -> str {
+    if app.servers.is_empty() { return "No server yet. @ adds one" }
+    if !app.requests_problem.is_empty() { return app.requests_problem.clone() }
+    match app.requests_from {
+        .Some(.Gitlab) => "No open merge requests. O on a branch starts one",
+        .Some(_) => "No open pull requests. O on a branch starts one",
+        .None => "Asking the server ...",
+    }
+}
+
 fn App.on_request_key(mut app: App, code: u32, r: Request) -> Act {
     match code {
         ' ' => {
@@ -63,6 +80,7 @@ fn App.on_request_key(mut app: App, code: u32, r: Request) -> Act {
         },
         'O' => .OpenPage { page: r.page.clone() },
         'r' => app.review(r),
+        'M' => app.offer_to_merge(r),
         _ => .None,
     }
 }

@@ -50,7 +50,13 @@ fn App.paint_note(mut app: App, mut grid: terminal.Grid, n: Note) {
     let tall: u64 = std.num.clamp<u64>(std.u64.saturating_sub(grid.rows, 12), 2, 10)
     let r: Rect = app.open_dialog(
         mut grid,
-        if is_new { "Commit ${plural(staged, "file")}" } else { "Message of ${n.short}" },
+        if !n.branch.is_empty() {
+            "${if n.draft { "Draft pull request" } else { "Pull request" }} of ${clean(n.branch)}"
+        } else if is_new {
+            "Commit ${plural(staged, "file")}"
+        } else {
+            "Message of ${n.short}"
+        },
         NOTE_W,
         tall + 5,
     )
@@ -60,7 +66,7 @@ fn App.paint_note(mut app: App, mut grid: terminal.Grid, n: Note) {
     let y: u64 = box.bottom() + 1
     let (key, code): (str, u32) = if n.in_body { ("ctrl-s", SEND) } else { ("enter", terminal.KEY_ENTER) }
     let keys: Vec<Hint> = [
-        hint(key, if is_new { "commit" } else { "save" }, code),
+        hint(key, if !n.branch.is_empty() { "send" } else if is_new { "commit" } else { "save" }, code),
         hint("tab", if n.in_body { "title" } else { "description" }, terminal.KEY_TAB),
         hint("esc", "cancel", terminal.KEY_ESCAPE),
     ]
@@ -190,13 +196,20 @@ fn App.paint_palette(mut app: App, mut grid: terminal.Grid, text: str, at: u64, 
 }
 
 fn App.paint_input(mut app: App, mut grid: terminal.Grid, title: str, text: str, empty: str) {
-    let sends: bool = if app.modal is .Input { ask, .. } { ask == .Remark || ask == .Changes } else { false }
+    let sends: bool = if app.modal is .Input { ask, .. } {
+        ask == .Remark || ask == .Opinion || ask == .Changes
+    } else {
+        false
+    }
     let r: Rect = app.open_dialog(mut grid, title, 72, 4)
     app.paint_field(mut grid, r, text, empty)
     let keys: Vec<Hint> = [
         hint("enter", if sends { "send" } else { "done" }, terminal.KEY_ENTER),
         hint("esc", "cancel", terminal.KEY_ESCAPE),
     ]
+    if app.modal is .Input { ask: .Remark, .. } {
+        if app.aim is .Some(_) { keys.push(hint("tab", "keep for your review", terminal.KEY_TAB)) }
+    }
     app.put_hints(mut grid, Rect { y: r.y + 2, ..r }, keys)
 }
 

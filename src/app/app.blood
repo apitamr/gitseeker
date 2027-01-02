@@ -29,8 +29,10 @@ pub enum Act {
     Ignore { lines: Vec<str>, alone: bool },
     Stage { pick: Pick },
     Foreground { args: Vec<str> },
-    /// Sends `text` to the server of a request, or only the answer that `args` has.
-    Send { args: Vec<str>, text: str },
+    /// Sends something to the server of a request.
+    Send { what: Sending },
+    /// Starts a request for a branch of the server.
+    Propose { n: Note },
     /// Starts a rebase that stops at this commit, to change it.
     StopAt { c: Commit },
     /// A command of the user, for a shell. With `wait`, what it prints stays until enter is pressed.
@@ -70,7 +72,10 @@ pub enum Ask {
     Author,
     CoAuthor,
     Remark,
+    Opinion,
     Changes,
+    Proposal,
+    Drafted,
     Code,
     Seek,
     Find,
@@ -109,7 +114,7 @@ fn Style.about(s: Style) -> str {
 pub fn Style.needs(s: Style) -> u64 { match s { .One => 0, .Sides | .Seam => SIDE_COLS, .Margin => MARGIN_COLS } }
 
 @derive(Copy, Eq)
-pub enum View { Work, History, Branches }
+pub enum View { Work, History, Branches, Reviews }
 
 @derive(Copy, Eq)
 pub enum Kind { Heading, Folder, File, Stash, Commit, Branch, Remote, Tag, Worktree, Submodule, Server, Request }
@@ -176,8 +181,19 @@ pub struct App {
     requests: Vec<Request> = [],
     /// Who said so, if anybody did.
     requests_from: Option<Site> = Option<Site>.None,
-    /// A comment that the server did not take.
+    /// Why there is no list of them.
+    requests_problem: str = "",
+    /// How many to ask for, which grows at the end of the list.
+    requests_most: u64 = 30,
+    /// What was said about the request with this number.
+    threads: Vec<Thread> = [],
+    threads_of: u64 = 0,
+    /// The comment that is typed, and those that wait to be sent as one review.
+    aim: Option<Draft> = Option<Draft>.None,
+    drafts: Vec<Draft> = [],
+    /// A comment that the server did not take, and the text of a request that is not started yet.
     unsent: str = "",
+    proposal: Note = Note {},
     // The folders to go back to with esc, the last one first.
     came_from: Vec<str> = [],
     view: View = View.Work,
@@ -233,7 +249,8 @@ pub struct App {
     changes: Vec<Change> = [],
     change: u64 = 0,
     by_line: bool = false,
-    line: u64 = 0,
+    /// Whether the cursor still has to go to the change, which was not loaded yet.
+    find_spot: bool = false,
     cursor_lines: Vec<u64> = [],
     // The line of the cursor in a pull request, where its selection started, and whether it is on the old side.
     spot: u64 = 0,
@@ -276,8 +293,12 @@ fn App.confirm(mut app: App, question: str, move act: Act) -> Act {
 }
 
 fn App.ask(mut app: App, ask: Ask) -> Act {
+    if ask == .Proposal || ask == .Drafted { return app.open_proposal(ask == .Drafted) }
     // One that could not be sent is there again.
-    app.modal = .Input { ask, text: if ask == .Remark || ask == .Changes { app.unsent.clone() } else { "" } }
+    app.modal = .Input {
+        ask,
+        text: if ask == .Remark || ask == .Opinion || ask == .Changes { app.unsent.clone() } else { "" },
+    }
     .None
 }
 

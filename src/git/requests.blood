@@ -25,19 +25,16 @@ pub struct Request {
 }
 
 /// For `gh`, which knows the server and the account, as `glab` does for GitLab. gitseeker itself never sees a password.
-/// shortcut: the newest 30, as each costs the server time; load more on scrolling if that is missed.
-const REQUEST_ARGS: [str; 8] = [
+const REQUEST_ARGS: [str; 6] = [
     "pr",
     "list",
-    "--limit",
-    "30",
     "--json",
     "number,title,author,headRefName,isDraft,reviewDecision,url,statusCheckRollup,body,headRefOid,baseRefOid,baseRefName",
     "--jq",
     ".[] | [(.number | tostring), .title, .author.login, .headRefName, (.isDraft | tostring), .reviewDecision, .url, ([.statusCheckRollup[]? | (if .state then .state elif .status != \"COMPLETED\" then \"PENDING\" else .conclusion end) + \" \" + (.name // .context)] | join(\"\\u0001\")), (.body // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\")), .headRefOid, .baseRefOid, .baseRefName, \"\"] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")",
 ]
 
-const GITLAB_QUERY: str = "query($$path: ID!) { project(fullPath: $$path) { mergeRequests(state: opened, first: 30) { nodes { iid title author { username } sourceBranch draft approved approvedBy(first: 1) { nodes { username } } detailedMergeStatus webUrl description targetBranch diffRefs { headSha baseSha startSha } headPipeline { status jobs(first: 100, retried: false) { nodes { name status allowFailure } } } } } } }"
+const GITLAB_QUERY: str = "query($$path: ID!, $$most: Int!) { project(fullPath: $$path) { mergeRequests(state: opened, first: $$most) { nodes { iid title author { username } sourceBranch draft approved approvedBy(first: 1) { nodes { username } } detailedMergeStatus webUrl description targetBranch diffRefs { headSha baseSha startSha } headPipeline { status jobs(first: 100, retried: false) { nodes { name status allowFailure } } } } } } }"
 
 /// Makes the same of its answer as `REQUEST_ARGS` does. A job that may fail does not count, and neither do those after
 /// one that waits for somebody to start it.
@@ -49,7 +46,7 @@ pub fn host_and_path(page: str) -> Option<(str, str)> {
     halves(parts.1, "/")
 }
 
-fn gitlab_command(root: str, page: str) -> Option<std.sys.Command> {
+fn gitlab_command(root: str, page: str, most: u64) -> Option<std.sys.Command> {
     let .Some(at) = host_and_path(page) else { return .None }
     let cmd: std.sys.Command = std.sys.command("env")
     cmd.cwd = root.clone()
@@ -65,6 +62,8 @@ fn gitlab_command(root: str, page: str) -> Option<std.sys.Command> {
         "query=$GITLAB_QUERY",
         "-f",
         "path=${at.1}",
+        "-F",
+        "most=$most",
         "--jq",
         GITLAB_FILTER,
     ]
@@ -81,11 +80,12 @@ pub fn gitlab_problem(page: str, error: str) -> str {
     ""
 }
 
-fn request_command(root: str) -> std.sys.Command {
+fn request_command(root: str, most: u64) -> std.sys.Command {
     let cmd: std.sys.Command = std.sys.command("env")
     cmd.cwd = root.clone()
     cmd.args = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GIT_TERMINAL_PROMPT=0", "gh"]
     append(mut cmd.args, REQUEST_ARGS.to_vec())
+    append(mut cmd.args, ["--limit", "$most"])
     cmd
 }
 
@@ -124,7 +124,7 @@ pub fn parse_requests(out: str, site: Site) -> Vec<Request> {
             },
             page: f[6].clone(),
             checks,
-            body: f[8].replace("\u{1}", "\n"),
+            body: without_notes(f[8].replace("\u{1}", "\n")),
             head: f[9].clone(),
             base: f[10].clone(),
             target: f[11].clone(),
@@ -151,9 +151,16 @@ fn Request.commits(r: Request, root: str) -> Option<u64> needs { std.sys.Process
     if said.is_empty() { .None } else { .Some(std.num.parse_u64(said) ?? 0) }
 }
 
-fn Request.diff(r: Request, root: str, look: Look, said: Said) -> Vec<DiffLine> needs { std.sys.Process } {
+fn Request.diff(
+    r: Request,
+    root: str,
+    look: Look,
+    said: Said,
+    threads: Vec<Thread>,
+) -> Vec<DiffLine> needs { std.sys.Process } {
     let v: Vec<DiffLine> = r.lines()
     v.push(note_line(.Text, ""))
+    let general: u64 = v.len()
     match r.commits(root) {
         .Some(n) => append(
             mut v,
@@ -161,7 +168,7 @@ fn Request.diff(r: Request, root: str, look: Look, said: Said) -> Vec<DiffLine> 
         ),
         .None => v.push(note_line(.Text, "Its code is not here yet")),
     }
-    v
+    weave(move v, threads, general)
 }
 
 fn Request.count(r: Request, state: CheckState) -> u64 { r.checks.filter({ c => c.state == state }).len() }

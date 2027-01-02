@@ -92,12 +92,7 @@ fn App.reveal_change(mut app: App) {
 
 fn App.place_line_cursor(mut app: App) {
     app.cursor_lines = []
-    if app.reads_request() { app.place_spot() } else if app.in_line_mode() {
-        let groups: Vec<Vec<u64>> = line_groups(app.diff, app.changes[app.change])
-        app.line = std.num.min<u64>(app.line, groups.len() - 1)
-        app.cursor_lines = groups[app.line].clone()
-        if app.show_cursor { app.show_line() }
-    }
+    if app.reads_code() { app.place_spot() }
     app.show_cursor = false
 }
 
@@ -143,7 +138,7 @@ fn App.clamp_scroll(mut app: App) {
 pub fn App.scroll_by(mut app: App, by: i64) {
     app.scroll = step(app.scroll, by, app.diff_rows())
     app.clamp_scroll()
-    if app.reads_request() { return app.keep_spot_in_view() }
+    if app.reads_code() { return app.keep_spot_in_view() }
     let end: u64 = app.scroll + app.page
     let own: u64 = app.own_changes()
     if own == 0 { return }
@@ -152,12 +147,10 @@ pub fn App.scroll_by(mut app: App, by: i64) {
         for i in 0..own {
             if app.changes[i].row >= app.scroll && app.changes[i].row < end {
                 app.change = i
-                app.line = 0
                 break
             }
         }
     }
-    app.line_in_view()
 }
 
 pub struct Stretch { from: u64, to: u64, bands: Vec<Band> }

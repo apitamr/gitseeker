@@ -1,6 +1,6 @@
 namespace gitseeker
 
-const TABS_COLS: u64 = 34
+const TABS_COLS: u64 = 44
 const MIN_COLS: u64 = 40
 const MIN_ROWS: u64 = 10
 const GAP_ROWS: u64 = 20
@@ -22,7 +22,12 @@ fn App.paint_next_step(mut app: App, mut grid: terminal.Grid, end: u64, y: u64) 
 
 fn App.paint_tabs(mut app: App, mut grid: terminal.Grid, x: u64, end: u64, y: u64) {
     let theme: Theme = app.theme.clone()
-    let tabs: [(u32, str, View); 3] = [('1', "Work", .Work), ('2', "History", .History), ('3', "Branches", .Branches)]
+    let tabs: [(u32, str, View); 4] = [
+        ('1', "Work", .Work),
+        ('2', "History", .History),
+        ('3', "Branches", .Branches),
+        ('4', "Reviews", .Reviews),
+    ]
     let at: u64 = x
     for tab in tabs {
         let from: u64 = at
@@ -50,7 +55,8 @@ fn App.paint_header(mut app: App, mut grid: terminal.Grid, r: Rect) {
     }
     if app.head.ahead > 0 { x = put(mut grid, x + 1, y, end, "↑${app.head.ahead}", fg(theme.yellow)) }
     if app.head.behind > 0 { x = put(mut grid, x + 1, y, end, "↓${app.head.behind}", fg(theme.yellow)) }
-    let tabs: u64 = std.num.max<u64>(x + 3, app.diff_x)
+    let last: u64 = std.u64.saturating_sub(end, TABS_COLS)
+    let tabs: u64 = std.num.max<u64>(x + 3, std.num.min<u64>(app.diff_x, last))
     if tabs + TABS_COLS <= end { app.paint_tabs(mut grid, tabs, end, y) }
 }
 
@@ -97,6 +103,18 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
             "comment on ${plural(n, "line")}"
         }
         let left: bool = app.has_sides() && !app.on_old
+        if app.request_here() is .Some(r) { if app.thread_here(r) is .Some(t) {
+            return [
+                if t.mine { hint("x", "drop", 'x') } else { hint("r", "answer", 'r') },
+                if t.mine {
+                    hint("j", "down", 'j')
+                } else {
+                    hint("x", if t.done { "open again" } else { "resolve" }, 'x')
+                },
+                hint("]", "next change", ']'),
+                hint("h", if left { "old side" } else { "back" }, 'h'),
+            ]
+        } }
         return [
             hint("r", what, 'r'),
             if app.anchor is .Some(_) { hint("esc", "let go", terminal.KEY_ESCAPE) } else { hint("v", "select", 'v') },
@@ -106,19 +124,27 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
         ]
     }
     if app.in_line_mode() {
-        if app.shows_commit() {
-            let n: u64 = app.picked.len()
-            return [
-                hint("space", if n > 0 { "use ${plural(n, "line")}" } else { "use this line" }, ' '),
-                hint("x", "select", 'x'), hint("j", "next line", 'j'), hint("h", "whole changes", 'h'),
-            ]
-        }
-        let what: str = if has_unstaged(app.diff, app.cursor_lines) {
-            "stage line"
+        let lines: Vec<u64> = app.lines_to_stage()
+        let n: u64 = if app.picked.is_empty() { lines.len() } else { app.picked.len() }
+        let what: str = if app.shows_commit() {
+            "use"
+        } else if has_unstaged(app.diff, lines) {
+            "stage"
         } else {
-            "unstage line"
+            "unstage"
         }
-        return [hint("space", what, ' '), hint("j", "next line", 'j'), hint("h", "whole changes", 'h')]
+        let keys: Vec<Hint> = []
+        // An edited line is an old and a new one, but one to the eye.
+        let many: bool = app.anchor is .Some(_) || !app.picked.is_empty()
+        if n > 0 { keys.push(hint("space", if many { "$what ${plural(n, "line")}" } else { "$what line" }, ' ')) }
+        if app.shows_commit() { keys.push(hint("x", "select", 'x')) }
+        append(mut keys, [
+            if app.anchor is .Some(_) { hint("esc", "let go", terminal.KEY_ESCAPE) } else { hint("v", "select", 'v') },
+            hint("j", "down", 'j'),
+            hint("]", "next change", ']'),
+            hint("h", if app.has_sides() && !app.on_old { "old side" } else { "whole changes" }, 'h'),
+        ])
+        return keys
     }
     if app.change >= app.own_changes() { return [hint("h", "back", 'h')] }
     let keys: Vec<Hint> = []
@@ -278,6 +304,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
             hint("O", "browser", 'O'),
             hint("l", "read", 'l'),
             hint("r", "review", 'r'),
+            hint("M", "merge", 'M'),
         ],
         .Submodule => [
             hint("enter", "open", terminal.KEY_ENTER),
@@ -309,7 +336,8 @@ fn App.footer_hints(app: App) -> Vec<Hint> {
         if i == 3 && !app.in_diff && app.view == .History { keys.push(hint("I", "in code", 'I')) }
         keys.push(own[i].clone())
     }
-    if (app.view != .Branches || app.compare != .Off) && app.merge is .None && !app.in_blame() {
+    if ((app.view != .Branches && app.view != .Reviews) || app.compare != .Off) && app.merge is .None &&
+        !app.in_blame() && !app.reads_code() {
         keys.push(hint("v", "style", 'v'))
     }
     if !app.in_diff || !app.three_way { keys.push(hint("/", if app.in_diff { "find" } else { "seek" }, '/')) }
@@ -496,6 +524,16 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
             app.about[0],
             text,
             "enter sends it, and others can read it",
+        ),
+        .Input { ask: .Opinion, text } => app.paint_input(
+            mut grid,
+            app.about[0],
+            text,
+            if app.drafts.is_empty() {
+                "enter sends it, and others can read it"
+            } else {
+                "what you think of it (optional)"
+            },
         ),
         .Input { ask: .Changes, text } => app.paint_input(
             mut grid,

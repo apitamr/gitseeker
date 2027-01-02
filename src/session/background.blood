@@ -44,9 +44,14 @@ struct Background {
     // The code of the selected one, and the newest commits of those that were asked for.
     code: Vec<std.sys.IoChild> = [],
     code_asked: Vec<str> = [],
-    // A comment on its way, and its text.
+    // What is on its way to a server.
     sending: Vec<std.sys.IoChild> = [],
-    sent: str = "",
+    sent: Sending = Sending { steps: [] },
+    // What was said about one request, as it was last, and when to ask again.
+    talk: Vec<std.sys.IoChild> = [],
+    talk_of: u64 = 0,
+    talk_said: str = "",
+    talk_at: u64 = 0,
 }
 
 fn online_kind(args: Vec<str>) -> Online { match args[0] { "pull" => .Pulling, "push" => .Pushing, _ => .Fetching } }
@@ -157,19 +162,22 @@ fn Background.try_merges(mut b: Background, app: App) -> bool needs { std.sys.Pr
 }
 
 fn Background.follows_requests(b: Background, app: App) -> bool {
-    app.view == .Branches && b.requests.is_empty() && !app.servers.is_empty()
+    app.view == .Reviews && b.requests.is_empty() && !app.servers.is_empty()
 }
 
 /// `gh` finds the project by itself, also through a name that only ssh knows.
-fn Background.ask_for_requests(mut b: Background, app: App) needs { std.sys.Process, std.sys.Fs } {
+fn Background.ask_for_requests(mut b: Background, mut app: App) needs { std.sys.Process, std.sys.Fs } {
     let page: str = web_page(git_trimmed(app.root, ["remote", "get-url", app.server()])) ?? ""
     let site: Site = site_of(app.root, page)
     b.requests_site = site
     b.requests_page = page.clone()
     let cmd: std.sys.Command = match site {
-        .Github => request_command(app.root),
-        .Gitlab => gitlab_command(app.root, page) ?? return,
-        .Bitbucket => return,
+        .Github => request_command(app.root, app.requests_most),
+        .Gitlab => gitlab_command(app.root, page, app.requests_most) ?? return,
+        .Bitbucket => {
+            app.requests_problem = "gitseeker cannot list pull requests of Bitbucket yet. O on a branch opens its page"
+            return
+        },
     }
     if started(cmd) is .Ok(child) { b.requests.push(move child) }
 }
@@ -179,7 +187,7 @@ fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool n
     if b.requests.is_empty() {
         if b.follows_requests(app) && now >= b.requests_at {
             b.requests_at = now + FETCH_NS
-            b.ask_for_requests(app)
+            b.ask_for_requests(mut app)
         }
         return false
     }
@@ -191,6 +199,7 @@ fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool n
         .Ok(said) => {
             let first: bool = app.requests_from is .None
             app.requests_from = .Some(b.requests_site)
+            app.requests_problem = ""
             if said == b.requests_said { return first }
             // The selected one may be gone now.
             let key: str = app.selected_key()
@@ -202,11 +211,18 @@ fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool n
         // No `gh`, no network, or not a server it knows.
         .Err(e) => {
             b.requests_at = now + REST_NS
+            let tool: str = if b.requests_site == .Gitlab { "glab" } else { "gh" }
+            app.requests_problem = if e.contains("$tool: No such file") || e.contains("‘$tool’: No such file") ||
+                e.contains("'$tool': No such file") {
+                "This needs $tool, the command of ${if b.requests_site == .Gitlab { "GitLab" } else { "GitHub" }}. Install it, run $tool auth login, and press R"
+            } else {
+                "No answer from the server. R asks again"
+            }
             if b.requests_site == .Gitlab {
                 let problem: str = gitlab_problem(b.requests_page, e)
-                if !problem.is_empty() { app.message = problem }
+                if !problem.is_empty() { app.requests_problem = problem }
             } else if e.contains("gh auth login") {
-                app.message = "To see pull requests here, run gh auth login"
+                app.requests_problem = "To see pull requests here, run gh auth login, and press R"
             }
             false
         },
@@ -238,28 +254,29 @@ fn Background.take_code(mut b: Background, mut app: App, now: u64, quiet_at: u64
 }
 
 /// `gh` and `glab` know the account. What is sent is public at once, so only a key of the user comes here.
-fn Background.send(mut b: Background, mut app: App, args: Vec<str>, text: str) needs { std.sys.Process } {
+fn Background.send(mut b: Background, mut app: App, what: Sending) needs { std.sys.Process } {
     if !b.sending.is_empty() {
-        app.unsent = text.clone()
-        app.message = "The one before is still on its way. Press r again in a moment"
+        app.unsent = what.text.clone()
+        app.message = "The one before is still on its way. Try again in a moment"
         return
     }
-    let cmd: std.sys.Command = std.sys.command("env")
-    cmd.cwd = app.root.clone()
-    cmd.args = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GLAB_NO_PROMPT=1", "GLAB_CHECK_UPDATE=false"]
-    append(mut cmd.args, args.clone())
-    append(mut cmd.args, if text.is_empty() { ["--method", "POST"] } else { ["--method", "POST", "-f", "body=$text"] })
-    match started(cmd) {
+    b.sent = what.clone()
+    b.send_next(mut app)
+}
+
+fn Background.send_next(mut b: Background, mut app: App) needs { std.sys.Process } {
+    match started(tool_command(app.root, b.sent.steps[0])) {
         .Ok(child) => {
             b.sending.push(move child)
-            b.sent = text.clone()
             app.message = "Sending ..."
         },
-        .Err(e) => {
-            app.unsent = text.clone()
-            app.message = "Not sent: $e"
-        },
+        .Err(e) => b.not_sent(mut app, e),
     }
+}
+
+fn Background.not_sent(mut b: Background, mut app: App, why: str) {
+    app.unsent = b.sent.text.clone()
+    app.message = "Not sent: $why"
 }
 
 /// What a server says when it does not take a comment. `gh` has the reason only in the answer itself.
@@ -269,29 +286,81 @@ pub fn refusal(out: str, error: str) -> str {
     if out.contains("must be part of the") {
         return "GitHub only takes comments on lines near a change, and not across a gap"
     }
+    let asked: str = "--jq error: error: "
+    if error.contains(asked) {
+        return "GitLab says: ${clean(error[(error.find(asked) ?? 0) + asked.len()..].trim().replace("\n", " "))}"
+    }
     let lines: Vec<str> = error.lines().map({ l => clean(l.trim()) }).filter({ l => !l.is_empty() })
     if lines.is_empty() { "the server does not say why" } else { std.text.join(lines, " ") }
 }
 
-fn Background.take_sent(mut b: Background, mut app: App) needs { std.sys.Process } {
-    if b.sending.is_empty() { return }
+/// True if something has gone out, so that what was kept is not shown as waiting any more.
+fn Background.take_sent(mut b: Background, mut app: App) -> bool needs { std.sys.Process } {
+    if b.sending.is_empty() { return false }
     let ended: bool = try { b.sending[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
-    if !ended { return }
+    if !ended { return false }
+    let wrong: str = ""
     for child in move std.mem.take(mut b.sending) {
-        let wrong: str = try {
+        wrong = try {
             let o: std.sys.Output = child.close()?
             if o.status is .Code { code: 0 } { "" } else { refusal(o.stdout, o.stderr) }
         } catch { std.sys.IoError { path, kind } => "$path: $kind" }
-        if wrong.is_empty() {
-            app.unsent = ""
-            app.picked = []
-            app.message = "Sent. O shows it in the browser"
-            b.requests_at = 0
-        } else {
-            app.unsent = b.sent.clone()
-            app.message = "Not sent: $wrong"
-        }
     }
+    if !wrong.is_empty() {
+        b.not_sent(mut app, wrong)
+        return false
+    }
+    b.sent.steps = b.sent.steps[1..].to_vec()
+    // What is there already must not go again if a later one fails, and what was kept meanwhile has to stay.
+    let gone: u64 = if b.sent.each {
+        std.num.min<u64>(b.sent.drafts, 1)
+    } else if b.sent.steps.is_empty() { b.sent.drafts } else { 0 }
+    app.drop_drafts(b.sent.review, gone)
+    b.sent.drafts -= gone
+    if !b.sent.steps.is_empty() {
+        b.send_next(mut app)
+        return true
+    }
+    app.unsent = ""
+    app.picked = []
+    app.anchor = .None
+    app.message = b.sent.done.clone()
+    if b.sent.starts { app.proposal = Note {} }
+    b.requests_at = 0
+    b.talk_at = 0
+    b.fetch_at = 0
+    true
+}
+
+fn Background.wants_talk(b: Background, app: App, now: u64) -> bool {
+    if !b.talk.is_empty() { return false }
+    if app.request_here() is .Some(r) { b.talk_of != r.number || now >= b.talk_at } else { false }
+}
+
+/// Gets what was said about the selected request once the keys rest on it. True if there is something new.
+fn Background.take_talk(mut b: Background, mut app: App, now: u64, quiet_at: u64) -> bool needs { std.sys.Process } {
+    if b.talk.is_empty() {
+        if now < quiet_at || !b.wants_talk(app, now) { return false }
+        let .Some(r) = app.request_here() else { return false }
+        b.talk_of = r.number
+        b.talk_at = now + FETCH_NS
+        if r.talk_command(app.root) is .Some(cmd) { if started(cmd) is .Ok(child) { b.talk.push(move child) } }
+        return false
+    }
+    let ended: bool = try { b.talk[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended { return false }
+    let answer: Result<str, str> = .Err("")
+    for child in move std.mem.take(mut b.talk) { answer = answer_of(move child) }
+    let .Ok(said) = answer else {
+        b.talk_at = now + REST_NS
+        return false
+    }
+    if said == b.talk_said && app.threads_of == b.talk_of { return false }
+    let nothing: bool = said.is_empty() && app.threads_of != b.talk_of
+    app.threads = parse_threads(said)
+    b.talk_said = said
+    app.threads_of = b.talk_of
+    !nothing
 }
 
 fn Background.count_lines(mut b: Background, root: str) needs { std.sys.Process } {
@@ -386,7 +455,12 @@ fn Background.tick(
     let marks: bool = b.try_merges(app)
     if b.take_requests(mut app, now) { marks = true }
     if b.take_code(mut app, now, quiet_at) { marks = true }
-    b.take_sent(mut app)
+    if b.take_sent(mut app) { marks = true }
+    if b.take_talk(mut app, now, quiet_at) { marks = true }
+    if app.wants_more_requests() {
+        app.requests_most = 100
+        b.requests_at = 0
+    }
     b.fetch_if_due(mut app, now, quiet_at)
     if marks || b.child.is_empty() { return marks }
     app.spinner = now / SPIN_NS
@@ -409,9 +483,11 @@ fn Background.wake(b: Background, app: App, now: u64, quiet_at: u64) -> u64 {
     if b.has_merges_to_try(app) { return now }
     if b.follows_requests(app) { at = std.num.min<u64>(at, std.num.max<u64>(b.requests_at, now)) }
     if b.wants_code(app) { at = std.num.min<u64>(at, std.num.max<u64>(quiet_at, now)) }
+    if b.wants_talk(app, now) { at = std.num.min<u64>(at, std.num.max<u64>(quiet_at, now)) }
+    else if app.request_here() is .Some(_) { at = std.num.min<u64>(at, std.num.max<u64>(b.talk_at, now)) }
     let searching: bool = !b.search.is_empty() && app.log.commits.len() < app.commit_limit
     if searching || !b.trying.is_empty() || !b.requests.is_empty() || !b.code.is_empty() ||
-        !b.sending.is_empty() {
+        !b.sending.is_empty() || !b.talk.is_empty() {
         std.num.min<u64>(at, now + FOUND_NS)
     } else {
         at
@@ -425,11 +501,12 @@ fn Background.wait(mut b: Background) {
 
 /// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
 fn Background.leave(move b: Background) needs { std.sys.Process } {
-    let Background { child: online, counting, status, search, trying, requests, code, sending, .. } = move b
+    let Background { child: online, counting, status, search, trying, requests, code, sending, talk, .. } = move b
     for child in move status { child.abort() }
     for child in move search { child.abort() }
     for child in move counting { child.abort() }
     for child in move requests { child.abort() }
+    for child in move talk { child.abort() }
     // These clean up after themselves.
     for child in move trying { online.push(move child) }
     for child in move code { online.push(move child) }

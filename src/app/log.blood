@@ -39,7 +39,7 @@ pub fn App.path_here(app: App) -> str {
     if row.kind == .File { return app.files[row.i].path.clone() }
     if !app.in_diff || app.diff.is_empty() { return "" }
     let last: u64 = app.diff.len() - 1
-    let i: u64 = if app.reads_request() {
+    let i: u64 = if app.reads_code() {
         app.spot
     } else if app.change < app.changes.len() { app.changes[app.change].from } else { app.top_line() }
     i = std.num.min<u64>(i, last)

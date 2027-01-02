@@ -142,12 +142,18 @@ fn App.paint_links(
     let c: SideCols = side_cols(r)
     let scroll: u64 = app.scroll
     let links: Vec<Link> = []
+    // `side_row` counts the gaps from the start each time, which is slow with thousands of changes.
+    let at_top: [u64; 2] = [gaps_before(bands, 0, top), gaps_before(bands, 1, top)]
+    let above: [u64; 2] = [0, 0]
     for i in 0..bands.len() {
+        let b: Band = bands[i]
+        let (left, right): (u64, u64) = (b.row + at_top[0] - above[0], b.row + at_top[1] - above[1])
+        above = [above[0] + b.rows - b.lens[0], above[1] + b.rows - b.lens[1]]
         let first: u64 = app.changes[ids[i]].from
         let colors: PaneColors = app.side_colors(first)
         let color: u32 = link_color(app.theme, colors.band, colors.tone)
-        let old: Range = range_at(side_row(bands, 0, top, bands[i].row), bands[i].lens[0])
-        let new: Range = range_at(side_row(bands, 1, top, bands[i].row), bands[i].lens[1])
+        let old: Range = range_at(left, b.lens[0])
+        let new: Range = range_at(right, b.lens[1])
         if old.from >= end && new.from >= end { break }
         if old.to < scroll && new.to < scroll { continue }
         links.push(Link { l: old, h: new, tint: color })
