@@ -39,6 +39,7 @@ pub enum Act {
     Copy { text: str },
     /// Opens the page of a commit, or the one to start a pull request of a branch.
     Browse { server: str, commit: str, branch: str },
+    OpenPage { page: str },
     Keep,
     Settle { file: Settled },
 }
@@ -107,7 +108,7 @@ pub fn Style.needs(s: Style) -> u64 { match s { .One => 0, .Sides | .Seam => SID
 pub enum View { Work, History, Branches }
 
 @derive(Copy, Eq)
-pub enum Kind { Heading, Folder, File, Stash, Commit, Branch, Remote, Tag, Worktree, Submodule, Server }
+pub enum Kind { Heading, Folder, File, Stash, Commit, Branch, Remote, Tag, Worktree, Submodule, Server, Request }
 
 pub struct Row { kind: Kind, i: u64 = 0, label: str = "", path: str = "", depth: u64 = 0 }
 
@@ -168,6 +169,7 @@ pub struct App {
     worktrees: Vec<Worktree> = [],
     submodules: Vec<Submodule> = [],
     servers: Vec<Server> = [],
+    requests: Vec<Request> = [],
     // The folders to go back to with esc, the last one first.
     came_from: Vec<str> = [],
     view: View = View.Work,

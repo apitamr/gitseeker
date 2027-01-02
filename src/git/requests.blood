@@ -1,0 +1,114 @@
+namespace gitseeker
+
+@derive(Copy, Eq)
+pub enum CheckState { Passed, Failed, Waiting }
+
+pub struct RequestCheck { state: CheckState, name: str }
+
+/// A pull request that is open.
+pub struct Request {
+    number: u64,
+    title: str,
+    author: str,
+    branch: str,
+    draft: bool,
+    review: str,
+    page: str,
+    checks: Vec<RequestCheck> = [],
+    body: str = "",
+}
+
+/// For `gh`, which knows the server and the account. gitseeker itself never sees a password.
+/// shortcut: the newest 30, as each costs the server time; load more on scrolling if that is missed.
+const REQUEST_ARGS: [str; 8] = [
+    "pr",
+    "list",
+    "--limit",
+    "30",
+    "--json",
+    "number,title,author,headRefName,isDraft,reviewDecision,url,statusCheckRollup,body",
+    "--jq",
+    ".[] | [(.number | tostring), .title, .author.login, .headRefName, (.isDraft | tostring), .reviewDecision, .url, ([.statusCheckRollup[]? | (if .state then .state elif .status != \"COMPLETED\" then \"PENDING\" else .conclusion end) + \" \" + (.name // .context)] | join(\"\\u0001\")), (.body // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\"))] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")",
+]
+
+fn request_command(root: str) -> std.sys.Command {
+    let cmd: std.sys.Command = std.sys.command("env")
+    cmd.cwd = root.clone()
+    cmd.args = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GIT_TERMINAL_PROMPT=0", "gh"]
+    append(mut cmd.args, REQUEST_ARGS.to_vec())
+    cmd
+}
+
+/// Nothing for a check that did not have to run.
+fn parse_check(text: str) -> Option<RequestCheck> {
+    let end: u64 = text.find(" ") ?? text.len()
+    let state: CheckState = match text[0..end] {
+        "SUCCESS" | "NEUTRAL" => .Passed,
+        "SKIPPED" => return .None,
+        "PENDING" | "EXPECTED" => .Waiting,
+        _ => .Failed,
+    }
+    .Some(RequestCheck { state, name: text[end..text.len()].trim() })
+}
+
+pub fn parse_requests(out: str) -> Vec<Request> {
+    let v: Vec<Request> = []
+    for f in records(out, 9) {
+        let checks: Vec<RequestCheck> = []
+        if !f[7].is_empty() {
+            for c in f[7].split("\u{1}") { if parse_check(c) is .Some(known) { checks.push(known.clone()) } }
+        }
+        v.push(Request {
+            number: std.num.parse_u64(f[0]) ?? 0,
+            title: f[1].clone(),
+            author: f[2].replace("app/", ""),
+            branch: f[3].clone(),
+            draft: f[4] == "true",
+            review: match f[5] {
+                "APPROVED" => "approved",
+                "CHANGES_REQUESTED" => "changes asked for",
+                "REVIEW_REQUIRED" => "waits for a review",
+                _ => "",
+            },
+            page: f[6].clone(),
+            checks,
+            body: f[8].replace("\u{1}", "\n"),
+        })
+    }
+    v.retain({ r => r.number > 0 && r.page.starts_with("https://") })
+    v
+}
+
+fn Request.count(r: Request, state: CheckState) -> u64 { r.checks.filter({ c => c.state == state }).len() }
+
+/// What all its checks come to. Nothing without any.
+pub fn Request.state(r: Request) -> Option<CheckState> {
+    if r.checks.is_empty() { .None }
+    else if r.count(.Failed) > 0 { .Some(.Failed) }
+    else if r.count(.Waiting) > 0 { .Some(.Waiting) }
+    else { .Some(.Passed) }
+}
+
+fn CheckState.mark(s: CheckState) -> str { match s { .Passed => "✓", .Failed => "✗", .Waiting => "●" } }
+
+pub fn Request.lines(r: Request) -> Vec<DiffLine> {
+    let about: str = "${clean(r.author)} wants to merge ${clean(r.branch)}"
+    if r.draft { about.push(", a draft") }
+    if !r.review.is_empty() { about.push(", ${r.review}") }
+    let v: Vec<DiffLine> = [
+        note_line(.Title, "#${r.number} ${clean(r.title)}"),
+        note_line(.Text, about),
+        note_line(.Text, ""),
+    ]
+    let order: [CheckState; 2] = [.Failed, .Waiting]
+    for state in order {
+        for c in r.checks { if c.state == state { v.push(note_line(.Check, "${state.mark()} ${clean(c.name)}")) } }
+    }
+    let passed: u64 = r.count(.Passed)
+    if passed > 0 { v.push(note_line(.Check, "✓ ${plural(passed, "check")} passed")) }
+    if r.checks.is_empty() { v.push(note_line(.Text, "No checks")) }
+    if r.body.trim().is_empty() { return v }
+    v.push(note_line(.Text, ""))
+    for l in r.body.trim().lines() { v.push(note_line(.Text, clean(l))) }
+    v
+}

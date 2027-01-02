@@ -16,7 +16,7 @@ pub struct Head {
 }
 pub struct File { x: u8, y: u8, path: str, orig: str, added: u64 = 0, removed: u64 = 0 }
 /// `merged` says that the main branch has all of it, so it can go.
-pub struct Branch { current: bool, name: str, track: str, upstream: str = "", merged: bool = false }
+pub struct Branch { current: bool, name: str, track: str, upstream: str = "", hash: str = "", merged: bool = false }
 /// A branch on a server. `name` starts with the remote, and `branch` is what it is called there.
 pub struct Remote { name: str, branch: str, age: str }
 /// `hash` is that of the commit.
@@ -128,9 +128,13 @@ fn records(out: str, n: u64) -> Vec<Vec<str>> {
 }
 
 pub fn parse_branches(out: str) -> Vec<Branch> {
-    records(out, 4).map(
-        { f => Branch { current: f[0] == "*", name: f[1].clone(), track: f[2].clone(), upstream: f[3].clone() } },
-    )
+    records(out, 5).map({ f => Branch {
+        current: f[0] == "*",
+        name: f[1].clone(),
+        track: f[2].clone(),
+        upstream: f[3].clone(),
+        hash: f[4].clone(),
+    } })
 }
 
 const COMMIT_FORMAT: str = "--format=%H%x00%h%x00%an%x00%ar%x00%s%x00%P%x00%D"
@@ -221,7 +225,7 @@ fn branch_args() -> Vec<str> {
         "for-each-ref",
         "--sort=-HEAD",
         "--sort=-committerdate",
-        "--format=%(HEAD)%00%(refname:lstrip=2)%00%(upstream:track,nobracket)%00%(upstream:lstrip=2)",
+        "--format=%(HEAD)%00%(refname:lstrip=2)%00%(upstream:track,nobracket)%00%(upstream:lstrip=2)%00%(objectname)",
         "refs/heads",
     ]
 }
@@ -291,25 +295,65 @@ fn remote_args() -> Vec<str> {
     ]
 }
 
-/// Asks for the branches that the main one has all of, here or on the server. Nothing if no branch is the main one.
-/// shortcut: misses those that were squashed into it, as no commit of them is there; compare the patches if that is missed.
-pub fn merged_args(remotes: str, local: Vec<Branch>) -> Option<(str, Vec<str>)> {
-    let args: Vec<str> = ["for-each-ref", "--format=%(refname:lstrip=2)"]
+/// The name of the main branch, and where it is: on the server, here, or both.
+pub fn main_branch(remotes: str, local: Vec<Branch>) -> Option<(str, Vec<str>)> {
+    let at: Vec<str> = []
     let heads: Vec<Vec<str>> = records(remotes, 4).filter({ f => f[1] == "HEAD" && !f[3].is_empty() })
     let name: str = ""
     if !heads.is_empty() {
         let head: Vec<str> = heads[heads.find_index({ f => f[0] == "origin/HEAD" }) ?? 0].clone()
-        args.push("--merged=${head[3]}")
+        at.push(head[3].clone())
         name = head[3].replace("refs/remotes/${head[0][0..head[0].len() - 4]}", "")
     } else if local.find_index({ b => b.name == "main" || b.name == "master" }) is .Some(n) {
         let b: Branch = local[n].clone()
         name = b.name
-        if !b.upstream.is_empty() && b.track != "gone" { args.push("--merged=refs/remotes/${b.upstream}") }
+        if !b.upstream.is_empty() && b.track != "gone" { at.push("refs/remotes/${b.upstream}") }
     }
-    if local.any({ b => b.name == name }) { args.push("--merged=refs/heads/$name") }
-    if name.is_empty() { return .None }
+    if local.any({ b => b.name == name }) { at.push("refs/heads/$name") }
+    if name.is_empty() { .None } else { .Some((name, at)) }
+}
+
+/// Asks for the branches that the main one has all commits of.
+fn merged_args(main: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["for-each-ref", "--format=%(refname:lstrip=2)"]
+    for m in main { args.push("--merged=$m") }
     args.push("refs/heads")
-    .Some((name, args))
+    args
+}
+
+/// Merges each pair it is given, "MAIN BRANCH", and says the result. What git writes for that goes to a folder that is
+/// then deleted, and it fetches nothing.
+const TRY_MERGES: str = "d=$$(mktemp -d) || exit 1; trap 'rm -rf \"$$d\"' EXIT; o=$$(git rev-parse --path-format=absolute --git-path objects) || exit 1; printf '%s\\n' \"$$@\" | GIT_NO_LAZY_FETCH=1 GIT_OBJECT_DIRECTORY=\"$$d\" GIT_ALTERNATE_OBJECT_DIRECTORIES=\"$$o\" git merge-tree --stdin --name-only --no-messages --allow-unrelated-histories"
+
+/// shortcut: tries only the first ones, which are the newest; try the others later if they are missed.
+const TRIED: u64 = 500
+
+/// For `TRY_MERGES`. The main branch with itself comes first, to know what "nothing changed" looks like.
+pub fn merge_pairs(main: Vec<str>, hashes: Vec<str>) -> Vec<str> {
+    let v: Vec<str> = []
+    if hashes.is_empty() { return v }
+    for m in main {
+        v.push("$m $m")
+        for i in 0..std.num.min<u64>(hashes.len(), TRIED) { v.push("$m ${hashes[i]}") }
+    }
+    v
+}
+
+/// The commits that change nothing in the main branch, as it has all they do: they were squashed into it.
+/// shortcut: misses those whose lines the main branch has changed again since; compare the patches if that is missed.
+pub fn merged_in(pairs: Vec<str>, said: str) -> Vec<str> {
+    let v: Vec<str> = []
+    let same: str = ""
+    let results: Vec<str> = said.split("\u{0}\u{0}")
+    for i in 0..std.num.min<u64>(pairs.len(), results.len()) {
+        let ends: Vec<str> = pairs[i].split(" ")
+        if ends[0] == ends[1] {
+            same = results[i].clone()
+        } else if !same.is_empty() && results[i] == same {
+            v.push(ends[1].clone())
+        }
+    }
+    v
 }
 
 /// Long-lived branches, which stay even if all of them is in the main one.

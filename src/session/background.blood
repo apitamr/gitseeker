@@ -24,10 +24,21 @@ struct Background {
     // The branches, tags and so on as they were last read.
     refs: u64 = 0,
     refreshes: u64 = 0,
-    // The search for the code of the open log, what it said so far, and the commits that no server has.
+    // The search for the code of the open log, its last unfinished line, and the commits that no server has.
     search: Vec<std.sys.IoChild> = [],
     found: std.bytes.Bytes = std.bytes.Bytes.new(),
     unpushed: Set<str> = Set.new<str>(),
+    // Which branches to try to merge, for which `refs` that began, and with which of them, as `pairs` can change
+    // before the answer is there. `squashed` has the commits of those that change nothing.
+    pairs: Vec<str> = [],
+    tried: Option<u64> = .None,
+    tried_pairs: Vec<str> = [],
+    trying: Vec<std.sys.IoChild> = [],
+    squashed: Vec<str> = [],
+    // What the server says of its pull requests, as it was last, and when to ask again.
+    requests: Vec<std.sys.IoChild> = [],
+    requests_said: str = "",
+    requests_at: u64 = 0,
 }
 
 fn online_kind(args: Vec<str>) -> Online { match args[0] { "pull" => .Pulling, "push" => .Pushing, _ => .Fetching } }
@@ -42,8 +53,8 @@ fn Background.stop_search(mut b: Background) needs { std.sys.Process } {
     for child in move std.mem.take(mut b.search) { child.abort() }
 }
 
-/// shortcut: shows the newest `FOUND` commits; read on from the last one if more are missed.
-const FOUND: u64 = 1000
+/// More than any history has. Git waits while nobody reads on, so it searches only as far as you scroll.
+const EVERY_COMMIT: u64 = 2_000_000_000
 const FOUND_NS: u64 = 30_000_000
 
 /// Begins the search of the open log, and again if its branch has moved.
@@ -60,7 +71,7 @@ fn Background.search_code(mut b: Background, mut app: App) needs { std.sys.Proce
     }
     app.log.searched = now
     app.log.commits = []
-    let args: Vec<str> = log_args(FOUND, ["-S${app.log.code}", rev])
+    let args: Vec<str> = log_args(EVERY_COMMIT, ["-i", "-S${app.log.code}", rev])
     match started(git_command(app.root, args)) {
         .Ok(child) => {
             b.search.push(move child)
@@ -70,34 +81,106 @@ fn Background.search_code(mut b: Background, mut app: App) needs { std.sys.Proce
     }
 }
 
-/// Shows what the search has found since the last time.
+/// Adds the commits that have come in whole.
+fn Background.take_lines(mut b: Background, mut app: App) {
+    let end: u64 = b.found.len()
+    while end > 0 && b.found.view_of()[end - 1] != '\n' { end -= 1 }
+    if end == 0 { return }
+    for c in parse_commits(std.text.from_utf8_lossy(b.found.view_of()[0..end])) {
+        app.log.commits.push(Commit { pushed: !b.unpushed.contains(c.hash), ..c.clone() })
+    }
+    b.found.consume(end)
+}
+
+/// Shows what the search has found since the last time, up to as many as are shown at once.
 fn Background.take_found(mut b: Background, mut app: App, now: u64) needs { std.sys.Process } {
     if b.search.is_empty() { return }
     if !app.in_code_log() {
         b.stop_search()
         return
     }
+    app.log.searching = app.log.commits.len() < app.commit_limit
+    if !app.log.searching { return }
     app.spinner = now / SPIN_NS
-    let had: u64 = b.found.len()
+    let had: u64 = app.log.commits.len()
     let ended: bool = false
-    while !ended {
+    while !ended && app.log.commits.len() < app.commit_limit {
         ended = try { b.search[0].read_stdout_within(mut b.found, 0)? == 0 } catch {
             std.sys.IoError { kind, .. } => {
                 if kind == .TimedOut { break }
                 true
             },
         }
+        b.take_lines(mut app)
     }
-    if b.found.len() > had {
-        let text: str = std.text.from_utf8_lossy(b.found.view_of())
-        app.log.commits = parse_commits(text[0..std.text.rfind(text, "\n") ?? 0].clone())
-        for c in mut app.log.commits { c.pushed = !b.unpushed.contains(c.hash) }
+    if app.log.commits.len() > had {
         let key: str = app.selected_key()
         app.rebuild(key)
     }
     if ended {
         b.stop_search()
         app.log.searching = false
+    }
+}
+
+fn Background.has_merges_to_try(b: Background, app: App) -> bool {
+    app.view == .Branches && b.trying.is_empty() && b.tried != .Some(b.refs) && !b.pairs.is_empty()
+}
+
+/// Tries the merges that `reload` asked for, as soon as the branches are looked at. True if that found others than before.
+fn Background.try_merges(mut b: Background, app: App) -> bool needs { std.sys.Process } {
+    if b.trying.is_empty() {
+        if b.has_merges_to_try(app) {
+            b.tried = .Some(b.refs)
+            b.tried_pairs = b.pairs.clone()
+            if started(shell_command(app.root, TRY_MERGES, b.tried_pairs)) is .Ok(child) { b.trying.push(move child) }
+        }
+        return false
+    }
+    let ended: bool = try { b.trying[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended { return false }
+    let found: Vec<str> = []
+    for child in move std.mem.take(mut b.trying) { found = merged_in(b.tried_pairs, or_empty(answer_of(move child))) }
+    if found == b.squashed { return false }
+    b.squashed = found
+    // Reads the branches again, which marks them.
+    b.refreshes = FULL_EVERY
+    true
+}
+
+fn Background.follows_requests(b: Background, app: App) -> bool {
+    app.view == .Branches && b.requests.is_empty() && !app.servers.is_empty()
+}
+
+/// Asks for the pull requests while the branches are looked at. True if they are others than before.
+fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool needs { std.sys.Process } {
+    if b.requests.is_empty() {
+        if b.follows_requests(app) && now >= b.requests_at {
+            b.requests_at = now + FETCH_NS
+            if started(request_command(app.root)) is .Ok(child) { b.requests.push(move child) }
+        }
+        return false
+    }
+    let ended: bool = try { b.requests[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended { return false }
+    let answer: Result<str, str> = .Err("")
+    for child in move std.mem.take(mut b.requests) { answer = answer_of(move child) }
+    match answer {
+        .Ok(said) => {
+            if said == b.requests_said { return false }
+            // The selected one may be gone now.
+            let key: str = app.selected_key()
+            app.requests = parse_requests(said)
+            b.requests_said = said
+            app.rebuild(key)
+            true
+        },
+        // No `gh`, no network, or not a server it knows.
+        .Err(e) => {
+            b.requests_at = now + REST_NS
+            if e.contains("gh auth login") { app.message = "To see pull requests here, run gh auth login" }
+            false
+        },
     }
 }
 
@@ -190,8 +273,10 @@ fn Background.tick(
 ) -> bool needs { std.sys.Process, std.sys.Fs } {
     b.take_counts(mut app, 1_000_000)
     b.take_found(mut app, now)
+    let marks: bool = b.try_merges(app)
+    if b.take_requests(mut app, now) { marks = true }
     b.fetch_if_due(mut app, now, quiet_at)
-    if b.child.is_empty() { return false }
+    if marks || b.child.is_empty() { return marks }
     app.spinner = now / SPIN_NS
     // Not 0: that would not read the output, and git stops once the pipe is full.
     let ended: bool = try { b.child[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
@@ -202,14 +287,17 @@ fn Background.tick(
     true
 }
 
-fn Background.wake(b: Background, now: u64, quiet_at: u64) -> u64 {
+fn Background.wake(b: Background, app: App, now: u64, quiet_at: u64) -> u64 {
     let at: u64 = if b.child.is_empty() {
         std.num.max<u64>(b.fetch_at, quiet_at)
     } else {
         (now / SPIN_NS + 1) * SPIN_NS
     }
     if !b.counting.is_empty() { at = std.num.min<u64>(at, now + COUNT_AGAIN_NS) }
-    if b.search.is_empty() { at } else { std.num.min<u64>(at, now + FOUND_NS) }
+    if b.has_merges_to_try(app) { return now }
+    if b.follows_requests(app) { at = std.num.min<u64>(at, std.num.max<u64>(b.requests_at, now)) }
+    let searching: bool = !b.search.is_empty() && app.log.commits.len() < app.commit_limit
+    if searching || !b.trying.is_empty() || !b.requests.is_empty() { std.num.min<u64>(at, now + FOUND_NS) } else { at }
 }
 
 fn Background.wait(mut b: Background) {
@@ -219,10 +307,13 @@ fn Background.wait(mut b: Background) {
 
 /// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
 fn Background.leave(move b: Background) needs { std.sys.Process } {
-    let Background { child: online, counting, status, search, .. } = move b
+    let Background { child: online, counting, status, search, trying, requests, .. } = move b
     for child in move status { child.abort() }
     for child in move search { child.abort() }
     for child in move counting { child.abort() }
+    for child in move requests { child.abort() }
+    // These clean up after themselves.
+    for child in move trying { online.push(move child) }
     for child in move online {
         match std.sys.IoChild.detach(move child) {
             .Ok(_) => (),

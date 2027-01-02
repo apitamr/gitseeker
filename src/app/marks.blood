@@ -4,7 +4,8 @@ namespace gitseeker
 fn App.mark(mut app: App) -> Act {
     if app.cursor >= app.rows.len() || app.in_diff { return .None }
     let row: Row = app.rows[app.cursor].clone()
-    if row.kind == .Worktree || row.kind == .Submodule || row.kind == .Server {
+    if row.kind == .Worktree || row.kind == .Submodule || row.kind == .Server ||
+        row.kind == .Request {
         return app.say("These work one at a time")
     }
     let keys: Vec<str> = if row.kind == .Folder {

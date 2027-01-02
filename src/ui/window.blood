@@ -255,6 +255,7 @@ fn App.item_hints(app: App) -> Vec<Hint> {
                 '@',
             ),
         ],
+        .Request => [hint("space", "check out", ' '), hint("O", "browser", 'O'), hint("l", "read", 'l')],
         .Submodule => [
             hint("enter", "open", terminal.KEY_ENTER),
             hint("l", "its commits", 'l'),
@@ -273,14 +274,18 @@ fn App.footer_hints(app: App) -> Vec<Hint> {
     if !app.in_diff && !app.head.busy.is_empty() {
         keys.push(hint("X", if app.head.busy == BISECT { "end the search" } else { "cancel ${app.head.busy}" }, 'X'))
     }
-    append(mut keys, if app.in_diff {
+    let own: Vec<Hint> = if app.in_diff {
         app.diff_hints()
     } else if app.merge is .Some(_) {
         [hint("l", "settle", 'l'), hint("e", "edit", 'e')]
     } else {
         app.item_hints()
-    })
-    if !app.in_diff && app.view == .History { keys.push(hint("I", "in code", 'I')) }
+    }
+    for i in 0..own.len() {
+        // Not the last one, as those are cut off in a narrow window.
+        if i == 3 && !app.in_diff && app.view == .History { keys.push(hint("I", "in code", 'I')) }
+        keys.push(own[i].clone())
+    }
     if (app.view != .Branches || app.compare != .Off) && app.merge is .None && !app.in_blame() {
         keys.push(hint("v", "style", 'v'))
     }
@@ -369,7 +374,7 @@ fn App.paint_footer(mut app: App, mut grid: terminal.Grid, r: Rect) {
         return
     }
     let help: u64 = r.end() - 8
-    let _ = app.put_key(mut grid, help, r.y, r.end(), "?", "more", '?')
+    let _ = app.put_key(mut grid, help, r.y, r.end(), "?", "more", '?', 1)
     let end: u64 = help - 2
     x = app.paint_footer_step(mut grid, x, end, r.y)
     let keys: Vec<Hint> = app.footer_hints()

@@ -316,7 +316,7 @@ fn run_ui(
         frame += 1
         if !draw(mut app, mut host, mut screen, mut pictures.drawn, frame) { break }
         watch.ask_next(mut app)
-        let wake_at: u64 = std.num.min<u64>(watch.wake(host.now()), work.wake(host.now(), watch.quiet_at()))
+        let wake_at: u64 = std.num.min<u64>(watch.wake(host.now()), work.wake(app, host.now(), watch.quiet_at()))
         let got: i64 = host.read(screen.wait_deadline(wake_at), mut buf)
         if got < 0 { break }
         screen.keys_from_host(host)

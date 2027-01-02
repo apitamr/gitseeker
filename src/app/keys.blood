@@ -608,6 +608,7 @@ fn App.on_item_key(mut app: App, code: u32) -> Act {
         .Worktree => app.on_worktree_key(code, app.worktrees[i].clone()),
         .Submodule => app.on_submodule_key(code, app.submodules[i].clone()),
         .Server => app.on_server_key(code, app.servers[i].clone()),
+        .Request => app.on_request_key(code, app.requests[i].clone()),
         .Heading => .None,
     }
 }

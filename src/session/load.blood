@@ -21,15 +21,23 @@ fn App.load_log(mut app: App) needs { std.sys.Process } {
 }
 
 /// Not the branch that is open, here or in a worktree, which git would not delete.
-fn App.mark_merged(mut app: App, remotes: str) needs { std.sys.Process } {
+/// Those that were squashed are only known once `Background.try_merges` has found them.
+fn App.mark_merged(mut app: App, mut b: Background, remotes: str) needs { std.sys.Process } {
+    b.pairs = []
     if app.branches.len() < 2 { return }
-    let .Some(ask) = merged_args(remotes, app.branches) else { return }
-    let all: Vec<str> = git_or_empty(app.root, ask.1).lines()
+    let .Some(main) = main_branch(remotes, app.branches) else { return }
+    let all: Vec<str> = git_or_empty(app.root, merged_args(main.1)).lines()
     let open: Vec<str> = app.worktrees.map({ w => w.branch.clone() })
-    for b in mut app.branches {
-        b.merged = all.contains(b.name) && !b.current && !open.contains(b.name) && b.name != ask.0 &&
-            !KEPT.to_vec().contains(b.name)
+    let others: Vec<str> = []
+    for branch in mut app.branches {
+        if branch.current || open.contains(branch.name) || branch.name == main.0 ||
+            KEPT.to_vec().contains(branch.name) {
+            continue
+        }
+        branch.merged = all.contains(branch.name) || b.squashed.contains(branch.hash)
+        if !all.contains(branch.name) { others.push(branch.hash.clone()) }
     }
+    b.pairs = merge_pairs(main.1, others)
 }
 
 @derive(Copy, Eq)
@@ -100,7 +108,7 @@ fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process
         app.branches = parse_branches(or_empty(said[n + 3]))
         app.remotes = parse_remotes(or_empty(said[n + 4]), app.branches)
         app.worktrees = parse_worktrees(or_empty(said[n + 6]), app.root)
-        app.mark_merged(or_empty(said[n + 4]))
+        app.mark_merged(mut b, or_empty(said[n + 4]))
         app.tags = parse_tags(or_empty(said[n + 5]))
         app.submodules = load_submodules(app.root, or_empty(said[n + 7]))
         app.servers = parse_servers(or_empty(said[n + 8]))
@@ -252,6 +260,7 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
             note_line(.Title, app.servers[i].name),
             note_line(.Text, app.servers[i].shown()),
         ],
+        .Request => app.requests[i].lines(),
         .File | .Heading => [],
     }
 }

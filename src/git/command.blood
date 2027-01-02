@@ -12,12 +12,16 @@ fn git_command(root: str, args: Vec<str>) -> std.sys.Command {
     cmd
 }
 
-fn shell(root: str, script: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+fn shell_command(root: str, script: str, args: Vec<str>) -> std.sys.Command {
     let cmd: std.sys.Command = std.sys.command("sh")
     cmd.cwd = root.clone()
     cmd.args = ["-c", script.clone(), "sh"]
     append(mut cmd.args, args.clone())
-    run(cmd)
+    cmd
+}
+
+fn shell(root: str, script: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+    run(shell_command(root, script, args))
 }
 
 fn run(cmd: std.sys.Command) -> Result<str, str> needs { std.sys.Process } {

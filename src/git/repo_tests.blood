@@ -52,8 +52,8 @@ test "stashes: the note first, the branch apart" {
 }
 
 test "remotes: without the ones a local branch follows, and without origin/HEAD" {
-    let local: Vec<Branch> = parse_branches("*\u{0}main\u{0}\u{0}origin/main\n \u{0}mine\u{0}\u{0}\n")
-    assert local.len() == 2 && local[0].current && local[0].upstream == "origin/main"
+    let local: Vec<Branch> = parse_branches("*\u{0}main\u{0}\u{0}origin/main\u{0}h1\n \u{0}mine\u{0}\u{0}\u{0}h2\n")
+    assert local.len() == 2 && local[0].current && local[0].upstream == "origin/main" && local[1].hash == "h2"
     let out: str = "origin/HEAD\u{0}HEAD\u{0}now\u{0}refs/remotes/origin/main\norigin/main\u{0}main\u{0}now\u{0}\norigin/a/b\u{0}a/b\u{0}2 days ago\u{0}\n"
     let v: Vec<Remote> = parse_remotes(out, local)
     assert v.len() == 1 && v[0].name == "origin/a/b" && v[0].branch == "a/b" && v[0].server() == "origin"
@@ -81,18 +81,26 @@ test "merged branches: git compares with the main branch, here and on the server
     ]
     let head: str = "up/HEAD\u{0}HEAD\u{0}now\u{0}refs/remotes/up/rel/1\n"
     let cases: [(str, str, str); 3] = [
-        ("", "main", "--merged=refs/remotes/up/main --merged=refs/heads/main"),
-        (head.clone(), "rel/1", "--merged=refs/remotes/up/rel/1"),
+        ("", "main", "refs/remotes/up/main refs/heads/main"),
+        (head.clone(), "rel/1", "refs/remotes/up/rel/1"),
         ("$head${head.replace("up/", "origin/").replace("rel/1", "main")}", "main",
-            "--merged=refs/remotes/origin/main --merged=refs/heads/main"),
+            "refs/remotes/origin/main refs/heads/main"),
     ]
     for c in cases {
-        let .Some(ask) = merged_args(c.0, local) else {
+        let .Some(main) = main_branch(c.0, local) else {
             assert false
             return
         }
-        assert ask.0 == c.1 &&
-            std.text.join(ask.1, " ") == "for-each-ref --format=%(refname:lstrip=2) ${c.2} refs/heads"
+        assert main.0 == c.1 && std.text.join(main.1, " ") == c.2
     }
-    assert merged_args("", [local[0].clone()]) is .None
+    assert main_branch("", [local[0].clone()]) is .None
+}
+
+test "squashed branches: those that change nothing in the main branch" {
+    let pairs: Vec<str> = merge_pairs(["far", "here"], ["a", "b"])
+    assert pairs == ["far far", "far a", "far b", "here here", "here a", "here b"] &&
+        merge_pairs(["far"], []).is_empty()
+    let said: str = "1\u{0}t1\u{0}\u{0}1\u{0}t1\u{0}\u{0}0\u{0}t9\u{0}file\u{0}\u{0}1\u{0}t2\u{0}\u{0}1\u{0}t1\u{0}\u{0}1\u{0}t2\u{0}\u{0}"
+    assert merged_in(pairs, said) == ["a", "b"]
+    assert merged_in(pairs, "").is_empty() && merged_in(pairs, "1\u{0}t1\u{0}\u{0}").is_empty()
 }

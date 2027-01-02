@@ -65,9 +65,7 @@ fn App.show_code(mut app: App) {
     app.find = app.log.code.clone()
     let all: Vec<u64> = app.find_lines()
     if all.is_empty() { return }
-    let changed: Option<u64> = all.find_index({ i =>
-        (app.diff[i].kind == .Add || app.diff[i].kind == .Del) && app.diff[i].text.contains(app.find)
-    })
+    let changed: Option<u64> = all.find_index({ i => app.diff[i].kind == .Add || app.diff[i].kind == .Del })
     app.go_to_line(all[changed ?? 0])
 }
 

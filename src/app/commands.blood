@@ -62,6 +62,8 @@ fn commands() -> Vec<Command> {
         Command { code: 'e', key: "e", label: "Rename this branch", on: .Some(.Branch) },
         Command { code: 'u', key: "u", label: "Update this branch from the server", on: .Some(.Branch) },
         Command { code: 't', key: "t", label: "Choose which branch on a server it follows", on: .Some(.Branch) },
+        Command { code: ' ', key: "space", label: "Check out this pull request", on: .Some(.Request) },
+        Command { code: 'O', key: "O", label: "Open this pull request in the browser", on: .Some(.Request) },
         Command { code: 'e', key: "e", label: "Change the address of this server", on: .Some(.Server) },
         Command { code: 'r', key: "r", label: "Rename this server", on: .Some(.Server) },
         Command { code: 'd', key: "d", label: "Remove this server from this clone", on: .Some(.Server) },

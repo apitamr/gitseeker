@@ -3,7 +3,7 @@ namespace gitseeker
 fn clean(s: str) -> str { terminal.sanitize(s.replace("\t", "    ")) }
 
 @derive(Copy, Eq)
-pub enum LineKind { Title, Text, Stat, File, Hunk, Same, Add, Del, Graph, Blame }
+pub enum LineKind { Title, Text, Stat, File, Hunk, Same, Add, Del, Graph, Blame, Check }
 
 pub struct Origin { hash: str, author: str, age: str }
 

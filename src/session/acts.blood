@@ -174,7 +174,8 @@ fn carry_out(
         .EditTheme { name } => return edit_theme(mut app, name),
         .Copy { text } => return copy(mut app, text),
         .Browse { server, commit, branch } => return browse(mut app, server, commit, branch),
-        .Refresh => (),
+        .OpenPage { page } => return open_page(mut app, page),
+        .Refresh => { b.requests_at = 0 },
         .Undo => undo_last(mut app),
         .Rewrite { how } => rewrite_commit(mut app, how),
         .Run { cmds } if is_staging(main_command(cmds)) => {
@@ -426,6 +427,10 @@ fn browse(
     } else {
         request_page(home, site, branch)
     }
+    open_page(mut app, page)
+}
+
+fn open_page(mut app: App, page: str) -> Next needs { std.sys.Process, std.sys.Env } {
     let script: str = "if [ \"$$(uname)\" = Darwin ]; then open \"$$1\"; elif [ -n \"$$DISPLAY$$WAYLAND_DISPLAY\" ] && command -v xdg-open >/dev/null; then xdg-open \"$$1\" >/dev/null 2>&1 & else exit 1; fi"
     // Over SSH the browser is on another computer.
     if std.sys.Env.var("SSH_CONNECTION") is .Some(_) || shell(app.root, script, [page.clone()]) is .Err(_) {

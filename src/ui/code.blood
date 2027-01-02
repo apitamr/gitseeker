@@ -129,6 +129,10 @@ fn App.paint_code_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y
     if app.has_line_marks(n) || app.changes[n].from == i { app.paint_mark(mut grid, i, r.x + 1, y) }
 }
 
+fn App.check_tone(app: App, mark: str) -> u32 {
+    match mark { "✓" => app.theme.green, "✗" => app.theme.red, _ => app.theme.yellow }
+}
+
 fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64) {
     let theme: Theme = app.theme.clone()
     let l: DiffLine = app.diff[i].clone()
@@ -142,6 +146,10 @@ fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64
         .Text => {
             let _ = put(mut grid, x, y, end, l.text, fg(theme.muted))
             app.mark_found(mut grid, x, y, end, l, l.text)
+        },
+        .Check => {
+            let at: u64 = put(mut grid, x, y, end, l.text[0..3], fg(app.check_tone(l.text[0..3])))
+            let _ = put(mut grid, at, y, end, l.text[3..l.text.len()], fg(theme.text))
         },
         .Hunk => { let _ = put(mut grid, x + 3, y, end, "⋯ ${l.text}", fg(theme.faint)) },
         .Blame => app.paint_blame(mut grid, i, r, y),

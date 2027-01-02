@@ -23,6 +23,7 @@
 - **Stage a file, a folder, a change or a single line.** The circle fills as you stage: `○`, `◐`, `●`.
 - **Settle conflicts** with ours, the result and theirs beside each other.
 - **A history you can read:** a graph of branches and merges with their names, the history of a file, and who last changed each line.
+- **Pull requests:** the Branches view lists those open on GitHub, and whether their checks passed. This needs GitHub's own `gh` command, signed in.
 - **Search in code:** `I` finds the commits that added or removed a text, and opens each at that place.
 - **Edit commits you have not pushed:** change the message, squash, drop, reorder, add what you forgot, take changes out, correct the author, or stop at one to change its files.
 - **Select several** files, commits or branches with `x`, and work on them together. `D` cleans up all merged branches.
@@ -108,13 +109,14 @@ gitseeker PATH
 | Commit message | `tab` title or description, `enter` in the title or `ctrl-s` commits, `esc` keeps what you wrote for the next `c` |
 | Commits | `space` check out, `t` revert, `T` tag, `N` new branch from it, `B` reset your branch to it and keep or drop the changes, `O` open in the browser, `=` compare it with the commit you go to next (`=` or `esc` ends it), `M` move the commits from here to the newest onto another branch; not pushed yet: `r` change the message, `+` `-` (or `shift` with `↑` `↓`) move up or down, `S` squash into the one below, `i` insert what is staged, `d` drop, `e` stop there to change its files (`m` puts in what you staged and goes on, `X` cancels), `u` change the author or add a co-author |
 | Shelved | `space` apply, `u` unshelve (apply and remove), `r` rename, which also makes it the first, `d` drop |
-| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `e` rename, `d` delete, `D` delete all that are merged into the main branch, which the list marks, `W` open it in a folder of its own (worktree), `u` update from the server without checking it out, `t` choose which branch there it follows, `M` merge into current (also squashed or only forward), `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way, `O` start a pull or merge request in the browser |
+| Branches | `space` check out, `o` open its commits (there, `b` brings one to your branch), `n` new (from any view), `e` rename, `d` delete, `D` delete all that are merged into the main branch (also squashed), which the list marks, `W` open it in a folder of its own (worktree), `u` update from the server without checking it out, `t` choose which branch there it follows, `M` merge into current (also squashed or only forward), `r` rebase the current one onto it, `=` compare: what yours has that it does not, then the other way, `O` start a pull or merge request in the browser |
 | On the server | branches that none of yours follows: `space` check out as one of yours, `o`, `M`, `r`, `=` and `O` as above, `d` delete for everyone |
 | Tags | in `3` branches: `space` check out, `u` push, `d` delete here, `o` and `=` as above |
 | Servers | in `3` branches: `e` address, `r` rename, `d` remove; `@` adds one from anywhere |
 | Worktrees, submodules | in `3` branches: `enter` open, `esc` back; worktree: `d` remove; submodule: `u` get or update |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it. `/` also searches a long list to choose from |
-| Search in code | `I` from anywhere: you type a part of a line, and get the commits that added or removed it, each open at that place; `esc` goes back |
+| Pull requests | In the Branches view: `space` check out, `O` open in the browser. ✓ all checks passed, ✗ one failed, ● one still runs; the right side says which |
+| Search in code | `I` from anywhere: you type a part of a line, and get the commits that added or removed it, whatever the case, each open at that place; `esc` goes back |
 | Anywhere | `z` undo, `$` the git commands behind what you did, to copy, `L` lost commits, `F` find the commit that broke something (bisect; `X` ends it), `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 
 The mouse works too: click rows, tabs, buttons, keys and circles, and scroll either side. To select text, hold `shift` (`option` in some macOS terminals).

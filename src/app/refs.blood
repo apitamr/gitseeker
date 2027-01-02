@@ -41,6 +41,14 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
     }
 }
 
+fn App.on_request_key(mut app: App, code: u32, r: Request) -> Act {
+    match code {
+        ' ' => .Shell { run: "gh pr checkout ${r.number}", wait: false },
+        'O' => .OpenPage { page: r.page.clone() },
+        _ => .None,
+    }
+}
+
 /// Git compares with the branch you are on. What the main one has is safe to delete from any.
 fn App.delete_command(app: App, name: str) -> Vec<str> {
     ["branch", if app.branches.any({ b => b.name == name && b.merged }) { "-D" } else { "-d" }, name.clone()]

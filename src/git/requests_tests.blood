@@ -1,0 +1,21 @@
+namespace gitseeker
+
+test "pull requests: what the checks come to, and what has to be read first" {
+    let line: str = "12\u{0}Add \u{1b}[31ma thing\u{0}app/bot\u{0}feat/x\u{0}false\u{0}REVIEW_REQUIRED\u{0}https://github.com/a/b/pull/12\u{0}CHECKS\u{0}Why\u{1}\u{1}Because\n"
+    let v: Vec<Request> = parse_requests(
+        "${line.replace("CHECKS", "SUCCESS lint\u{1}SKIPPED deploy\u{1}FAILURE test (mac)\u{1}PENDING build")}${line.replace("CHECKS", "SUCCESS a\u{1}PENDING b")}${line.replace("CHECKS", "SUCCESS a\u{1}NEUTRAL b")}${line.replace("CHECKS", "")}",
+    )
+    assert v.len() == 4 && v[0].author == "bot" && v[0].checks.len() == 3
+    assert v[0].state() == .Some(.Failed) && v[1].state() == .Some(.Waiting) && v[2].state() == .Some(.Passed)
+    assert v[3].state() is .None
+    let lines: Vec<str> = v[0].lines().map({ l => l.text.clone() })
+    assert !lines[0].contains("\u{1b}") && lines[0].starts_with("#12 Add ")
+    assert lines[1] == "bot wants to merge feat/x, waits for a review"
+    assert lines[3..] == ["✗ test (mac)", "● build", "✓ 1 check passed", "", "Why", "", "Because"]
+}
+
+test "pull requests: an answer that is not one gives none" {
+    assert parse_requests("").is_empty() && parse_requests("no such thing\n").is_empty()
+    assert parse_requests("x\u{0}t\u{0}a\u{0}b\u{0}false\u{0}\u{0}https://x\u{0}\u{0}\n").is_empty()
+    assert parse_requests("1\u{0}t\u{0}a\u{0}b\u{0}false\u{0}\u{0}file:///x\u{0}\u{0}\n").is_empty()
+}

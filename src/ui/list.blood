@@ -158,7 +158,7 @@ fn App.paint_heading(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: R
     let x: u64 = put(mut grid, left, y, end, row.label, bold(fg(if here { theme.accent } else { theme.muted })))
     if row.i > 0 { x = put(mut grid, x + 1, y, end, "${row.i}", fg(if here { theme.accent } else { theme.faint })) }
     if groups && !here && i == app.next_heading() {
-        x = app.put_key(mut grid, x + 2, y, end, "tab", "", terminal.KEY_TAB)
+        x = app.put_key(mut grid, x + 2, y, end, "tab", "", terminal.KEY_TAB, 1)
     }
     if row.label == "Changes" { app.paint_progress(mut grid, x, y, end) }
 }
@@ -281,6 +281,19 @@ fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect)
             let stop: u64 = put_right(mut grid, end, y, clean(w.branch), fg(theme.faint))
             let parts: Vec<str> = w.path.split("/")
             let _ = put(mut grid, r.x + 4, y, stop - 1, clean(parts[parts.len() - 1]), style)
+        },
+        .Request => {
+            let p: Request = app.requests[row.i].clone()
+            let mark: str = if p.state() is .Some(s) { s.mark() } else { "" }
+            let _ = put(mut grid, r.x + 2, y, end, mark, fg(app.check_tone(mark)))
+            let (who, tone): (str, u32) = if p.draft {
+                ("draft", theme.faint)
+            } else {
+                (clean(p.author), app.author_color(p.author))
+            }
+            let stop: u64 = put_right(mut grid, end, y, who, fg(tone))
+            let x: u64 = put(mut grid, r.x + 4, y, stop - 1, "#${p.number} ", fg(theme.faint))
+            let _ = put(mut grid, x, y, stop - 1, clean(p.title), style)
         },
         .Server => {
             let s: Server = app.servers[row.i].clone()

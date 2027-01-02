@@ -97,7 +97,7 @@ test "merged branches: D names them, and deletes each as a step of its own" {
     app.open_view(.Branches)
     let grid: terminal.Grid = terminal.new_grid(140, 30)
     app.paint(mut grid)
-    assert grid_text(grid).contains("gone merged") && grid_row(grid, 29).contains("D  delete merged")
+    assert grid_text(grid).contains("gone merged") && grid_row(grid, 29).contains("D delete merged")
     let _ = press(mut app, ['D'])
     assert if app.modal is .Confirm { question, .. } { question.ends_with("one at a time: a, b") } else { false }
     let .Each { cmds } = press(mut app, ['y']) else {
@@ -111,4 +111,18 @@ test "merged branches: D names them, and deletes each as a step of its own" {
     app.rebuild("")
     let _ = press(mut app, ['D'])
     assert app.modal is .None && app.message.contains("No other branch")
+}
+
+test "pull requests: space checks one out, and O opens its page" {
+    let app: App = app_with([])
+    app.branches = [Branch { current: true, name: "main", track: "" }]
+    app.requests = parse_requests("7\u{0}Fix it\u{0}ada\u{0}fix\u{0}false\u{0}\u{0}https://github.com/a/b/pull/7\u{0}SUCCESS ci\u{0}\n")
+    app.open_view(.Branches)
+    app.rebuild("p7")
+    assert app.rows[app.cursor].kind == .Request
+    let grid: terminal.Grid = terminal.new_grid(140, 30)
+    app.paint(mut grid)
+    assert grid_text(grid).contains("✓ #7 Fix it")
+    assert press(mut app, [' ']) is .Shell { run: "gh pr checkout 7", wait: false }
+    assert press(mut app, ['O']) is .OpenPage { page: "https://github.com/a/b/pull/7" }
 }

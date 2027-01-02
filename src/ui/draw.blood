@@ -38,10 +38,11 @@ fn App.put_key(
     key: str,
     label: str,
     code: u32,
+    gap: u64,
 ) -> u64 {
-    if x + std.text.str_width(key) + std.text.str_width(label) + 3 > end { return x }
+    if x + std.text.str_width(key) + std.text.str_width(label) + 2 + gap > end { return x }
     let at: u64 = put(mut grid, x, y, end, " $key ", fg_bg(app.theme.text, app.theme.raised))
-    at = put(mut grid, at + 1, y, end, label, fg(app.theme.muted))
+    at = put(mut grid, at + gap, y, end, label, fg(app.theme.muted))
     app.hits.push(ClickArea { x0: x, x1: at, y, click: .Key { code } })
     at
 }
@@ -57,12 +58,16 @@ struct Hint { key: str, label: str, code: u32 }
 
 fn hint(key: str, label: str, code: u32) -> Hint { Hint { key: key.clone(), label: label.clone(), code } }
 
+/// Closer together if they do not all fit otherwise.
 fn App.put_hints(mut app: App, mut grid: terminal.Grid, r: Rect, keys: Vec<Hint>) {
     let x: u64 = r.x
+    let need: u64 = 0
+    for k in keys { need += std.text.str_width(k.key) + std.text.str_width(k.label) + 5 }
+    let gap: u64 = if need > r.w + 2 { 0 } else { 1 }
     for k in keys {
-        let to: u64 = app.put_key(mut grid, x, r.y, r.end(), k.key, k.label, k.code)
+        let to: u64 = app.put_key(mut grid, x, r.y, r.end(), k.key, k.label, k.code, gap)
         if to == x { return }
-        x = to + 2
+        x = to + 1 + gap
     }
 }
 

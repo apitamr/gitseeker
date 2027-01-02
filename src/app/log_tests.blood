@@ -54,14 +54,14 @@ test "code: I asks for it, and a commit opens at the line that has it" {
     app.commits = [commit("h1", "new", true)]
     app.open_view(.History)
     let _ = press(mut app, ['I'])
-    type_in(mut app, "Two")
+    type_in(mut app, "tWo")
     assert press(mut app, [terminal.KEY_ENTER]) is .Refresh && app.in_code_log() && app.log.rev == "HEAD"
     assert !app.in_foreign_log() && !app.wants_older()
     app.diff = parse_diff("diff --git a/x b/x\n@@ -1,2 +1,2 @@\n two\n-one\n+Two\n")
     app.own_lines = app.diff.len()
     app.lay_out(.One)
     app.show_code()
-    assert app.find == "Two" && app.diff[app.find_at].kind == .Add
+    assert app.find == "tWo" && app.diff[app.find_at].kind == .Add
     let _ = press(mut app, [terminal.KEY_ESCAPE])
     assert !app.in_log() && app.find.is_empty()
 }
