@@ -210,9 +210,16 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .StashStaged | .StashRest => .Shelve { note: text.clone(), staged: ask == .StashStaged },
         .Follow => app.follow(app.about[0], text),
         .Stash => .Run { cmds: shelve_commands(text, app.about) },
-        .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote | .Author | .CoAuthor | .Code if text.is_empty() =>
+        .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote | .Author | .CoAuthor | .Code | .Remark | .Changes if text.trim().is_empty() =>
             app.say("Cancelled: nothing typed"),
         .Code => app.open_code_history(text),
+        .Remark => .Send { args: app.about[1..].to_vec(), text: text.clone() },
+        .Changes => .Send {
+            args: app.about[1..].to_vec().map(
+                { a => if a == "event=COMMENT" { "event=REQUEST_CHANGES" } else { a.clone() } },
+            ),
+            text: text.clone(),
+        },
         .Author | .CoAuthor => .Rewrite { how: Rewrite {
             edit: if ask == .Author { .Author } else { .CoAuthor },
             hash: app.about[0].clone(),
@@ -376,6 +383,7 @@ fn App.type_ahead(mut app: App, ask: Ask, text: str) {
 fn App.step_back(mut app: App) {
     if app.in_diff && !app.find.is_empty() { app.find = "" }
     else if app.in_diff && !app.picked.is_empty() { app.picked = [] }
+    else if app.reads_request() && app.anchor is .Some(_) { app.anchor = .None }
     else if app.in_blame() { app.close_blame() }
     else if app.in_line_mode() { app.by_line = false }
     else if app.in_diff { app.in_diff = false }
@@ -480,6 +488,7 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
         'l' => {
             app.in_diff = true
             app.by_line = false
+            app.start_reading()
         },
         'h' if app.in_line_mode() => { app.by_line = false },
         'h' => { app.in_diff = false },
@@ -582,9 +591,11 @@ fn App.on_diff_key(mut app: App, code: u32) -> Act {
         ' ' => if app.in_line_mode() { app.toggle_line() } else { app.toggle_change(app.change) },
         'o' => app.pick_side(app.change, "o"),
         't' => app.pick_side(app.change, "t"),
+        'x' if app.reads_request() => app.say("v selects lines, and r comments on them"),
         'x' if app.merge is .None => app.pick_part(),
         'x' => app.pick_side(app.change, "x"),
         'b' if app.merge is .None => app.open_blame(),
+        'r' => if app.request_here() is .Some(r) { app.review(r) } else { .None },
         'e' if app.merge is .Some(_) => app.on_file_key(code, app.rows[app.cursor].i),
         _ => .None,
     }
@@ -634,6 +645,7 @@ fn App.on_key(mut app: App, typed: u32, ctrl: bool) -> Act {
     if app.on_place_key(typed) is .Some(act) { return act }
     if app.on_navigation_key(typed, ctrl) || (ctrl && typed != 'p') { return .None }
     let code: u32 = if ctrl { '?' } else { vim_key(typed) }
+    if app.reads_request() && app.on_read_key(code) { return .None }
     if app.on_move_key(code) { return .None }
     if app.on_view_key(code) is .Some(act) { return act }
     if app.on_repo_key(code) is .Some(act) { return act }

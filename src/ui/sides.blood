@@ -111,6 +111,7 @@ fn App.paint_old_side(mut app: App, mut grid: terminal.Grid, k: u64, r: Rect, y:
         code: r.x + 2,
         end: r.x + c.side,
         mark: c.link - 1,
+        old: true,
     }
     let no: u64 = if app.diff[k].kind == .Same { app.diff[k].other } else { app.diff[k].no }
     app.paint_diff_pane(mut grid, pane, y, k, no, app.side_colors(k))

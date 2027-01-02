@@ -1,0 +1,171 @@
+namespace gitseeker
+
+/// Whether the keys move a cursor through the lines of a pull request, as in vim.
+pub fn App.reads_request(app: App) -> bool {
+    app.in_diff && !app.in_blame() && !app.diff.is_empty() && app.request_here() is .Some(_)
+}
+
+fn App.has_sides(app: App) -> bool { app.layout == .Sides || app.layout == .Seam }
+
+/// Whether the cursor can be on line `i`: one of its side, or one that belongs to neither.
+fn App.stops_at(app: App, i: u64) -> bool {
+    let l: DiffLine = app.diff[i]
+    !l.more && !(app.has_sides() && l.kind == if app.on_old { LineKind.Add } else { LineKind.Del })
+}
+
+/// The next line for the cursor from `i`, or nothing at the end.
+fn App.next_stop(app: App, i: u64, down: bool) -> Option<u64> {
+    let at: u64 = i
+    while if down { at + 1 < app.diff.len() } else { at > 0 } {
+        at = if down { at + 1 } else { at - 1 }
+        if app.stops_at(at) { return .Some(at) }
+    }
+    .None
+}
+
+fn App.put_spot(mut app: App, i: u64) {
+    app.spot = i
+    app.show_cursor = true
+    let last: u64 = std.u64.saturating_sub(app.own_changes(), 1)
+    app.change = std.num.min<u64>(app.changes.find_index({ c => c.to > i }) ?? last, last)
+}
+
+fn App.move_spot(mut app: App, by: i64) {
+    let at: u64 = app.spot
+    for _ in 0..std.num.min<u64>(std.i64.unsigned_abs(by), app.diff.len()) {
+        let .Some(next) = app.next_stop(at, by > 0) else { break }
+        at = next
+    }
+    app.put_spot(at)
+}
+
+/// Goes to the line beside this one, or to the nearest above it if that side has none here.
+fn App.change_side(mut app: App, old: bool) {
+    let at: u64 = app.spot
+    app.on_old = old
+    if app.change_at(at) is .Some(n) {
+        let c: Change = app.changes[n]
+        let (from, to, was): (u64, u64, u64) = if old { (c.from, c.mid, c.mid) } else { (c.mid, c.to, c.from) }
+        if from < to { at = app.first_row(from + std.num.min<u64>(std.u64.saturating_sub(at, was), to - from - 1)) }
+    }
+    app.put_spot(if app.stops_at(at) { at } else { app.next_stop(at, false) ?? 0 })
+}
+
+/// Puts the cursor on the first line of code that is on the screen, or else on the first line there.
+fn App.start_reading(mut app: App) {
+    app.on_old = false
+    app.anchor = .None
+    if !app.reads_request() { return }
+    let top: u64 = std.num.min<u64>(app.top_line(), app.diff.len() - 1)
+    let end: u64 = std.num.min<u64>(top + app.page, app.diff.len())
+    let at: u64 = top
+    while at < end && !(is_code_line(app.diff[at]) && app.stops_at(at)) { at += 1 }
+    app.put_spot(if at < end { at } else { app.first_row(top) })
+}
+
+fn App.read_change(mut app: App, n: u64) {
+    let c: Change = app.changes[n]
+    if app.has_sides() { app.on_old = if app.on_old { c.from < c.mid } else { c.mid == c.to } }
+    app.put_spot(if !app.has_sides() || app.on_old { c.from } else { c.mid })
+    app.change = n
+    app.reveal = true
+}
+
+fn App.read_next_change(mut app: App, forward: bool) -> Act {
+    let at: u64 = app.spot
+    let own: u64 = app.own_changes()
+    let to: Option<u64> = if forward {
+        app.changes.find_index({ c => c.from > at })
+    } else {
+        let n: u64 = app.changes.count({ c => c.to <= at })
+        if n > 0 { .Some(n - 1) } else { .None }
+    }
+    if to is .Some(n) { if n < own {
+        app.read_change(n)
+        return .None
+    } }
+    app.say(if forward { "That was the last change" } else { "This is the first change" })
+}
+
+/// The lines that are selected, or the one with the cursor.
+fn App.read_lines(app: App) -> Vec<u64> {
+    let other: u64 = app.anchor ?? app.spot
+    let v: Vec<u64> = []
+    for i in std.num.min<u64>(other, app.spot)..std.num.max<u64>(other, app.spot) + 1 {
+        if i < app.diff.len() && app.stops_at(i) { v.push(i) }
+    }
+    v
+}
+
+pub fn App.read_code(app: App) -> Vec<u64> { app.cursor_lines.filter({ i => is_code_line(app.diff[i]) }) }
+
+/// Whether `i` is marked on this side. A line that is the same on both is there twice.
+pub fn App.is_chosen(app: App, i: u64, old: bool) -> bool {
+    if app.reads_request() && app.has_sides() && app.diff[i].kind == .Same && old != app.on_old { return false }
+    app.is_under_cursor(i) || app.is_picked(i)
+}
+
+/// The row of the screen for line `i`, counted as `scroll` is.
+fn App.row_of_line(app: App, i: u64) -> u64 {
+    if app.layout == .One { return i }
+    let row: u64 = app.pairs.find_index({ p => p.left == .Some(i) || p.right == .Some(i) }) ?? 0
+    if app.layout != .Sides || !app.is_code(row) { return row }
+    let b: Stretch = app.stretch_at(row)
+    let top: u64 = app.alignment_row(b.bands, b.from)
+    let side: u64 = if app.on_old { 0 } else { 1 }
+    let .Some(n) = app.change_at(i) else { return side_row(b.bands, side, top, row) }
+    let c: Change = app.changes[n]
+    side_row(b.bands, side, top, c.row) + i - if app.on_old { c.from } else { c.mid }
+}
+
+fn App.show_spot(mut app: App) {
+    let row: u64 = app.row_of_line(app.spot)
+    if row + 2 * app.page < app.scroll || row > app.scroll + 3 * app.page {
+        app.scroll = std.u64.saturating_sub(row, app.page / 2)
+        app.clamp_scroll()
+    }
+    for _ in 0..8 * app.page {
+        let at: u64 = app.row_of_line(app.spot)
+        let was: u64 = app.scroll
+        if at < app.scroll {
+            app.scroll -= 1
+        } else if at >= app.scroll + app.page {
+            app.scroll += 1
+            app.clamp_scroll()
+        }
+        if app.scroll == was { return }
+    }
+}
+
+/// Takes the cursor along when the page is scrolled.
+fn App.keep_spot_in_view(mut app: App) {
+    for _ in 0..app.diff.len() {
+        let at: u64 = app.row_of_line(app.spot)
+        if at >= app.scroll && at < app.scroll + app.page { return }
+        let .Some(next) = app.next_stop(app.spot, at < app.scroll) else { return }
+        app.put_spot(next)
+        app.show_cursor = false
+    }
+}
+
+fn App.place_spot(mut app: App) {
+    app.spot = app.first_row(std.num.min<u64>(app.spot, app.diff.len() - 1))
+    if !app.stops_at(app.spot) { app.spot = app.next_stop(app.spot, false) ?? 0 }
+    app.cursor_lines = app.read_lines()
+    if app.show_cursor { app.show_spot() }
+}
+
+/// True if the key was one of the cursor. At the left end `h` is not, so it goes back.
+fn App.on_read_key(mut app: App, code: u32) -> bool {
+    match code {
+        'j' => app.move_spot(1),
+        'k' => app.move_spot(-1),
+        'g' => app.move_spot(-1_000_000_000),
+        'G' => app.move_spot(1_000_000_000),
+        'l' => if app.has_sides() && app.on_old { app.change_side(false) },
+        'h' if app.has_sides() && !app.on_old => app.change_side(true),
+        'v' | 'V' => { app.anchor = if app.anchor is .Some(_) { .None } else { .Some(app.spot) } },
+        _ => return false,
+    }
+    true
+}

@@ -9,6 +9,7 @@ fn App.open_blame(mut app: App) -> Act {
     let rev: str = match app.rows[app.cursor].kind {
         .Commit => app.commit_at(i).hash,
         .Stash => app.stashes[i].name.clone(),
+        .Request => app.requests[i].head.clone(),
         .Branch | .Remote | .Tag if app.compare == .Theirs => app.ref_here(),
         .Branch | .Remote | .Tag => "HEAD",
         _ => "",

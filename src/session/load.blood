@@ -260,7 +260,7 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
             note_line(.Title, app.servers[i].name),
             note_line(.Text, app.servers[i].shown()),
         ],
-        .Request => app.requests[i].lines(),
+        .Request => app.requests[i].diff(app.root, app.look(), app.said),
         .File | .Heading => [],
     }
 }
@@ -332,6 +332,14 @@ fn App.shown_key(app: App) -> str {
 fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.merge = .None
     app.merge_rows = []
+    // What is above the code changes when a check ends, so the cursor keeps its distance to the end.
+    let after: u64 = count_lines(app.diff, std.num.min<u64>(app.spot, app.diff.len()), app.diff.len())
+    let on: str = if app.spot < app.diff.len() { app.diff[app.spot].text.clone() } else { "" }
+    let chosen: u64 = if app.anchor is .Some(i) {
+        count_lines(app.diff, std.num.min<u64>(i, app.diff.len()), app.diff.len())
+    } else {
+        0
+    }
     app.diff = []
     app.picked = []
     app.own_lines = 0
@@ -342,6 +350,9 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
         if row.kind == .File && !app.in_blame() { app.load_files() } else {
             app.diff = app.selected_diff()
             app.own_lines = app.diff.len()
+            if app.spot > 0 { app.spot = std.u64.saturating_sub(app.diff.len(), after) }
+            let stays: bool = chosen > 0 && app.spot < app.diff.len() && app.diff[app.spot].text.starts_with(on)
+            app.anchor = if stays { .Some(std.u64.saturating_sub(app.diff.len(), chosen)) } else { .None }
         }
         if row.kind == .File && app.files[row.i].conflicted() && !app.in_blame() {
             new_conflict = app.load_conflict(app.files[row.i].clone())
@@ -368,6 +379,8 @@ fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process,
         app.change = 0
         app.line = 0
         app.find_at = 0
+        app.spot = 0
+        app.anchor = .None
         app.fill_lines = app.lines_to_fill()
         shown = now
     }

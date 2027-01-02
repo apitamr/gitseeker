@@ -41,6 +41,19 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
     }
 }
 
+/// The server that has this request, which is not always the one of the current branch.
+pub fn App.server_of(app: App, r: Request) -> str {
+    for s in app.servers {
+        if web_page(s.url) is .Some(page) { if r.page.starts_with("$page/") { return s.name.clone() } }
+    }
+    app.server()
+}
+
+pub fn App.request_here(app: App) -> Option<Request> {
+    if app.cursor >= app.rows.len() || app.rows[app.cursor].kind != .Request { return .None }
+    .Some(app.requests[app.rows[app.cursor].i].clone())
+}
+
 fn App.on_request_key(mut app: App, code: u32, r: Request) -> Act {
     match code {
         ' ' => {
@@ -49,6 +62,7 @@ fn App.on_request_key(mut app: App, code: u32, r: Request) -> Act {
             .Shell { run: "echo 'Checking out ${r.name()} ...'; $tool checkout ${r.number}", wait: false }
         },
         'O' => .OpenPage { page: r.page.clone() },
+        'r' => app.review(r),
         _ => .None,
     }
 }

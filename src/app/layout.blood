@@ -20,11 +20,19 @@ fn App.rewrap(mut app: App, style: Style, top: u64) -> u64 {
     let own: u64 = count_lines(app.diff, 0, std.num.min<u64>(app.own_lines, app.diff.len()))
     let above: u64 = count_lines(app.diff, 0, std.num.min<u64>(top + 1, app.diff.len()))
     let picked: Vec<u64> = app.picked.map({ i => count_lines(app.diff, 0, i) })
+    let spot: u64 = count_lines(app.diff, 0, std.num.min<u64>(app.spot, app.diff.len()))
+    let anchor: Option<u64> = if app.anchor is .Some(i) {
+        .Some(count_lines(app.diff, 0, std.num.min<u64>(i, app.diff.len())))
+    } else {
+        .None
+    }
     let whole: Vec<DiffLine> = unwrap_diff(move std.mem.take(mut app.diff))
     let widths: Vec<u64> = app.text_widths(whole, style)
     app.diff = wrap_diff(move whole, widths, style == .Seam || style == .Margin)
     app.own_lines = line_position(app.diff, own)
     app.picked = picked.map({ n => line_position(app.diff, n) })
+    app.spot = line_position(app.diff, spot)
+    app.anchor = if anchor is .Some(n) { .Some(line_position(app.diff, n)) } else { .None }
     app.wrapped_width = app.diff_width
     line_position(app.diff, std.u64.saturating_sub(above, 1))
 }
@@ -84,7 +92,7 @@ fn App.reveal_change(mut app: App) {
 
 fn App.place_line_cursor(mut app: App) {
     app.cursor_lines = []
-    if app.in_line_mode() {
+    if app.reads_request() { app.place_spot() } else if app.in_line_mode() {
         let groups: Vec<Vec<u64>> = line_groups(app.diff, app.changes[app.change])
         app.line = std.num.min<u64>(app.line, groups.len() - 1)
         app.cursor_lines = groups[app.line].clone()
@@ -135,6 +143,7 @@ fn App.clamp_scroll(mut app: App) {
 pub fn App.scroll_by(mut app: App, by: i64) {
     app.scroll = step(app.scroll, by, app.diff_rows())
     app.clamp_scroll()
+    if app.reads_request() { return app.keep_spot_in_view() }
     let end: u64 = app.scroll + app.page
     let own: u64 = app.own_changes()
     if own == 0 { return }

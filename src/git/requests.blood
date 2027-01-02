@@ -17,6 +17,11 @@ pub struct Request {
     page: str,
     checks: Vec<RequestCheck> = [],
     body: str = "",
+    /// Its newest commit, the one it started from, where GitLab compares it from, and the branch that it goes to.
+    head: str = "",
+    base: str = "",
+    start: str = "",
+    target: str = "",
 }
 
 /// For `gh`, which knows the server and the account, as `glab` does for GitLab. gitseeker itself never sees a password.
@@ -27,16 +32,16 @@ const REQUEST_ARGS: [str; 8] = [
     "--limit",
     "30",
     "--json",
-    "number,title,author,headRefName,isDraft,reviewDecision,url,statusCheckRollup,body",
+    "number,title,author,headRefName,isDraft,reviewDecision,url,statusCheckRollup,body,headRefOid,baseRefOid,baseRefName",
     "--jq",
-    ".[] | [(.number | tostring), .title, .author.login, .headRefName, (.isDraft | tostring), .reviewDecision, .url, ([.statusCheckRollup[]? | (if .state then .state elif .status != \"COMPLETED\" then \"PENDING\" else .conclusion end) + \" \" + (.name // .context)] | join(\"\\u0001\")), (.body // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\"))] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")",
+    ".[] | [(.number | tostring), .title, .author.login, .headRefName, (.isDraft | tostring), .reviewDecision, .url, ([.statusCheckRollup[]? | (if .state then .state elif .status != \"COMPLETED\" then \"PENDING\" else .conclusion end) + \" \" + (.name // .context)] | join(\"\\u0001\")), (.body // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\")), .headRefOid, .baseRefOid, .baseRefName, \"\"] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")",
 ]
 
-const GITLAB_QUERY: str = "query($$path: ID!) { project(fullPath: $$path) { mergeRequests(state: opened, first: 30) { nodes { iid title author { username } sourceBranch draft approved approvedBy(first: 1) { nodes { username } } detailedMergeStatus webUrl description headPipeline { status jobs(first: 100, retried: false) { nodes { name status allowFailure } } } } } } }"
+const GITLAB_QUERY: str = "query($$path: ID!) { project(fullPath: $$path) { mergeRequests(state: opened, first: 30) { nodes { iid title author { username } sourceBranch draft approved approvedBy(first: 1) { nodes { username } } detailedMergeStatus webUrl description targetBranch diffRefs { headSha baseSha startSha } headPipeline { status jobs(first: 100, retried: false) { nodes { name status allowFailure } } } } } } }"
 
 /// Makes the same of its answer as `REQUEST_ARGS` does. A job that may fail does not count, and neither do those after
 /// one that waits for somebody to start it.
-const GITLAB_FILTER: str = ".data.project // error(\"no such project\") | .mergeRequests.nodes[] | .headPipeline as $$p | [.iid, .title, .author.username, .sourceBranch, (.draft | tostring), (if .detailedMergeStatus == \"REQUESTED_CHANGES\" then \"CHANGES_REQUESTED\" elif .detailedMergeStatus == \"NOT_APPROVED\" then \"REVIEW_REQUIRED\" elif .approved and (.approvedBy.nodes | length) > 0 then \"APPROVED\" else \"\" end), .webUrl, ([$$p.jobs.nodes[]? | (if (.status == \"FAILED\" and .allowFailure) or (.status == \"CREATED\" and $$p.status == \"MANUAL\") then \"SKIPPED\" else .status end) + \" \" + .name] | if . == [] and $$p then [$$p.status + \" pipeline\"] else . end | join(\"\\u0001\")), (.description // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\"))] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")"
+const GITLAB_FILTER: str = ".data.project // error(\"no such project\") | .mergeRequests.nodes[] | .headPipeline as $$p | [.iid, .title, .author.username, .sourceBranch, (.draft | tostring), (if .detailedMergeStatus == \"REQUESTED_CHANGES\" then \"CHANGES_REQUESTED\" elif .detailedMergeStatus == \"NOT_APPROVED\" then \"REVIEW_REQUIRED\" elif .approved and (.approvedBy.nodes | length) > 0 then \"APPROVED\" else \"\" end), .webUrl, ([$$p.jobs.nodes[]? | (if (.status == \"FAILED\" and .allowFailure) or (.status == \"CREATED\" and $$p.status == \"MANUAL\") then \"SKIPPED\" else .status end) + \" \" + .name] | if . == [] and $$p then [$$p.status + \" pipeline\"] else . end | join(\"\\u0001\")), (.description // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\")), (.diffRefs.headSha // \"\"), (.diffRefs.baseSha // \"\"), .targetBranch, (.diffRefs.startSha // \"\")] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")"
 
 /// The server and the project, from the page of a project.
 pub fn host_and_path(page: str) -> Option<(str, str)> {
@@ -99,7 +104,7 @@ fn parse_check(text: str) -> Option<RequestCheck> {
 
 pub fn parse_requests(out: str, site: Site) -> Vec<Request> {
     let v: Vec<Request> = []
-    for f in records(out, 9) {
+    for f in records(out, 13) {
         let checks: Vec<RequestCheck> = []
         if !f[7].is_empty() {
             for c in f[7].split("\u{1}") { if parse_check(c) is .Some(known) { checks.push(known.clone()) } }
@@ -120,6 +125,10 @@ pub fn parse_requests(out: str, site: Site) -> Vec<Request> {
             page: f[6].clone(),
             checks,
             body: f[8].replace("\u{1}", "\n"),
+            head: f[9].clone(),
+            base: f[10].clone(),
+            target: f[11].clone(),
+            start: f[12].clone(),
         })
     }
     v.retain({ r => r.number > 0 && r.page.starts_with("https://") })
@@ -128,6 +137,32 @@ pub fn parse_requests(out: str, site: Site) -> Vec<Request> {
 
 /// As its server writes it.
 fn Request.name(r: Request) -> str { if r.site == .Gitlab { "!${r.number}" } else { "#${r.number}" } }
+
+/// Fetches its code, for which no branch is made here.
+pub fn Request.fetch_args(r: Request, server: str) -> Vec<str> {
+    let ref: str = if r.site == .Gitlab { "refs/merge-requests/${r.number}/head" } else { "refs/pull/${r.number}/head" }
+    ["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", server.clone(), ref, "refs/heads/${r.target}"]
+}
+
+/// How many commits it has, or nothing if they are not here.
+fn Request.commits(r: Request, root: str) -> Option<u64> needs { std.sys.Process } {
+    if r.head.is_empty() || r.base.is_empty() { return .None }
+    let said: str = git_trimmed(root, ["rev-list", "--count", "${r.base}..${r.head}", "--"])
+    if said.is_empty() { .None } else { .Some(std.num.parse_u64(said) ?? 0) }
+}
+
+fn Request.diff(r: Request, root: str, look: Look, said: Said) -> Vec<DiffLine> needs { std.sys.Process } {
+    let v: Vec<DiffLine> = r.lines()
+    v.push(note_line(.Text, ""))
+    match r.commits(root) {
+        .Some(n) => append(
+            mut v,
+            titled_diff(root, "${plural(n, "commit")}\n\n", ["diff"], between(r.base, r.head), look, said),
+        ),
+        .None => v.push(note_line(.Text, "Its code is not here yet")),
+    }
+    v
+}
 
 fn Request.count(r: Request, state: CheckState) -> u64 { r.checks.filter({ c => c.state == state }).len() }
 
