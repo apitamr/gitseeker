@@ -239,16 +239,16 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 gitseeker next to [lazygit](https://github.com/jesseduffield/lazygit) and [gitui](https://github.com/gitui-org/gitui), the newest version of each. Every release measures them again on GitHub's machines.
 
 <!-- bench -->
-| | gitseeker 0.3.0 | lazygit 0.69.0 | gitui 0.28.1 |
+| | gitseeker 0.4.0 | lazygit 0.69.0 | gitui 0.28.1 |
 |---|--:|--:|--:|
-| Start, until the first diff | **94 ms** | 171 ms | 119 ms |
-| Next file, until its diff | **1 ms** | 7 ms | 9 ms |
-| Stage a file, until git has it | 7 ms | **6 ms** | 8 ms |
-| Next commit, until its diff | **1 ms** | 17 ms | – |
-| Processor time of a whole round | **243 ms** | 2918 ms | 1452 ms |
-| Memory of the program | **3 MB** | 76 MB | 18 MB |
+| Start, until the first diff | **87 ms** | 157 ms | 103 ms |
+| Next file, until its diff | **1 ms** | 6 ms | 7 ms |
+| Stage a file, until git has it | 6 ms | **5 ms** | 6 ms |
+| Next commit, until its diff | **1 ms** | 15 ms | – |
+| Processor time of a whole round | **218 ms** | 2386 ms | 1226 ms |
+| Memory of the program | **3 MB** | 75 MB | 18 MB |
 
-Less is better. Medians of 10 rounds on 2027-01-01, in git's own repository at v2.50.0: AMD EPYC 7763 64-Core Processor with 4 cores, Ubuntu 24.04.5 LTS, git 2.56.1. The start includes 72 ms of measuring. The memory leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits.
+Less is better. Medians of 10 rounds on 2027-01-02, in git's own repository at v2.50.0: AMD EPYC 9V74 80-Core Processor with 4 cores, Ubuntu 24.04.5 LTS, git 2.56.1. The start includes 66 ms of measuring. The memory leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits.
 <!-- /bench -->
 
 [hyperfine](https://github.com/sharkdp/hyperfine) measures the start, and [scripts/bench.py](scripts/bench.py) the keys: from the press until the right thing is on the screen. Between two keys is a pause of 0.15 seconds, in which gitseeker already gets the next diff. To measure on your own computer:
