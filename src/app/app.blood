@@ -93,6 +93,7 @@ pub enum Modal {
     Confirm { question: str, act: Act },
     Choose { c: Choices },
     Styles { was: Style },
+    News { n: News },
     /// `was` is the theme to go back to, and `text` what the list is searched for.
     Skins { was: u64, text: str, typing: bool },
 }
@@ -188,6 +189,9 @@ pub struct App {
     /// Why there is no list of them.
     requests_problem: str = "",
     whose: Whose = Whose.All,
+    /// A newer version that is not shown yet.
+    news: Option<News> = Option<News>.None,
+    update_check: bool = true,
     check_log: CheckLog = CheckLog {},
     /// How many to ask for, which grows at the end of the list.
     requests_most: u64 = 30,

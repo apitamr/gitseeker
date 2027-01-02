@@ -1,0 +1,58 @@
+namespace gitseeker
+
+const RELEASES: str = "https://github.com/apitamr/gitseeker/releases"
+
+/// A newer gitseeker. `path` is where this one is, and `how` what gets the new one, if that is known.
+pub struct News { version: str, lines: Vec<str> = [], path: str = "", how: str = "" }
+
+/// What gets a new gitseeker into the place of the one at `path`, or nothing if that is not known.
+pub fn upgrade_command(path: str, home: str) -> str {
+    if path.contains("/Cellar/gitseeker/") { return "brew update && brew upgrade apitamr/tap/gitseeker" }
+    if path.starts_with("/nix/store/") { return "nix profile upgrade gitseeker" }
+    if path.contains("/mise/installs/") { return "mise upgrade github:apitamr/gitseeker" }
+    if !home.is_empty() && path == std.path.join(home, ".local/bin/gitseeker") {
+        // In a pipe, a download that fails would count as done.
+        return "script=$$(curl -fsSL https://raw.githubusercontent.com/apitamr/gitseeker/main/install.sh) && sh -c \"$$script\""
+    }
+    ""
+}
+
+/// Whether version `a`, such as 0.10.0, came after `b`.
+pub fn is_newer(a: str, b: str) -> bool {
+    let (x, y): (Vec<str>, Vec<str>) = (a.split("."), b.split("."))
+    for i in 0..std.num.min<u64>(x.len(), y.len()) {
+        let (m, n): (u64, u64) = (std.num.parse_u64(x[i]) ?? 0, std.num.parse_u64(y[i]) ?? 0)
+        if m != n { return m > n }
+    }
+    false
+}
+
+/// The newest release in the answer of GitHub, with the points of its notes.
+pub fn parse_release(said: str) -> Option<News> {
+    try {
+        let doc: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(said).view_of())
+        let version: str = doc.str_or("tag_name", "")?.replace("v", "")
+        let lines: Vec<str> = []
+        for line in doc.str_or("body", "")?.lines() {
+            let l: str = line.replace("**", "").replace("`", "")
+            if l.starts_with("- ") || l.starts_with("* ") {
+                lines.push("• ${clean(l[2..].clone())}")
+            }
+        }
+        if version.is_empty() { .None } else { .Some(News { version: clean(version), lines }) }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+fn App.on_news(mut app: App, n: News, code: u32) -> Act {
+    match code {
+        'u' if !n.how.is_empty() => .Shell { run: "${shell_quote(n.path)} upgrade", wait: true },
+        'O' => .OpenPage { page: "$RELEASES/latest" },
+        'q' | 'n' => .None,
+        _ if code == terminal.KEY_ESCAPE => .None,
+        // Not enter: the window comes by itself, and a key can be on its way.
+        _ => {
+            app.modal = .News { n: n.clone() }
+            .None
+        },
+    }
+}

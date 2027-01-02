@@ -1,0 +1,27 @@
+namespace gitseeker
+
+test "news: which version is newer" {
+    assert is_newer("0.5.0", "0.4.0") && is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.9.0") &&
+        is_newer("0.4.1", "0.4.0")
+    assert !is_newer("0.4.0", "0.4.0") && !is_newer("0.3.9", "0.4.0") && !is_newer("", "0.4.0") &&
+        !is_newer("next", "0.4.0")
+}
+
+test "news: how to upgrade depends on where it is" {
+    assert upgrade_command("/opt/homebrew/Cellar/gitseeker/0.4.0/bin/gitseeker", "/h").starts_with("brew update")
+    assert upgrade_command("/nix/store/abc-gitseeker-0.4.0/bin/.gitseeker-wrapped", "/h").starts_with("nix profile")
+    assert upgrade_command(
+        "/h/.local/share/mise/installs/github-apitamr-gitseeker/0.4.0/gitseeker",
+        "/h",
+    ).starts_with("mise upgrade")
+    assert upgrade_command("/h/.local/bin/gitseeker", "/h").contains("install.sh")
+    for other in ["/h/src/gitseeker/gitseeker", "/usr/bin/gitseeker", "/other/.local/bin/gitseeker", ""] {
+        assert upgrade_command(other, "/h") == ""
+    }
+}
+
+test "news: the points of a release" {
+    let n: News = parse_release("{\"tag_name\":\"v0.5.0\",\"body\":\"## New\\r\\n\\r\\nText\\r\\n- **Logs** with `e`\\r\\n* More\\u001b[31m\\r\\n\"}") ?? News { version: "" }
+    assert n.version == "0.5.0" && n.lines.len() == 2 && n.lines[0] == "• Logs with e" && !n.lines[1].contains("\u{1b}")
+    assert parse_release("") is .None && parse_release("{}") is .None && parse_release("<html>") is .None
+}

@@ -283,7 +283,7 @@ fn run_ui(
     root: str,
     git_dir: str,
     move status: Vec<std.sys.IoChild>,
-) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Clock } {
     let opts: terminal.HostOptions = terminal.HostOptions {}
     let host: terminal.Host = terminal.Host.open_options(opts)
     if !host.is_tty() {
@@ -310,6 +310,7 @@ fn run_ui(
     let context: u64 = app.context
     reload(mut app, mut work, .Rest)
     sync_diff(mut app, mut watch.item, app.context != context)
+    work.ask_for_news(app)
     let quit: bool = false
     let left: Vec<Left> = []
     while !quit {

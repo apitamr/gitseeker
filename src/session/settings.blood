@@ -27,6 +27,7 @@ fn App.settings(app: App) -> Vec<(str, str)> {
         ("theme", app.skins[app.skin].name.clone()),
         ("diff_style", app.style.name()),
         ("file_list", if app.tree_view { "folders" } else { "flat" }),
+        ("update_check", if app.update_check { "on" } else { "off" }),
     ]
 }
 
@@ -41,6 +42,10 @@ fn App.set(mut app: App, name: str, value: str) -> bool {
         "diff_style" => {
             let .Some(i) = STYLES.find_index({ s => std.text.lower(s.name()) == wanted }) else { return false }
             app.style = STYLES[i]
+        },
+        "update_check" => {
+            if wanted != "on" && wanted != "off" { return false }
+            app.update_check = wanted == "on"
         },
         _ => {
             if wanted != "folders" && wanted != "flat" { return false }

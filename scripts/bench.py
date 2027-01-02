@@ -109,6 +109,10 @@ class Session:
         os.makedirs(home + "/lazygit")
         with open(home + "/lazygit/config.yml", "w") as f:
             f.write("disableStartupPopups: true\nupdate:\n  method: never\n")
+        # Asked for in the far future, so that it does not ask for a new version.
+        os.makedirs(home + "/gitseeker")
+        with open(home + "/gitseeker/update", "w") as f:
+            f.write("9999999999 \n")
         env = dict(GIT, PATH=os.environ["PATH"], HOME=home, XDG_CONFIG_HOME=home, XDG_STATE_HOME=home, TERM="xterm-256color",
                    COLORTERM="truecolor", LC_ALL="en_US.UTF-8" if MAC else "C.UTF-8")
         ready, go = os.pipe()

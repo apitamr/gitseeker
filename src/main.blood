@@ -2,7 +2,7 @@ namespace gitseeker
 
 /// CI checks that `package.blood` has the same one.
 const VERSION: str = "0.4.0"
-const USAGE: str = "usage: gitseeker [PATH]\n       gitseeker --version\n\nA terminal UI for git. Press ? inside it for the keys.\n"
+const USAGE: str = "usage: gitseeker [PATH]\n       gitseeker upgrade\n       gitseeker --version\n\nA terminal UI for git. Press ? inside it for the keys.\n"
 
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
@@ -17,6 +17,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                     std.sys.Stdio.write_out("gitseeker $VERSION\n")?
                     return 0
                 },
+                "upgrade" => return upgrade()?,
                 _ => (),
             }
         }

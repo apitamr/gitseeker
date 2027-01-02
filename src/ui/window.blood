@@ -468,11 +468,53 @@ fn App.paint_confirm(mut app: App, mut grid: terminal.Grid, question: str) {
     app.put_hints(mut grid, Rect { y: r.y + rows.len() + 1, ..r }, [hint("y", "yes", 'y'), hint("n", "no", 'n')])
 }
 
+fn App.paint_news(mut app: App, mut grid: terminal.Grid, n: News) {
+    let theme: Theme = app.theme.clone()
+    let w: u64 = std.num.clamp<u64>(std.u64.saturating_sub(grid.cols, 8), 30, 72)
+    let text: str = std.text.join(n.lines, "\n")
+    let all: Vec<(u64, u64)> = if text.is_empty() { [] } else { text_rows(text, w) }
+    let most: u64 = std.num.clamp<u64>(std.u64.saturating_sub(grid.rows, 12), 1, 12)
+    let shown: u64 = std.num.min<u64>(all.len(), most)
+    let r: Rect = app.open_dialog(mut grid, "gitseeker ${n.version} is out", w, shown + 5)
+    let _ = put(
+        mut grid,
+        r.x,
+        r.y,
+        r.end(),
+        if all.is_empty() { "You have $VERSION." } else { "You have $VERSION. What is new:" },
+        fg(theme.muted),
+    )
+    for i in 0..shown {
+        let line: str = text[all[i].0..all[i].1].trim_end()
+        let _ = put(
+            mut grid,
+            r.x,
+            r.y + 1 + i,
+            r.end(),
+            if i + 1 == shown && shown < all.len() { "..." } else { line },
+            fg(theme.text),
+        )
+    }
+    let y: u64 = r.y + shown + 2
+    let (say, what): (str, str) = if n.how.is_empty() {
+        ("Get it from ", "$RELEASES/latest")
+    } else {
+        ("To upgrade, run ", "gitseeker upgrade")
+    }
+    let x: u64 = put(mut grid, r.x, y, r.end(), say, fg(theme.muted))
+    let _ = put(mut grid, x, y, r.end(), what, bold(fg(theme.accent)))
+    let keys: Vec<Hint> = if n.how.is_empty() { [] } else { [hint("u", "upgrade now", 'u')] }
+    keys.push(hint("O", "in the browser", 'O'))
+    keys.push(hint("esc", "close", terminal.KEY_ESCAPE))
+    app.put_hints(mut grid, Rect { y: y + 2, ..r }, keys)
+}
+
 fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
     match app.modal.clone() {
         .None | .Input { ask: .Seek | .Find, .. } => (),
         .Palette { text, at, typing } => app.paint_palette(mut grid, text, at, typing),
         .Choose { c } => app.paint_offer(mut grid, c),
+        .News { n } => app.paint_news(mut grid, n),
         .Styles { .. } => app.paint_styles(mut grid),
         .Skins { text, typing, .. } => app.paint_skins(mut grid, text, typing),
         .Confirm { question, .. } => app.paint_confirm(mut grid, clean(question)),

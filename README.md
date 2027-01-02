@@ -46,7 +46,7 @@ For **macOS** (15 or later, Apple silicon) and **Linux**, with git 2.40 or later
 curl -fsSL https://raw.githubusercontent.com/apitamr/gitseeker/main/install.sh | sh
 ```
 
-It checks the latest release and puts it in `~/.local/bin`, which has to be on your `PATH`. Run it again to update.
+It checks the latest release and puts it in `~/.local/bin`, which has to be on your `PATH`.
 
 **Homebrew**
 
@@ -80,6 +80,14 @@ environment.systemPackages = [
 ```
 
 </details>
+
+**Upgrade**
+
+```sh
+gitseeker upgrade
+```
+
+It upgrades in the way you installed it: with the script, Homebrew, `nix profile` or mise. A flake of your own gets the new version with `nix flake update gitseeker`. Versions up to 0.4.0 do not have this command yet, so use `brew upgrade gitseeker`, or the script again.
 
 There is also [a plugin for Neovim and Vim](#neovim-and-vim). Or download an archive from the [latest release](https://github.com/apitamr/gitseeker/releases/latest), or [build it yourself](#build-from-source).
 
@@ -171,7 +179,10 @@ What you choose in gitseeker is kept in `~/.config/gitseeker/config.toml`, or un
 theme = "Tokyo Night"          # any name from above, or your own
 diff_style = "Side by side"    # "One column", "Side by side", "Margin" or "Seam"
 file_list = "folders"          # "flat" or "folders"
+update_check = "on"            # "off" never asks GitHub for a new version
 ```
+
+With `update_check` on, gitseeker asks GitHub once a day, when it starts, whether there is a new version, and shows once what is new and how to get it. It sends nothing about you or your repositories.
 
 gitseeker changes only the values, so your comments stay, and the file can be a link into your dotfiles. An edit counts from the next start.
 

@@ -1,11 +1,16 @@
 namespace gitseeker
 
-fn run_in_terminal(root: str, argv: Vec<str>) -> str needs { std.sys.Process } {
+fn raw_command(argv: Vec<str>) -> std.sys.RawCommand {
     let words: Vec<std.bytes.Bytes> = []
-    let script: str = "\"$$@\"; s=$$?; if [ $$s -ne 0 ]; then printf '\\n[exit %s] Press enter to return ' $$s; read -r _; fi; exit $$s"
-    for w in ["sh", "-c", script, "sh"] { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
     for w in argv { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
-    let cmd: std.sys.RawCommand = std.sys.RawCommand.new(move words)
+    std.sys.RawCommand.new(move words)
+}
+
+fn run_in_terminal(root: str, argv: Vec<str>) -> str needs { std.sys.Process } {
+    let script: str = "\"$$@\"; s=$$?; if [ $$s -ne 0 ]; then printf '\\n[exit %s] Press enter to return ' $$s; read -r _; fi; exit $$s"
+    let words: Vec<str> = ["sh", "-c", script, "sh"]
+    append(mut words, argv.clone())
+    let cmd: std.sys.RawCommand = raw_command(words)
     cmd.cwd = root.clone()
     try {
         let _ = std.sys.run_raw_inherit(

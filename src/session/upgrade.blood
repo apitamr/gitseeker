@@ -1,0 +1,107 @@
+namespace gitseeker
+
+const DAY: i64 = 86_400
+
+fn release_command() -> std.sys.Command {
+    let cmd: std.sys.Command = std.sys.command("curl")
+    cmd.args = ["-fsSL", "-m", "10", "https://api.github.com/repos/apitamr/gitseeker/releases/latest"]
+    cmd
+}
+
+/// Where this program is, and what upgrades it there.
+fn with_way(n: News) -> News needs { std.sys.Env, std.os.Libc } {
+    let path: str = std.os.self_path() ?? ""
+    News { how: upgrade_command(path, std.sys.Env.var("HOME") ?? ""), path, ..n.clone() }
+}
+
+/// What `gitseeker upgrade` does.
+fn upgrade() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let said: Result<str, str> = match started(release_command()) {
+        .Ok(child) => answer_of(move child),
+        .Err(e) => .Err(e),
+    }
+    let found: News = match said {
+        .Ok(text) => parse_release(text) ?? News { version: "" },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("gitseeker: could not ask GitHub for the newest version: $e")
+            return 1
+        },
+    }
+    if !is_newer(found.version, VERSION) {
+        std.sys.Stdio.write_out("gitseeker $VERSION is the newest version\n")?
+        return 0
+    }
+    let n: News = with_way(found)
+    std.sys.Stdio.write_out("gitseeker ${n.version} is out, and this is $VERSION\n")?
+    if n.how.is_empty() {
+        std.sys.Stdio.eprintln("gitseeker: it was not installed in a way that can be upgraded here. Get the new one from $RELEASES/latest")
+        return 1
+    }
+    std.sys.Stdio.write_out("$$ ${n.how}\n")?
+    let status: std.sys.Exit = std.sys.run_raw_inherit(
+        raw_command(["sh", "-c", n.how.clone()]),
+        std.sys.SpawnOptions {
+            stdin: .Inherit,
+            stdout: .Inherit,
+            stderr: .Inherit,
+            own_group: false,
+            reset_sigpipe: true,
+        },
+    )?
+    if !(status is .Code { code: 0 }) { return 1 }
+    std.sys.Stdio.write_out("\nA gitseeker that is open stays the old one until you start it again\n")?
+    0
+}
+
+/// When GitHub was asked, and the version that was shown last.
+fn news_path() -> str needs { std.sys.Env } { own_path("XDG_STATE_HOME", ".local/state", "update") }
+
+fn now_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+fn last_news() -> (i64, str) needs { std.sys.Fs, std.sys.Env } {
+    let text: str = match read_if_there(news_path()) { .Ok(t) => t ?? "", .Err(_) => "" }
+    let (at, version): (str, str) = halves(text.trim(), " ") ?? (text.trim(), "")
+    (std.num.parse_i64(at) ?? 0, version)
+}
+
+fn save_news(version: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock } {
+    let file: str = news_path()
+    // Without it GitHub is asked at the next start again, which is no harm.
+    if !file.is_empty() { let _ = write_file(file, "${now_seconds()} $version\n") }
+}
+
+/// shortcut: only at the start, so one that stays open for days hears of a new version when it is started again.
+fn Background.ask_for_news(
+    mut b: Background,
+    app: App,
+) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !app.update_check || now_seconds() < last_news().0 + DAY { return }
+    if started(release_command()) is .Ok(child) { b.news.push(move child) }
+}
+
+/// Opens the window about a new version, once for each, when nobody is typing.
+fn Background.take_news(
+    mut b: Background,
+    mut app: App,
+    now: u64,
+    quiet_at: u64,
+) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock } {
+    if !b.news.is_empty() {
+        let ended: bool = try { b.news[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+        if !ended { return }
+        let shown: str = last_news().1
+        for child in move std.mem.take(mut b.news) {
+            if parse_release(or_empty(answer_of(move child))) is .Some(n) && is_newer(n.version, VERSION) &&
+                n.version != shown {
+                app.news = .Some(with_way(n))
+            }
+        }
+        save_news(shown)
+    }
+    if now < quiet_at || !(app.modal is .None) { return }
+    if app.news is .Some(n) {
+        save_news(n.version)
+        app.modal = .News { n: n.clone() }
+        app.news = .None
+    }
+}

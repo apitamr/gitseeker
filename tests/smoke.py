@@ -12,6 +12,11 @@ env = dict(
     GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
 )
 
+# Asked for in the far future, so that no window about a new version comes in between.
+os.makedirs(os.path.join(home, ".local/state/gitseeker"))
+with open(os.path.join(home, ".local/state/gitseeker/update"), "w") as f:
+    f.write("9999999999 \n")
+
 
 def git(*args):
     return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()

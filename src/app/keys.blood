@@ -190,6 +190,7 @@ fn App.handle(mut app: App, ev: terminal.Event) -> Act {
         } else {
             app.on_choices(move c, if code == terminal.KEY_ENTER { code } else { vim_key(code) })
         },
+        .News { n } => app.on_news(n, code),
         .Styles { was } => app.on_styles(was, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
         .Skins { was, text, typing } => if typing {
             app.on_skin_search(was, text, code, ctrl)
