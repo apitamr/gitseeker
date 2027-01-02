@@ -48,3 +48,20 @@ test "history of a file: both names in the commit that moved it" {
     let v: Vec<(str, Vec<str>)> = paths_by_commit("\u{1}h1\n\nM\tnew name\n\u{1}h2\n\nR090\told\tnew name\n\u{1}h3\n")
     assert v.len() == 3 && v[0].1 == ["new name"] && v[1].1 == ["old", "new name"] && v[2].1.is_empty()
 }
+
+test "code: I asks for it, and a commit opens at the line that has it" {
+    let app: App = app_with([])
+    app.commits = [commit("h1", "new", true)]
+    app.open_view(.History)
+    let _ = press(mut app, ['I'])
+    type_in(mut app, "Two")
+    assert press(mut app, [terminal.KEY_ENTER]) is .Refresh && app.in_code_log() && app.log.rev == "HEAD"
+    assert !app.in_foreign_log() && !app.wants_older()
+    app.diff = parse_diff("diff --git a/x b/x\n@@ -1,2 +1,2 @@\n two\n-one\n+Two\n")
+    app.own_lines = app.diff.len()
+    app.lay_out(.One)
+    app.show_code()
+    assert app.find == "Two" && app.diff[app.find_at].kind == .Add
+    let _ = press(mut app, [terminal.KEY_ESCAPE])
+    assert !app.in_log() && app.find.is_empty()
+}

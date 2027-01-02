@@ -138,6 +138,20 @@ fn App.paint_field(app: App, mut grid: terminal.Grid, r: Rect, text: str, hint: 
     if typing { terminal.set_cursor(mut grid, x, r.y, true) }
 }
 
+/// The search above a list, to type in after `/`. Gives back the room for the list.
+fn App.paint_search(
+    mut app: App,
+    mut grid: terminal.Grid,
+    r: Rect,
+    text: str,
+    ask: str,
+    typing: bool,
+) -> Rect {
+    app.paint_field(mut grid, r, text, ask, typing)
+    if !typing { app.hits.push(ClickArea { x0: r.x, x1: r.end(), y: r.y, click: .Key { code: '/' } }) }
+    Rect { y: r.y + 2, h: std.u64.saturating_sub(r.h, 2), ..r }
+}
+
 fn App.paint_palette(mut app: App, mut grid: terminal.Grid, text: str, at: u64, typing: bool) {
     let theme: Theme = app.theme.clone()
     let found: Vec<Command> = app.palette(text)
@@ -148,14 +162,13 @@ fn App.paint_palette(mut app: App, mut grid: terminal.Grid, text: str, at: u64, 
         62,
         std.num.min<u64>(all + 6, std.u64.saturating_sub(grid.rows, 6)),
     )
-    app.paint_field(
+    let _ = app.paint_search(
         mut grid,
         r,
         text,
         if typing { "Type to find a command" } else { "Press / to find a command" },
         typing,
     )
-    if !typing { app.hits.push(ClickArea { x0: r.x, x1: r.end(), y: r.y, click: .Key { code: '/' } }) }
     let room: u64 = std.u64.saturating_sub(r.h, 6)
     let from: u64 = std.num.min<u64>(std.u64.saturating_sub(at, room / 2), std.u64.saturating_sub(found.len(), room))
     for i in from..std.num.min<u64>(from + room, found.len()) {
@@ -214,15 +227,13 @@ fn App.paint_skins(mut app: App, mut grid: terminal.Grid, text: str, typing: boo
     let found: Vec<u64> = app.find_skins(text)
     let all: Vec<(str, str)> = found.map({ i => (app.skins[i].name.clone(), app.skins[i].about.clone()) })
     let r: Rect = app.open_dialog(mut grid, "Theme", 56, CHOICES + 6, 50)
-    app.paint_field(
+    let list: Rect = app.paint_search(
         mut grid,
         r,
         text,
         if typing { "Type a name, a colour, dark or light" } else { "Press / to find a theme" },
         typing,
     )
-    if !typing { app.hits.push(ClickArea { x0: r.x, x1: r.end(), y: r.y, click: .Key { code: '/' } }) }
-    let list: Rect = Rect { y: r.y + 2, h: std.u64.saturating_sub(r.h, 2), ..r }
     if found.is_empty() { let _ = put(mut grid, r.x + 1, list.y, r.end(), "No theme matches", fg(app.theme.muted)) }
     app.paint_choices(mut grid, list, all, found.find_index({ i => i == app.skin }) ?? 0, false)
     let keep: Hint = hint("enter", "keep", terminal.KEY_ENTER)
@@ -250,16 +261,28 @@ fn App.paint_skins(mut app: App, mut grid: terminal.Grid, text: str, typing: boo
 }
 
 fn App.paint_offer(mut app: App, mut grid: terminal.Grid, c: Choices) {
-    let all: Vec<(str, str)> = c.all.map({ o => (o.label.clone(), clean(o.about)) })
-    let r: Rect = app.open_dialog(mut grid, c.title, 66, all.len() + 2)
-    let all_fit: bool = all.len() + 2 <= r.h
-    let list: Rect = Rect { h: if all_fit { r.h + 2 } else { r.h }, ..r }
-    app.paint_choices(mut grid, list, all, c.at, all.len() <= NUMBERED)
-    let keys: Vec<Hint> = [
-        hint("enter", if c.all[c.at].act is .Copy { .. } { "copy" } else { "do it" }, terminal.KEY_ENTER),
-        hint("j k", "move", 'j'),
-        hint("esc", "back", terminal.KEY_ESCAPE),
-    ]
+    let all: Vec<(str, str)> = c.found().map({ i => (c.all[i].label.clone(), clean(c.all[i].about)) })
+    let long: bool = c.is_long()
+    let r: Rect = app.open_dialog(mut grid, c.title, 66, if long { CHOICES + 6 } else { c.all.len() + 2 })
+    let list: Rect = if long {
+        app.paint_search(
+            mut grid,
+            r,
+            c.text,
+            if c.typing { "Type a part of it" } else { "Press / to find one" },
+            c.typing,
+        )
+    } else {
+        Rect { h: if c.all.len() + 2 <= r.h { r.h + 2 } else { r.h }, ..r }
+    }
+    if all.is_empty() { let _ = put(mut grid, r.x + 1, list.y, r.end(), "Nothing matches", fg(app.theme.muted)) }
+    app.paint_choices(mut grid, list, all, c.at, !long)
+    let go: Hint = hint("enter", if c.all[0].act is .Copy { .. } { "copy" } else { "do it" }, terminal.KEY_ENTER)
+    let keys: Vec<Hint> = if c.typing {
+        [go, hint("↑ ↓", "move", terminal.KEY_DOWN), hint("esc", "to the list", terminal.KEY_ESCAPE)]
+    } else {
+        [go, hint("j k", "move", 'j'), hint("esc", "back", terminal.KEY_ESCAPE)]
+    }
     app.put_hints(mut grid, Rect { y: r.bottom() - 1, ..r }, keys)
 }
 

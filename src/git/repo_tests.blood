@@ -73,3 +73,26 @@ test "labels: tags first, and one on a server only without its twin here" {
     c.refs = "HEAD"
     assert c.labels().is_empty()
 }
+
+test "merged branches: git compares with the main branch, here and on the server" {
+    let local: Vec<Branch> = [
+        Branch { current: true, name: "x", track: "" },
+        Branch { current: false, name: "main", track: "", upstream: "up/main" },
+    ]
+    let head: str = "up/HEAD\u{0}HEAD\u{0}now\u{0}refs/remotes/up/rel/1\n"
+    let cases: [(str, str, str); 3] = [
+        ("", "main", "--merged=refs/remotes/up/main --merged=refs/heads/main"),
+        (head.clone(), "rel/1", "--merged=refs/remotes/up/rel/1"),
+        ("$head${head.replace("up/", "origin/").replace("rel/1", "main")}", "main",
+            "--merged=refs/remotes/origin/main --merged=refs/heads/main"),
+    ]
+    for c in cases {
+        let .Some(ask) = merged_args(c.0, local) else {
+            assert false
+            return
+        }
+        assert ask.0 == c.1 &&
+            std.text.join(ask.1, " ") == "for-each-ref --format=%(refname:lstrip=2) ${c.2} refs/heads"
+    }
+    assert merged_args("", [local[0].clone()]) is .None
+}

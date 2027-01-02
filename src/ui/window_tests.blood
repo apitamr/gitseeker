@@ -141,3 +141,28 @@ test "a question is never cut, as its end may hold the warning" {
     let text: str = grid_text(grid)
     assert text.contains("out of git") && text.contains("they pull.") && text.contains("yes")
 }
+
+test "the footer has every key of a commit that is not pushed, in 140 columns" {
+    let app: App = app_with([])
+    app.commits = [commit("h1", "one", false), commit("h2", "two", true)]
+    app.head = Head { branch: "main", upstream: "origin/main", ahead: 1 }
+    app.open_view(.History)
+    let grid: terminal.Grid = terminal.new_grid(140, 24)
+    app.paint(mut grid)
+    let row: str = grid_row(grid, 23)
+    for key in [
+        "P  push",
+        "l  read",
+        "r  reword",
+        "S  squash",
+        "d  drop",
+        "e  edit",
+        "u  author",
+        "+-  move",
+        "M  onto",
+        "B  reset",
+        "x  select",
+        "=  diff",
+        "?  more",
+    ] { assert row.contains(key) }
+}

@@ -96,7 +96,7 @@ fn App.on_marked_key(mut app: App, code: u32) -> Act {
         ),
         .Branch if code == 'd' => app.confirm(
             "Delete the ${at.len()} selected branches?",
-            .Each { cmds: at.map({ i => ["branch", "-d", app.branches[i].name.clone()] }) },
+            .Each { cmds: at.map({ i => app.delete_command(app.branches[i].name) }) },
         ),
         .Tag if code == 'd' => app.confirm(
             "Delete ${plural(at.len(), "tag")} here? A server that has them keeps them.",

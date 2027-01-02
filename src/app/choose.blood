@@ -1,7 +1,18 @@
 namespace gitseeker
 
 pub struct Choice { label: str, about: str, act: Act }
-pub struct Choices { title: str, all: Vec<Choice>, at: u64 = 0 }
+/// `at` is the place among those that `text` finds.
+pub struct Choices { title: str, all: Vec<Choice>, at: u64 = 0, text: str = "", typing: bool = false }
+
+/// Whether the list gets a search instead of numbers.
+fn Choices.is_long(c: Choices) -> bool { c.all.len() > NUMBERED }
+
+/// The places of those that have every word of the search.
+fn Choices.found(c: Choices) -> Vec<u64> {
+    let v: Vec<u64> = []
+    for i in 0..c.all.len() { if has_words("${c.all[i].label} ${c.all[i].about}", c.text) { v.push(i) } }
+    v
+}
 
 fn Choice.new(label: str, about: str, move act: Act) -> Choice {
     Choice { label: label.clone(), about: about.clone(), act }
@@ -16,7 +27,6 @@ fn App.offer_ran(mut app: App) -> Act {
 }
 
 /// Where the newest commits of this branch, down to `c`, can go.
-/// shortcut: a list to go through with j and k, give it a search like the themes once many branches make that slow.
 fn App.offer_move(mut app: App, c: Commit) -> Act {
     if !app.is_ready_to_rebase() { return .None }
     let .Some(at) = app.commits.find_index({ own => own.hash == c.hash }) else { return .None }
@@ -58,15 +68,31 @@ fn App.offer(mut app: App, title: str, move all: Vec<Choice>) -> Act {
 }
 
 fn App.on_choices(mut app: App, move c: Choices, code: u32) -> Act {
-    let .Some(to) = choose(c.at, c.all.len(), code) else { return .None }
-    if to.1 {
-        return match c.all[to.0].act.clone() {
+    let found: Vec<u64> = c.found()
+    // A searched list can be short, but never shows numbers.
+    let digit: bool = c.is_long() && code >= '1' && code <= '9'
+    let .Some(to) = choose(c.at, found.len(), if digit { 0 } else { code }) else { return .None }
+    if to.1 && !found.is_empty() {
+        return match c.all[found[to.0]].act.clone() {
             .Ask { ask } => app.ask(ask),
             .Say { text } => app.say(text),
             act => act,
         }
     }
-    app.modal = .Choose { c: Choices { at: to.0, ..c } }
+    app.modal = .Choose { c: Choices { at: to.0, typing: code == '/' && c.is_long(), ..c } }
+    .None
+}
+
+fn App.on_choice_search(mut app: App, move c: Choices, code: u32, ctrl: bool) -> Act {
+    let by: i64 = palette_step(code, ctrl)
+    if code == terminal.KEY_ENTER || by != 0 {
+        let act: Act = app.on_choices(move c, if by > 0 { 'j' } else if by < 0 { 'k' } else { code })
+        if app.modal is .Choose { c: now } { app.modal = .Choose { c: Choices { typing: true, ..now.clone() } } }
+        return act
+    }
+    let text: str = if code == terminal.KEY_ESCAPE { c.text.clone() } else { edit_text(c.text, code, ctrl) }
+    let at: u64 = if text == c.text { c.at } else { 0 }
+    app.modal = .Choose { c: Choices { at, text, typing: code != terminal.KEY_ESCAPE, ..c } }
     .None
 }
 

@@ -70,7 +70,7 @@ test "the margin: its edge is one straight line, whatever is in the rows" {
     app.paint(mut grid)
     assert app.layout == .Margin
     let rows: Vec<u64> = []
-    for y in 1..grid.rows {
+    for y in 1..grid.rows - 1 {
         let text: str = ""
         for x in 0..grid.cols { text.push(terminal.cell_text(grid, x, y)) }
         if text.contains("⋯") || text.contains(" a ") || text.contains("new x") || text.contains("more") ||

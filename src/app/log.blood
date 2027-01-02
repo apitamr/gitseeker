@@ -53,6 +53,24 @@ fn App.open_file_history(mut app: App) -> Act {
     app.open_log(Log { rev, name: path.clone(), path })
 }
 
+pub fn App.in_code_log(app: App) -> bool { app.in_log() && !app.log.code.is_empty() }
+
+fn App.open_code_history(mut app: App, code: str) -> Act {
+    let rev: str = if app.in_log() && app.log.rev != LOST { app.log.rev.clone() } else { "HEAD" }
+    app.open_log(Log { rev, name: code.clone(), code: code.clone() })
+}
+
+/// Goes to the first line with the code that the log is about, if possible one that changed.
+fn App.show_code(mut app: App) {
+    app.find = app.log.code.clone()
+    let all: Vec<u64> = app.find_lines()
+    if all.is_empty() { return }
+    let changed: Option<u64> = all.find_index({ i =>
+        (app.diff[i].kind == .Add || app.diff[i].kind == .Del) && app.diff[i].text.contains(app.find)
+    })
+    app.go_to_line(all[changed ?? 0])
+}
+
 fn App.bring_commit(mut app: App, c: Commit) -> Act {
     if app.commits.any({ own => own.hash == c.hash }) { return app.say("This commit is on your branch already") }
     if !app.head.busy.is_empty() { return app.say("Finish the ${app.head.busy} first, or cancel it with X") }

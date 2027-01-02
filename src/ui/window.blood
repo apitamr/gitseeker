@@ -197,36 +197,36 @@ fn App.item_hints(app: App) -> Vec<Hint> {
         .Commit if app.commit_at(row.i).pushed => [
             hint("l", "read", 'l'),
             hint("t", "revert", 't'),
-            hint("B", "reset to here", 'B'),
+            hint("B", "reset", 'B'),
             hint("x", "select", 'x'),
             hint("=", "compare", '='),
             hint("space", "check out", ' '),
             hint("T", "tag", 'T'),
-            hint("O", "open in browser", 'O'),
+            hint("O", "browser", 'O'),
         ],
-        .Commit => [
-            hint("l", "read", 'l'), hint("r", "message", 'r'), hint("S", "squash", 'S'), hint(
-                "i",
-                "insert staged",
-                'i',
-            ),
-            hint("d", "drop", 'd'), hint("+", "up", '+'), hint("-", "down", '-'),
-            hint("B", "reset to here", 'B'), hint("x", "select", 'x'), hint("=", "compare", '='),
-            hint("e", "change files", 'e'), hint("u", "author", 'u'), hint("M", "move onto", 'M'),
-        ],
-        .Branch => [
-            hint("space", "check out", ' '),
-            hint("u", if app.branches[row.i].current { "pull" } else { "update" }, 'u'),
-            app.compare_hint(),
-            hint("o", "its commits", 'o'),
-            hint("M", "merge", 'M'),
-            hint("r", "rebase onto", 'r'),
-            hint("O", "pull request", 'O'),
-            hint("e", "rename", 'e'),
-            hint("W", "own folder", 'W'),
-            hint("d", "delete", 'd'),
-            hint("n", "new", 'n'),
-        ],
+        .Commit => {
+            // Short enough for all of them in 140 columns.
+            let keys: Vec<Hint> = [hint("l", "read", 'l'), hint("r", "reword", 'r'), hint("S", "squash", 'S')]
+            if app.has_staged() { keys.push(hint("i", "insert", 'i')) }
+            append(mut keys, [
+                hint("d", "drop", 'd'), hint("e", "edit", 'e'), hint("u", "author", 'u'), hint("+-", "move", '+'),
+                hint("M", "onto", 'M'), hint("B", "reset", 'B'), hint("x", "select", 'x'), hint("=", "diff", '='),
+            ])
+            keys
+        },
+        .Branch => {
+            let keys: Vec<Hint> = [
+                hint("space", "check out", ' '),
+                hint("u", if app.branches[row.i].current { "pull" } else { "update" }, 'u'),
+                app.compare_hint(), hint("o", "commits", 'o'), hint("M", "merge", 'M'), hint("r", "rebase", 'r'),
+                hint("d", "delete", 'd'),
+            ]
+            if app.branches.any({ b => b.merged }) { keys.push(hint("D", "delete merged", 'D')) }
+            append(mut keys, [
+                hint("n", "new", 'n'), hint("e", "rename", 'e'), hint("O", "request", 'O'), hint("W", "folder", 'W'),
+            ])
+            keys
+        },
         .Remote => [
             hint("space", "check out", ' '),
             app.compare_hint(),
@@ -280,6 +280,7 @@ fn App.footer_hints(app: App) -> Vec<Hint> {
     } else {
         app.item_hints()
     })
+    if !app.in_diff && app.view == .History { keys.push(hint("I", "in code", 'I')) }
     if (app.view != .Branches || app.compare != .Off) && app.merge is .None && !app.in_blame() {
         keys.push(hint("v", "style", 'v'))
     }
@@ -289,10 +290,14 @@ fn App.footer_hints(app: App) -> Vec<Hint> {
     shown
 }
 
+fn App.wheel(app: App) -> str {
+    let wheel: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    wheel[app.spinner % 10].clone()
+}
+
 fn App.paint_spinner(app: App, mut grid: terminal.Grid, r: Rect) -> u64 {
     if app.online == .Idle { return r.x }
-    let wheel: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-    put(mut grid, r.x + 1, r.y, r.end(), "${wheel[app.spinner % 10]} ${app.online.name()}", fg(app.theme.cyan)) + 2
+    put(mut grid, r.x + 1, r.y, r.end(), "${app.wheel()} ${app.online.name()}", fg(app.theme.cyan)) + 2
 }
 
 fn App.paint_footer_step(mut app: App, mut grid: terminal.Grid, x: u64, end: u64, y: u64) -> u64 {
@@ -363,8 +368,8 @@ fn App.paint_footer(mut app: App, mut grid: terminal.Grid, r: Rect) {
         app.put_hints(mut grid, Rect { x, w: r.end() - x, ..r }, keys)
         return
     }
-    let help: u64 = r.end() - 12
-    let _ = app.put_key(mut grid, help, r.y, r.end(), "?", "commands", '?')
+    let help: u64 = r.end() - 8
+    let _ = app.put_key(mut grid, help, r.y, r.end(), "?", "more", '?')
     let end: u64 = help - 2
     x = app.paint_footer_step(mut grid, x, end, r.y)
     let keys: Vec<Hint> = app.footer_hints()
@@ -451,6 +456,12 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
             "Who wrote ${app.about[1]}? A part of a name found here is enough",
             text,
             "Ada Lovelace <ada@example.com>",
+        ),
+        .Input { ask: .Code, text } => app.paint_input(
+            mut grid,
+            "Which code? You get the commits that added or removed it",
+            text,
+            "a name, or a part of a line",
         ),
         .Input { ask: .CoAuthor, text } => app.paint_input(
             mut grid,

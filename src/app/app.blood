@@ -66,6 +66,7 @@ pub enum Ask {
     Theme,
     Author,
     CoAuthor,
+    Code,
     Seek,
     Find,
 }
@@ -125,11 +126,15 @@ pub enum Click {
 pub struct ClickArea { x0: u64, x1: u64, y: u64, click: Click }
 
 /// What History shows instead of the current branch: the commits of `rev`, and only those that changed `path` if
-/// there is one. `view`, `key` and `limit` are where it was opened from.
+/// there is one, or added or removed `code`, which git searches for while keys still work. `view`, `key` and `limit` are where it was opened from.
 pub struct Log {
     rev: str = "",
     name: str = "",
     path: str = "",
+    code: str = "",
+    searching: bool = false,
+    /// The newest commit when the search began.
+    searched: str = "",
     commits: Vec<Commit> = [],
     view: View = View.Work,
     key: str = "",

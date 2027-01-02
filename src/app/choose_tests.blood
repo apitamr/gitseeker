@@ -1,0 +1,62 @@
+namespace gitseeker
+
+fn offered(n: u64) -> App {
+    let app: App = app_with([])
+    let all: Vec<Choice> = []
+    for i in 1..n + 1 {
+        all.push(Choice.new("branch $i", if i == 12 { "the Last" } else { "" }, .Say { text: "took $i" }))
+    }
+    let _ = app.offer("Move onto", all)
+    app
+}
+
+test "a long list: / searches it, and enter takes what is found" {
+    let app: App = offered(12)
+    let _ = press(mut app, ['j', '/'])
+    type_in(mut app, "jk")
+    assert if app.modal is .Choose { c } { c.text == "jk" && c.found().is_empty() } else { false }
+    let _ = press(mut app, [terminal.KEY_ENTER])
+    assert app.modal is .Choose { .. } && app.message.is_empty()
+    let _ = press(mut app, [terminal.KEY_BACKSPACE, terminal.KEY_BACKSPACE])
+    type_in(mut app, "last BR")
+    assert if app.modal is .Choose { c } { c.found() == [11] && c.at == 0 } else { false }
+    let _ = press(mut app, [terminal.KEY_ENTER])
+    assert app.modal is .None && app.message == "took 12"
+}
+
+test "a long list: esc goes from the search to the list, and then closes it" {
+    let app: App = offered(12)
+    let _ = press(mut app, ['/', '1', terminal.KEY_DOWN, terminal.KEY_ESCAPE, '2'])
+    // 1, 10, 11 and 12 are found, and a number chooses nothing.
+    assert if app.modal is .Choose { c } { c.found().len() == 4 && c.at == 1 && !c.typing } else { false }
+    let grid: terminal.Grid = terminal.new_grid(100, 30)
+    app.paint(mut grid)
+    let text: str = grid_text(grid)
+    assert text.contains("branch 10") && !text.contains("branch 2")
+    let _ = press(mut app, [terminal.KEY_ESCAPE])
+    assert app.modal is .None
+}
+
+test "a short list: has numbers and no search" {
+    let app: App = offered(3)
+    let _ = press(mut app, ['/'])
+    assert if app.modal is .Choose { c } { !c.typing } else { false }
+    let _ = press(mut app, ['2'])
+    assert app.message == "took 2"
+}
+
+test "a click in a long list takes that one" {
+    let app: App = offered(12)
+    let grid: terminal.Grid = terminal.new_grid(100, 30)
+    app.paint(mut grid)
+    let y: u64 = 0
+    while !grid_row(grid, y).contains("branch 4") { y += 1 }
+    let _ = app.on_event(terminal.Event.Mouse {
+        kind: terminal.MOUSE_PRESS,
+        button: 0,
+        col: 50,
+        row: y.to_u32(),
+        mods: 0,
+    })
+    assert app.message == "took 4"
+}

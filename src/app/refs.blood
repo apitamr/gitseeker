@@ -23,7 +23,7 @@ fn App.rebase_onto(mut app: App, name: str) -> Act {
 fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
     match code {
         ' ' => .Run { cmds: [["switch", name.clone()]] },
-        'd' => app.confirm("Delete branch $name?", .Run { cmds: [["branch", "-d", name.clone()]] }),
+        'd' => app.confirm("Delete branch $name?", .Run { cmds: [app.delete_command(name)] }),
         'r' => app.rebase_onto(name),
         'O' => app.open_request(name),
         'W' => app.ask_for_worktree(name),
@@ -39,6 +39,22 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
         't' => app.ask_whom_to_follow(name),
         _ => .None,
     }
+}
+
+/// Git compares with the branch you are on. What the main one has is safe to delete from any.
+fn App.delete_command(app: App, name: str) -> Vec<str> {
+    ["branch", if app.branches.any({ b => b.name == name && b.merged }) { "-D" } else { "-d" }, name.clone()]
+}
+
+fn App.delete_merged(mut app: App) -> Act {
+    let names: Vec<str> = app.branches.filter({ b => b.merged }).map({ b => b.name.clone() })
+    if names.is_empty() { return app.say("No other branch is merged into the main one yet") }
+    let what: str = if names.len() == 1 {
+        "the merged branch ${names[0]}? Until you quit, z brings it back."
+    } else {
+        "these ${names.len()} merged branches? Until you quit, z brings them back, one at a time: ${std.text.join(names, ", ")}"
+    }
+    app.confirm("Delete $what", .Each { cmds: names.map({ n => app.delete_command(n) }) })
 }
 
 /// The server keeps the old name, so the branch lets go of it. Else a push would go there, or fail.

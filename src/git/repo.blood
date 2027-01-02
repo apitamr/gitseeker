@@ -15,7 +15,8 @@ pub struct Head {
     rewritten: bool = false,
 }
 pub struct File { x: u8, y: u8, path: str, orig: str, added: u64 = 0, removed: u64 = 0 }
-pub struct Branch { current: bool, name: str, track: str, upstream: str = "" }
+/// `merged` says that the main branch has all of it, so it can go.
+pub struct Branch { current: bool, name: str, track: str, upstream: str = "", merged: bool = false }
 /// A branch on a server. `name` starts with the remote, and `branch` is what it is called there.
 pub struct Remote { name: str, branch: str, age: str }
 /// `hash` is that of the commit.
@@ -289,6 +290,30 @@ fn remote_args() -> Vec<str> {
         "refs/remotes",
     ]
 }
+
+/// Asks for the branches that the main one has all of, here or on the server. Nothing if no branch is the main one.
+/// shortcut: misses those that were squashed into it, as no commit of them is there; compare the patches if that is missed.
+pub fn merged_args(remotes: str, local: Vec<Branch>) -> Option<(str, Vec<str>)> {
+    let args: Vec<str> = ["for-each-ref", "--format=%(refname:lstrip=2)"]
+    let heads: Vec<Vec<str>> = records(remotes, 4).filter({ f => f[1] == "HEAD" && !f[3].is_empty() })
+    let name: str = ""
+    if !heads.is_empty() {
+        let head: Vec<str> = heads[heads.find_index({ f => f[0] == "origin/HEAD" }) ?? 0].clone()
+        args.push("--merged=${head[3]}")
+        name = head[3].replace("refs/remotes/${head[0][0..head[0].len() - 4]}", "")
+    } else if local.find_index({ b => b.name == "main" || b.name == "master" }) is .Some(n) {
+        let b: Branch = local[n].clone()
+        name = b.name
+        if !b.upstream.is_empty() && b.track != "gone" { args.push("--merged=refs/remotes/${b.upstream}") }
+    }
+    if local.any({ b => b.name == name }) { args.push("--merged=refs/heads/$name") }
+    if name.is_empty() { return .None }
+    args.push("refs/heads")
+    .Some((name, args))
+}
+
+/// Long-lived branches, which stay even if all of them is in the main one.
+const KEPT: [str; 3] = ["main", "master", "develop"]
 
 /// The names a file had in each commit that changed it: two in the one that moved it.
 /// shortcut: a name with a quote, a backslash or a tab in it is not found before the file moved.

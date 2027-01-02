@@ -85,3 +85,30 @@ test "tags: T on a commit asks for the name, and a tag has the hash of its commi
     }
     assert args == ["push", "origin", "refs/tags/v1"]
 }
+
+test "merged branches: D names them, and deletes each as a step of its own" {
+    let app: App = app_with([])
+    app.branches = [
+        Branch { current: true, name: "mine", track: "" },
+        Branch { current: false, name: "a", track: "", merged: true },
+        Branch { current: false, name: "b", track: "gone", merged: true },
+        Branch { current: false, name: "c", track: "" },
+    ]
+    app.open_view(.Branches)
+    let grid: terminal.Grid = terminal.new_grid(140, 30)
+    app.paint(mut grid)
+    assert grid_text(grid).contains("gone merged") && grid_row(grid, 29).contains("D  delete merged")
+    let _ = press(mut app, ['D'])
+    assert if app.modal is .Confirm { question, .. } { question.ends_with("one at a time: a, b") } else { false }
+    let .Each { cmds } = press(mut app, ['y']) else {
+        assert false
+        return
+    }
+    assert cmds == [["branch", "-D", "a"], ["branch", "-D", "b"]]
+    // One that is not merged is still left to git.
+    assert app.delete_command("c") == ["branch", "-d", "c"]
+    app.branches.truncate(1)
+    app.rebuild("")
+    let _ = press(mut app, ['D'])
+    assert app.modal is .None && app.message.contains("No other branch")
+}

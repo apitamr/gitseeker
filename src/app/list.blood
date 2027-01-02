@@ -200,12 +200,14 @@ fn App.open_view(mut app: App, view: View) {
     app.blame = Blame {}
     app.in_diff = false
     app.filter = ""
+    app.find = ""
     app.cursor = 0
     app.rebuild("")
 }
 
 pub fn App.wants_older(app: App) -> bool {
-    app.view == .History && app.commit_count() >= app.commit_limit && app.cursor + app.page >= app.rows.len()
+    app.view == .History && !app.in_code_log() && app.commit_count() >= app.commit_limit &&
+        app.cursor + app.page >= app.rows.len()
 }
 
 fn App.copy_row(mut app: App) -> Act {

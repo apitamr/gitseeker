@@ -60,7 +60,9 @@ fn App.on_click(mut app: App, click: Click) -> Act {
                 app.style = STYLES[i]
                 return app.on_event(key_event(terminal.KEY_ENTER))
             }
-            if app.modal is .Choose { c } { return app.on_choices(c.clone(), '1' + i.to_u32()) }
+            if app.modal is .Choose { c } {
+                return app.on_choices(Choices { at: i, ..c.clone() }, terminal.KEY_ENTER)
+            }
             if app.modal is .Skins { text, .. } {
                 let to: u64 = app.find_skins(text)[i]
                 app.wear(to)
@@ -186,7 +188,11 @@ fn App.handle(mut app: App, ev: terminal.Event) -> Act {
         },
         .Input { ask, text } => app.on_input(ask, text, code, ctrl),
         .Note { n } => app.on_note(n, if code == SEND { terminal.KEY_ENTER } else { code }, ctrl || code == SEND),
-        .Choose { c } => app.on_choices(move c, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
+        .Choose { c } => if c.typing {
+            app.on_choice_search(move c, code, ctrl)
+        } else {
+            app.on_choices(move c, if code == terminal.KEY_ENTER { code } else { vim_key(code) })
+        },
         .Styles { was } => app.on_styles(was, if code == terminal.KEY_ENTER { code } else { vim_key(code) }),
         .Skins { was, text, typing } => if typing {
             app.on_skin_search(was, text, code, ctrl)
@@ -204,8 +210,9 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .StashStaged | .StashRest => .Shelve { note: text.clone(), staged: ask == .StashStaged },
         .Follow => app.follow(app.about[0], text),
         .Stash => .Run { cmds: shelve_commands(text, app.about) },
-        .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote | .Author | .CoAuthor if text.is_empty() =>
+        .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote | .Author | .CoAuthor | .Code if text.is_empty() =>
             app.say("Cancelled: nothing typed"),
+        .Code => app.open_code_history(text),
         .Author | .CoAuthor => .Rewrite { how: Rewrite {
             edit: if ask == .Author { .Author } else { .CoAuthor },
             hash: app.about[0].clone(),
@@ -275,16 +282,19 @@ fn App.on_styles(mut app: App, was: Style, code: u32) -> Act {
     .None
 }
 
+fn has_words(text: str, words: str) -> bool {
+    let low: str = std.text.lower(text)
+    !std.text.lower(words).split(" ").any({ w => !low.contains(w) })
+}
+
 /// The places of the themes that have every word of `text` in their name or description.
 /// "dark" and "light" find all of that kind.
 fn App.find_skins(app: App, text: str) -> Vec<u64> {
-    let words: Vec<str> = std.text.lower(text).split(" ")
     let found: Vec<u64> = []
     for i in 0..app.skins.len() {
         let s: Skin = app.skins[i].clone()
         let kind: str = if is_bright(s.theme.card) { "light" } else { "dark" }
-        let all: str = std.text.lower("${s.name} ${s.about} $kind")
-        if !words.any({ w => !all.contains(w) }) { found.push(i) }
+        if has_words("${s.name} ${s.about} $kind", text) { found.push(i) }
     }
     found
 }
@@ -453,6 +463,7 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
         'L' => return .Some(app.open_log(Log { rev: LOST, name: "" })),
         'F' => return .Some(app.offer_bisect()),
         'H' => return .Some(app.open_file_history()),
+        'I' => return .Some(app.ask(.Code)),
         'w' => {
             app.no_space = !app.no_space
             app.by_line = false
@@ -561,6 +572,7 @@ fn App.on_repo_key(mut app: App, code: u32) -> Option<Act> {
         'z' => app.ask_to_undo(),
         'm' => app.continue_merge(),
         'X' => app.cancel_merge(),
+        'D' => app.delete_merged(),
         _ => return .None,
     })
 }

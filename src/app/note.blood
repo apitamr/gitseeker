@@ -196,6 +196,14 @@ pub fn App.paste(mut app: App, pasted: str) {
             app.search_skins(next)
             app.modal = .Skins { was, text: next, typing: true }
         },
+        .Choose { c: Choices { title, all, text, typing: true, .. } } => {
+            app.modal = .Choose {c: Choices {
+                title,
+                all,
+                text: "$text${said.trim().replace("\n", " ")}",
+                typing: true,
+            }}
+        },
         other => { app.modal = other },
     }
 }

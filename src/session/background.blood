@@ -24,6 +24,10 @@ struct Background {
     // The branches, tags and so on as they were last read.
     refs: u64 = 0,
     refreshes: u64 = 0,
+    // The search for the code of the open log, what it said so far, and the commits that no server has.
+    search: Vec<std.sys.IoChild> = [],
+    found: std.bytes.Bytes = std.bytes.Bytes.new(),
+    unpushed: Set<str> = Set.new<str>(),
 }
 
 fn online_kind(args: Vec<str>) -> Online { match args[0] { "pull" => .Pulling, "push" => .Pushing, _ => .Fetching } }
@@ -32,6 +36,69 @@ fn has_remote(root: str) -> bool needs { std.sys.Process } { !git_or_empty(root,
 
 fn Background.stop_counting(mut b: Background) needs { std.sys.Process } {
     for child in move std.mem.take(mut b.counting) { child.abort() }
+}
+
+fn Background.stop_search(mut b: Background) needs { std.sys.Process } {
+    for child in move std.mem.take(mut b.search) { child.abort() }
+}
+
+/// shortcut: shows the newest `FOUND` commits; read on from the last one if more are missed.
+const FOUND: u64 = 1000
+const FOUND_NS: u64 = 30_000_000
+
+/// Begins the search of the open log, and again if its branch has moved.
+fn Background.search_code(mut b: Background, mut app: App) needs { std.sys.Process } {
+    if !app.in_code_log() { return }
+    let rev: str = app.log.rev.clone()
+    let now: str = git_trimmed(app.root, ["rev-parse", "-q", "--verify", rev.clone()])
+    if now == app.log.searched { return }
+    b.stop_search()
+    b.found = std.bytes.Bytes.new()
+    b.unpushed = Set.new<str>()
+    for h in git_or_empty(app.root, ["rev-list", rev.clone(), "--not", "--remotes"]).lines() {
+        let _ = b.unpushed.insert(h.clone())
+    }
+    app.log.searched = now
+    app.log.commits = []
+    let args: Vec<str> = log_args(FOUND, ["-S${app.log.code}", rev])
+    match started(git_command(app.root, args)) {
+        .Ok(child) => {
+            b.search.push(move child)
+            app.log.searching = true
+        },
+        .Err(e) => { app.message = e },
+    }
+}
+
+/// Shows what the search has found since the last time.
+fn Background.take_found(mut b: Background, mut app: App, now: u64) needs { std.sys.Process } {
+    if b.search.is_empty() { return }
+    if !app.in_code_log() {
+        b.stop_search()
+        return
+    }
+    app.spinner = now / SPIN_NS
+    let had: u64 = b.found.len()
+    let ended: bool = false
+    while !ended {
+        ended = try { b.search[0].read_stdout_within(mut b.found, 0)? == 0 } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .TimedOut { break }
+                true
+            },
+        }
+    }
+    if b.found.len() > had {
+        let text: str = std.text.from_utf8_lossy(b.found.view_of())
+        app.log.commits = parse_commits(text[0..std.text.rfind(text, "\n") ?? 0].clone())
+        for c in mut app.log.commits { c.pushed = !b.unpushed.contains(c.hash) }
+        let key: str = app.selected_key()
+        app.rebuild(key)
+    }
+    if ended {
+        b.stop_search()
+        app.log.searching = false
+    }
 }
 
 fn Background.count_lines(mut b: Background, root: str) needs { std.sys.Process } {
@@ -122,6 +189,7 @@ fn Background.tick(
     quiet_at: u64,
 ) -> bool needs { std.sys.Process, std.sys.Fs } {
     b.take_counts(mut app, 1_000_000)
+    b.take_found(mut app, now)
     b.fetch_if_due(mut app, now, quiet_at)
     if b.child.is_empty() { return false }
     app.spinner = now / SPIN_NS
@@ -140,7 +208,8 @@ fn Background.wake(b: Background, now: u64, quiet_at: u64) -> u64 {
     } else {
         (now / SPIN_NS + 1) * SPIN_NS
     }
-    if b.counting.is_empty() { at } else { std.num.min<u64>(at, now + COUNT_AGAIN_NS) }
+    if !b.counting.is_empty() { at = std.num.min<u64>(at, now + COUNT_AGAIN_NS) }
+    if b.search.is_empty() { at } else { std.num.min<u64>(at, now + FOUND_NS) }
 }
 
 fn Background.wait(mut b: Background) {
@@ -150,8 +219,9 @@ fn Background.wait(mut b: Background) {
 
 /// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
 fn Background.leave(move b: Background) needs { std.sys.Process } {
-    let Background { child: online, counting, status, .. } = move b
+    let Background { child: online, counting, status, search, .. } = move b
     for child in move status { child.abort() }
+    for child in move search { child.abort() }
     for child in move counting { child.abort() }
     for child in move online {
         match std.sys.IoChild.detach(move child) {

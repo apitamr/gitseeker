@@ -12,11 +12,23 @@ fn App.log_revs(app: App) -> Vec<str> {
 }
 
 fn App.load_log(mut app: App) needs { std.sys.Process } {
-    if !app.in_log() { return }
+    if !app.in_log() || app.in_code_log() { return }
     app.log.commits = if app.log.path.is_empty() {
         load_commits(app.root, app.commit_limit, app.log_revs())
     } else {
         load_file_commits(app.root, app.commit_limit, app.log.rev, app.log.path)
+    }
+}
+
+/// Not the branch that is open, here or in a worktree, which git would not delete.
+fn App.mark_merged(mut app: App, remotes: str) needs { std.sys.Process } {
+    if app.branches.len() < 2 { return }
+    let .Some(ask) = merged_args(remotes, app.branches) else { return }
+    let all: Vec<str> = git_or_empty(app.root, ask.1).lines()
+    let open: Vec<str> = app.worktrees.map({ w => w.branch.clone() })
+    for b in mut app.branches {
+        b.merged = all.contains(b.name) && !b.current && !open.contains(b.name) && b.name != ask.0 &&
+            !KEPT.to_vec().contains(b.name)
     }
 }
 
@@ -87,11 +99,13 @@ fn reload(mut app: App, mut b: Background, scope: Scope) needs { std.sys.Process
         app.load_log()
         app.branches = parse_branches(or_empty(said[n + 3]))
         app.remotes = parse_remotes(or_empty(said[n + 4]), app.branches)
-        app.tags = parse_tags(or_empty(said[n + 5]))
         app.worktrees = parse_worktrees(or_empty(said[n + 6]), app.root)
+        app.mark_merged(or_empty(said[n + 4]))
+        app.tags = parse_tags(or_empty(said[n + 5]))
         app.submodules = load_submodules(app.root, or_empty(said[n + 7]))
         app.servers = parse_servers(or_empty(said[n + 8]))
         app.context = std.num.parse_u64(or_empty(said[n + 9]).trim()) ?? 3
+        b.search_code(mut app)
     }
     // Staging changes no counts, and after an edit they may come a moment later.
     b.take_counts(mut app, if scope == .Files { 0 } else { COUNT_NS })
@@ -339,7 +353,8 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
 fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process, std.sys.Fs } {
     let now: str = app.shown_key()
     if now == shown && !stale { return }
-    if now != shown {
+    let other: bool = now != shown
+    if other {
         app.scroll = 0
         app.change = 0
         app.line = 0
@@ -348,6 +363,7 @@ fn sync_diff(mut app: App, mut shown: str, stale: bool) needs { std.sys.Process,
         shown = now
     }
     load_diff(mut app)
+    if other && app.in_code_log() && !app.in_blame() { app.show_code() }
     if app.in_blame() { app.move_blame(0) }
 }
 

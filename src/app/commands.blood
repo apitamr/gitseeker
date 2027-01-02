@@ -111,6 +111,8 @@ fn commands() -> Vec<Command> {
         Command { code: 'm', key: "m", label: "Continue a merge or rebase" },
         Command { code: 'X', key: "X", label: "Cancel a merge or rebase" },
         Command { code: '$', key: "$$", label: "The git commands behind what you did" },
+        Command { code: 'I', key: "I", label: "Search in code: who added or removed a text" },
+        Command { code: 'D', key: "D", label: "Delete all branches that are merged" },
         Command { code: 'L', key: "L", label: "Lost commits, which no branch has any more" },
         Command { code: '@', key: "@", label: "Add a server (remote)" },
         Command { code: 'F', key: "F", label: "Find the commit that broke something (bisect)" },
