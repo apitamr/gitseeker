@@ -30,20 +30,22 @@ const KEEP: u32 = 0x10FFFE
 
 fn key_event(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
 
-fn App.on_wheel(mut app: App, by: i64, x: u64) -> Act {
+fn App.is_over_code(app: App, x: u64, y: u64) -> bool { x >= app.diff_x || y >= app.diff_y }
+
+fn App.on_wheel(mut app: App, by: i64, over_code: bool) -> Act {
     if app.modal is .Palette { .. } || app.modal is .Styles { .. } || app.modal is .Choose { .. } ||
             app.modal is .Skins {
         ..
     } {
         return app.on_event(key_event(if by < 0 { terminal.KEY_UP } else { terminal.KEY_DOWN }))
     }
-    if app.modal is .None { if app.in_diff || x >= app.diff_x { app.scroll_by(by * 3) } else { app.move_by(by) } }
+    if app.modal is .None { if app.in_diff || over_code { app.scroll_by(by * 3) } else { app.move_by(by) } }
     .None
 }
 
 fn App.on_mouse(mut app: App, kind: u8, x: u64, y: u64) -> Act {
-    if kind == terminal.MOUSE_SCROLL_UP { return app.on_wheel(-1, x) }
-    if kind == terminal.MOUSE_SCROLL_DOWN { return app.on_wheel(1, x) }
+    if kind == terminal.MOUSE_SCROLL_UP { return app.on_wheel(-1, app.is_over_code(x, y)) }
+    if kind == terminal.MOUSE_SCROLL_DOWN { return app.on_wheel(1, app.is_over_code(x, y)) }
     if kind != terminal.MOUSE_PRESS { return .None }
     if app.hits.find_index({ h => h.y == y && h.x0 <= x && x < h.x1 }) is .Some(n) {
         let area: ClickArea = app.hits[n]
@@ -139,8 +141,9 @@ fn App.waits(app: App, act: Act) -> bool {
 fn App.only_moves(app: App, ev: terminal.Event) -> bool {
     if app.in_diff { return false }
     match ev {
-        terminal.Event.Mouse { kind, col, .. } =>
-            (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) && col.to_u64() < app.diff_x,
+        terminal.Event.Mouse { kind, col, row, .. } =>
+            (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) &&
+                !app.is_over_code(col.to_u64(), row.to_u64()),
         terminal.Event.Key { code, mods, kind } => {
             // In a dialog, keys belong to that one. Typing into the search goes from row to row.
             if kind == terminal.KEY_RELEASE || !(app.modal is .None) { return true }

@@ -5,6 +5,8 @@ const MIN_COLS: u64 = 40
 const MIN_ROWS: u64 = 10
 const GAP_ROWS: u64 = 20
 const SPLIT_COLS: u64 = 90
+/// With less than `SPLIT_COLS` the code goes below the list, if the window is this high.
+const STACK_ROWS: u64 = 30
 
 fn App.paint_next_step(mut app: App, mut grid: terminal.Grid, end: u64, y: u64) -> u64 {
     let theme: Theme = app.theme.clone()
@@ -691,20 +693,37 @@ fn App.fit_diff(mut app: App, width: u64, height: u64) {
     app.lay_out(if !three_way && !app.in_blame() && width >= app.style.needs() { app.style } else { .One })
 }
 
+/// Lets the card `r` end half a row lower, so that the gap below it is as thin as the one beside it.
+fn paint_edge(mut grid: terminal.Grid, r: Rect, card: u32) {
+    for x in r.x..r.end() { let _ = put(mut grid, x, r.bottom(), r.end(), "▀", fg(card)) }
+}
+
 fn gap_rows(rows: u64) -> u64 { if rows >= GAP_ROWS { 1 } else { 0 } }
 
 fn body_of(grid: terminal.Grid) -> Rect {
     Rect { x: 0, y: 1, w: grid.cols, h: grid.rows - 2 - gap_rows(grid.rows) }
 }
 
+/// Where the list and the code go. The code has no width if there is only room for the list.
+fn panes(grid: terminal.Grid) -> (Rect, Rect) {
+    let body: Rect = body_of(grid)
+    if grid.cols >= SPLIT_COLS {
+        let w: u64 = list_width(grid.cols)
+        return (Rect { w, ..body }, Rect { x: w + 1, w: body.w - w - 1, ..body })
+    }
+    if grid.rows < STACK_ROWS { return (body, Rect { x: body.end(), w: 0, ..body }) }
+    let h: u64 = body.h * 2 / 5
+    (Rect { h, ..body }, Rect { y: body.y + h + 1, h: body.h - h - 1, ..body })
+}
+
 /// Moves the cursor in the list while the diff beside it is still being read. False if nothing was drawn.
 pub fn App.paint_list_first(mut app: App, mut grid: terminal.Grid) -> bool {
-    if grid.cols < SPLIT_COLS || grid.rows < MIN_ROWS || !(app.modal is .None) || !app.message.is_empty() {
+    if grid.cols < MIN_COLS || grid.rows < MIN_ROWS || !(app.modal is .None) || !app.message.is_empty() {
         return false
     }
-    let body: Rect = body_of(grid)
-    if app.shows_only_diff(body.w) { return false }
-    app.paint_list(mut grid, Rect { w: list_width(grid.cols), ..body })
+    let (list, code) = panes(grid)
+    if code.w == 0 || app.shows_only_diff(grid.cols) { return false }
+    app.paint_list(mut grid, list)
     true
 }
 
@@ -720,24 +739,25 @@ pub fn App.paint(mut app: App, mut grid: terminal.Grid) {
         let _ = put(mut grid, 0, 0, grid.cols, "gitseeker needs a ${MIN_COLS}x${MIN_ROWS} window", fg(theme.text))
         return
     }
-    let split: bool = grid.cols >= SPLIT_COLS
     let gap: u64 = gap_rows(grid.rows)
     let body: Rect = body_of(grid)
-    let list: u64 = if split { list_width(grid.cols) } else { body.w }
+    let (list, code) = panes(grid)
     let only_diff: bool = app.shows_only_diff(body.w)
+    let stacked: bool = code.y > body.y
     app.cols = grid.cols
-    app.fit_diff(if only_diff || !split { body.w } else { body.w - list - 1 }, body.h)
-    app.diff_x = if split { list + 1 } else { body.end() }
+    if only_diff || code.w == 0 { app.fit_diff(body.w, body.h) } else { app.fit_diff(code.w, code.h) }
+    app.diff_x = if stacked { body.end() } else { code.x }
+    app.diff_y = if stacked { code.y } else { grid.rows }
     app.paint_header(mut grid, Rect { x: 2, y: 0, w: body.w - 3, h: 1 })
     if only_diff { app.paint_diff(mut grid, body) } else {
-        app.paint_list(mut grid, Rect { w: list, ..body })
-        if split { app.paint_diff(mut grid, Rect { x: app.diff_x, w: body.end() - app.diff_x, ..body }) }
+        app.paint_list(mut grid, list)
+        if code.w > 0 { app.paint_diff(mut grid, code) }
+        if stacked { paint_edge(mut grid, list, theme.card) }
     }
     if gap > 0 {
-        for x in 0..grid.cols {
-            if only_diff || !split || x != list {
-                let _ = put(mut grid, x, body.bottom(), grid.cols, "▀", fg(theme.card))
-            }
+        if only_diff || stacked || code.w == 0 { paint_edge(mut grid, body, theme.card) } else {
+            paint_edge(mut grid, list, theme.card)
+            paint_edge(mut grid, code, theme.card)
         }
     }
     app.paint_footer(mut grid, Rect { x: 1, y: body.bottom() + gap, w: body.w - 2, h: 1 })

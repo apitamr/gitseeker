@@ -25,6 +25,29 @@ test "paint fits every size, and hides escape codes in names" {
     assert !row.contains("\u{1b}")
 }
 
+test "a narrow and high window has the code below the list, and the wheel scrolls what is under it" {
+    let app: App = app_with([file(' ', 'M', "a.ts"), file(' ', 'M', "b.ts")])
+    let text: str = "diff --git a/a.ts b/a.ts\n@@ -0,0 +1,60 @@\n"
+    for i in 1..61u64 { text.push("+const line$i = 1\n") }
+    app.diff = parse_diff(text)
+    app.own_lines = app.diff.len()
+    let grid: terminal.Grid = terminal.new_grid(44, 40)
+    app.paint(mut grid)
+    assert grid_row(grid, 2).contains("a.ts") && grid_text(grid).contains("line1 ") && app.diff_y > 3
+    let (at, top): (u64, u64) = (app.cursor, app.scroll)
+    let _ = app.on_mouse(terminal.MOUSE_SCROLL_DOWN, 5, app.diff_y)
+    assert app.scroll > top && app.cursor == at
+    let _ = app.on_mouse(terminal.MOUSE_SCROLL_DOWN, 5, app.diff_y - 2)
+    assert app.cursor > at
+    app.in_diff = true
+    app.paint(mut grid)
+    assert app.page > 30 && !grid_text(grid).contains("b.ts")
+    let low: terminal.Grid = terminal.new_grid(44, 24)
+    app.in_diff = false
+    app.paint(mut low)
+    assert !grid_text(low).contains("line")
+}
+
 test "the footer starts with the next step, wherever the cursor is" {
     for cols in [72u64, 200] {
         for inside in [false, true] {

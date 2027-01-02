@@ -49,7 +49,7 @@ A key is one character, `space`, `enter`, `tab`, an arrow such as `up`, or any o
 | Seam | one column that splits where lines were edited | 100 |
 | One column | old lines above the new ones | any |
 
-With less room you get one column. Conflicts need 110 columns. The bends are smooth curves in Rex, Ghostty, kitty and WezTerm, and made of characters in other terminals and in tmux.
+With less room you get one column. In a window narrower than 90 columns the code stands below the list, if there are 30 rows or more; `l` gives it the whole window. Conflicts need 110 columns. The bends are smooth curves in Rex, Ghostty, kitty and WezTerm, and made of characters in other terminals and in tmux.
 
 ## Themes
 

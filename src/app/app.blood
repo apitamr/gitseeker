@@ -252,7 +252,8 @@ pub struct App {
     depth: std.sys.ColorDepth = std.sys.ColorDepth.Truecolor,
     light_terminal: bool = false,
     hits: Vec<ClickArea> = [],
-    diff_x: u64 = 0,
+    // Where the code begins: on the right of the list, or below it.
+    diff_x: u64 = 0, diff_y: u64 = 0,
     has_slants: bool = false,
     cell: Cell = Cell {},
     strips: Vec<Strip> = [],
