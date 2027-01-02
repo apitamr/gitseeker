@@ -1,7 +1,7 @@
 /// `gitseeker`: a terminal UI for git with vim keys, also inside Neovim.
 Package {
     name: "gitseeker"
-    version: "0.6.1"
+    version: "0.6.2"
     toolchain: "0.0.28"
     entry: "gitseeker.main"
     ffi: Ffi {}
