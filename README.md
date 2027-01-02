@@ -164,17 +164,34 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 gitseeker next to [lazygit](https://github.com/jesseduffield/lazygit) and [gitui](https://github.com/gitui-org/gitui), the newest version of each. Every release measures them again on GitHub's machines.
 
 <!-- bench -->
-| | gitseeker 0.6.2 | lazygit 0.69.0 | gitui 0.28.1 |
+| Time | gitseeker 0.6.3 | lazygit 0.69.0 | gitui 0.28.1 |
 |---|--:|--:|--:|
-| Start, until the first diff | **67 ms** | 119 ms | 84 ms |
-| Next file, until its diff | **1 ms** | 5 ms | 6 ms |
-| Stage a file, until git has it | **5 ms** | **5 ms** | **5 ms** |
-| Next commit, until its diff | **1 ms** | 14 ms | – |
-| Processor time of a whole round | **155 ms** | 1866 ms | 1066 ms |
-| Memory of the program | **4 MB** | 76 MB | 18 MB |
-| Memory with 100,000 changed lines | **15 MB** | 35 MB | 65 MB |
+| Start, until the first diff | **73 ms** (72–73) | 118 ms (115–121) | 89 ms (88–89) |
+| Start with a diff of 2,000 lines | **74 ms** (74–75) | 135 ms (128–141) | 89 ms (88–89) |
+| That diff with a cold file cache | 110 ms (109–112) | 198 ms (195–204) | **108 ms** (106–109) |
+| That diff in 100,000 files and commits | **185 ms** (184–188) | 225 ms (221–234) | 301 ms (293–312) |
+| Next file, until its diff | **1.1 ms** (1.0–1.2) | 5.6 ms (5.4–5.7) | 5.8 ms (5.6–5.9) |
+| Stage a file, until git has it | 5.5 ms (5.3–5.5) | **4.9 ms** (4.9–5.3) | 5.7 ms (5.5–5.9) |
+| Next commit, until its diff | **1.1 ms** (1.0–1.3) | 15 ms (15–15) | – |
+| Processor time of a whole round | **170 ms** (169–171) | 1933 ms (1923–1938) | 1107 ms (1103–1121) |
 
-Less is better. Medians of 10 rounds on 2027-01-02, in git's own repository at v2.50.0: Intel(R) Xeon(R) 6975P-C with 4 cores, Ubuntu 24.04.5 LTS, git 2.56.1. The start includes 54 ms of measuring. The memory is read at the end of a round, and for the 100,000 lines, all in one file of another repository, after staging them, 3 times. gitseeker keeps only the first 1 MB of a diff, and says so below it. It leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits.
+| Memory | gitseeker 0.6.3 | lazygit 0.69.0 | gitui 0.28.1 |
+|---|--:|--:|--:|
+| The program, after a round | **3.6 MB** (3.6–3.6) | 76 MB (76–77) | 18 MB (18–18) |
+| The most in a round, with git | **39 MB** (38–39) | 127 MB (127–129) | 60 MB (60–61) |
+| The program, in 100,000 files and commits | **3.9 MB** (3.9–3.9) | 76 MB (76–76) | 13 MB (13–14) |
+| The most there, with git | **79 MB** (77–83) | 117 MB (117–118) | **75 MB** (75–86) |
+| The program, with 100,000 changed lines | **15 MB** (15–15) | 35 MB (34–35) | 65 MB (65–65) |
+| The most there, with git | 66 MB (66–67) | **62 MB** (62–62) | 66 MB (66–66) |
+
+Less is better. Medians, and the range of the middle half of the runs. In bold: the best, and what is too close to it to call. Measured on 2027-01-02 with Intel(R) Xeon(R) 6975P-C with 4 cores, Ubuntu 24.04.5 LTS, git 2.56.1, in git's own repository at v2.50.0.
+
+- **Who made this:** the author of gitseeker. All three run with their own default settings, and the script is there for you to check.
+- **Runs:** 10 rounds for the keys, 20 starts and 5 runs for the memory. A start includes 59 ms of measuring.
+- **With git:** gitseeker and lazygit run git for their work, and gitui has its own built in. So compare the rows with git. What two processes share counts twice, and a git that ends within a few milliseconds can be missed.
+- **Not the same work:** gitseeker shows only the first 1 MB of a diff and says so below it, which cuts the 100,000 changed lines, and nothing else here. gitui shows no diff next to its commits.
+- **Cold** means that the program, git and the repository are not in the file cache. The libraries of the system are, so it is not like after a restart.
+- **The repository with 100,000 files and commits** is made by the script. Its files are tiny, and it has no branches.
 <!-- /bench -->
 
 [hyperfine](https://github.com/sharkdp/hyperfine) measures the start, and [scripts/bench.py](scripts/bench.py) the keys, from the press until the right thing is on the screen, and the memory. Between two keys is a pause of 0.15 seconds, in which gitseeker already gets the next diff. To measure on your own computer:
