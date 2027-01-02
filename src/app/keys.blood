@@ -1,5 +1,18 @@
 namespace gitseeker
 
+/// Keys without a letter have codes of their own, from a range that Unicode leaves free.
+fn has_no_letter(code: u32) -> bool { code >= 0xE000 && code <= 0xF8FF }
+
+/// Shift, caps lock and the like, which some terminals also send when nothing else is pressed.
+fn is_only_modifier(code: u32) -> bool { (code >= 57358 && code <= 57362) || (code >= 57441 && code <= 57454) }
+
+/// What a key of the number pad means.
+fn from_pad(code: u32) -> u32 {
+    if code == 57415 { return '=' }
+    if code < 57399 || code > 57413 { return code }
+    "0123456789./*-+".byte((code - 57399).to_u64()).to_u32()
+}
+
 fn edit_text(text: str, code: u32, ctrl: bool) -> str {
     if ctrl { return if code == 'u' { "" } else { text.clone() } }
     if code == terminal.KEY_BACKSPACE {
@@ -7,7 +20,7 @@ fn edit_text(text: str, code: u32, ctrl: bool) -> str {
     }
     let next: str = text.clone()
     if std.text.Char.check(code) is .Some(c) {
-        if !terminal.is_term_hazard(code) { std.text.push_char(mut next, c) }
+        if !terminal.is_term_hazard(code) && !has_no_letter(code) { std.text.push_char(mut next, c) }
     }
     next
 }
@@ -159,8 +172,9 @@ fn App.handle(mut app: App, ev: terminal.Event) -> Act {
             .None
         }
     }
-    let terminal.Event.Key { code, mods, kind, .. } = ev else { return .None }
-    if kind == terminal.KEY_RELEASE { return .None }
+    let terminal.Event.Key { code: pressed, mods, kind, .. } = ev else { return .None }
+    if kind == terminal.KEY_RELEASE || is_only_modifier(pressed) { return .None }
+    let code: u32 = from_pad(pressed)
     let ctrl: bool = (mods & terminal.MOD_CTRL) != 0
     let shift: bool = (mods & terminal.MOD_SHIFT) != 0
     if ctrl && code == 'c' { return .Quit }

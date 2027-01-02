@@ -186,3 +186,30 @@ test "only moves go on without the diff of the row before" {
     app.in_diff = true
     assert !app.only_moves(key('j'))
 }
+
+test "keys: one without a letter types nothing, shift alone closes nothing, and the number pad types digits" {
+    let app: App = app_with([file('M', ' ', "a")])
+    let typed: Vec<u32> = [
+        '/',
+        57441,
+        'A',
+        57447,
+        57358,
+        terminal.KEY_LEFT,
+        terminal.KEY_PAGE_UP,
+        57399,
+        57408,
+        57413,
+        57415,
+    ]
+    for c in typed { let _ = app.on_event(key(c)) }
+    assert if app.modal is .Input { text, .. } { text == "A09+=" } else { false }
+    app.modal = .Confirm { question: "Sure?", act: .None }
+    app.message = "Said"
+    let _ = app.on_event(key(57441))
+    assert app.modal is .Confirm { .. } && app.message == "Said"
+    let n: Note = Note { body: "a", at: 1, in_body: true }
+    n.key(57441, false, 80)
+    n.key(terminal.KEY_F1, false, 80)
+    assert n.body == "a"
+}
