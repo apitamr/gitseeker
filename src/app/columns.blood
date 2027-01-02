@@ -34,6 +34,7 @@ fn App.text_widths(app: App, v: Vec<DiffLine>, style: Style) -> Vec<u64> {
             .Same => same,
             .Add => new,
             .Del => old,
+            .Remark => inner_width(app.diff_width, 8),
             .Title | .Text if app.merge is .None => inner_width(app.diff_width, 4),
             _ => 0,
         })

@@ -2,7 +2,6 @@ namespace gitseeker
 
 fn App.go_to_change(mut app: App, forward: bool) -> Act {
     app.reveal = true
-    app.line = 0
     app.show_cursor = true
     if !app.in_diff {
         app.in_diff = true
@@ -14,12 +13,16 @@ fn App.go_to_change(mut app: App, forward: bool) -> Act {
         }
         return .None
     }
-    if app.reads_request() { return app.read_next_change(forward) }
-    if forward && app.change + 1 < app.own_changes() {
+    if app.reads_code() && app.read_next_change(forward) { return .None }
+    if app.reads_request() {
+        return app.say(if forward { "That was the last change" } else { "This is the first change" })
+    }
+    let whole: bool = !app.in_line_mode()
+    if whole && forward && app.change + 1 < app.own_changes() {
         app.change += 1
         return .None
     }
-    if !forward && app.change > 0 {
+    if whole && !forward && app.change > 0 {
         app.change -= 1
         return .None
     }

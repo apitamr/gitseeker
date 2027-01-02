@@ -15,30 +15,56 @@ test "review: a comment goes to the lines that are chosen, in one file" {
     for i in 0..v.len() { if v[i].kind == .Add || v[i].kind == .Del { all.push(i) } }
     assert all.len() == 5 && spot_of(v, all, false) is .None && spot_of(v, [], false) is .None
     let .Some(new) = spot_of(v, [all[0], all[1], all[2]], false) else { assert false }
-    assert new.path == "new.txt" && new.was == "old.txt" && (new.from, new.to, new.old) == (4, 5, false)
+    assert new.path == "new.txt" && new.was == "old.txt" && (new.from(), new.to(), new.old) == (4, 5, false)
     let .Some(old) = spot_of(v, [all[0]], false) else { assert false }
-    assert (old.from, old.to, old.old) == (4, 4, true) && old.name() == "new.txt, old line 4"
+    assert (old.from(), old.to(), old.old) == (4, 4, true) && old.name() == "new.txt, old line 4"
     let .Some(last) = spot_of(v, [all[4]], false) else { assert false }
-    assert last.path == "b" && last.was == "b" && last.to == 1
+    assert last.path == "b" && last.was == "b" && last.to() == 1
 
     let .Some(same) = spot_of(v, [all[0] - 1, all[0], all[1]], false) else { assert false }
-    assert (same.from, same.to, same.old) == (3, 4, false)
+    assert (same.from(), same.to(), same.old) == (3, 4, false)
     let .Some(left) = spot_of(v, [all[2] + 1], true) else { assert false }
-    assert (left.to, left.beside, left.old) == (5, 6, true)
+    assert (left.last.was, left.last.now, left.old) == (5, 6, true)
 
-    let hub: Vec<str> = request_to_review(.Github, "https://github.com/a/b/pull/7").remark_args(new) ?? []
-    assert hub[0..5] == ["gh", "api", "--hostname", "github.com", "repos/a/b/pulls/7/comments"]
+    let hub: Vec<str> = request_to_review(.Github, "https://github.com/a/b/pull/7").remark_args(new)
+    assert hub[0..7] == ["gh", "api", "--hostname", "github.com", "--method", "POST", "repos/a/b/pulls/7/comments"]
     assert hub.contains("line=5") && hub.contains("start_line=4") && hub.contains("side=RIGHT")
-    let lab: Vec<str> = request_to_review(.Gitlab, "https://git.a.org/g/s/b/-/merge_requests/7").remark_args(old) ?? []
-    assert lab[0..5] == ["glab", "api", "--hostname", "git.a.org", "projects/g%2Fs%2Fb/merge_requests/7/discussions"]
-    assert lab[6].contains("\"start_sha\":\"s1\"") && lab[6].ends_with("\"new_path\":\"new.txt\",\"old_line\":4}")
+    let lab: Vec<str> = request_to_review(.Gitlab, "https://git.a.org/g/s/b/-/merge_requests/7").remark_args(old)
+    assert lab[0..7] == [
+        "glab",
+        "api",
+        "--hostname",
+        "git.a.org",
+        "--method",
+        "POST",
+        "projects/g%2Fs%2Fb/merge_requests/7/discussions",
+    ]
+    assert lab[8].contains("\"start_sha\":\"s1\"") && lab[8].ends_with("\"new_path\":\"new.txt\",\"old_line\":4}")
+    // Both numbers for a line that is the same, and a code with both for each end, as GitLab describes it.
+    let lab7: Request = request_to_review(.Gitlab, "https://git.a.org/g/s/b/-/merge_requests/7")
+    let file: str = "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8"
+    let same3: Numbers = Numbers { kind: .Same, was: 2, now: 3 }
+    let added: Spot = Spot {
+        path: "a",
+        was: "a",
+        first: same3,
+        last: Numbers { kind: .Add, was: 3, now: 5 },
+        old: false,
+    }
+    assert lab7.remark_args(added)[8].ends_with(
+        "\"new_line\":5,\"line_range\":{\"start\":{\"line_code\":\"${file}_2_3\",\"old_line\":2,\"new_line\":3},\"end\":{\"line_code\":\"${file}_3_5\",\"type\":\"new\",\"new_line\":5}}}",
+    )
+    let gone: Spot = Spot { path: "a", was: "a", first: same3, last: Numbers { kind: .Del, was: 4, now: 4 }, old: true }
+    assert lab7.remark_args(gone)[8].ends_with(
+        "\"old_line\":4,\"line_range\":{\"start\":{\"line_code\":\"${file}_2_3\",\"old_line\":2,\"new_line\":3},\"end\":{\"line_code\":\"${file}_4_4\",\"type\":\"old\",\"old_line\":4}}}",
+    )
 }
 
 test "review: the cursor goes through every line of its side, selects as in vim, and is always on the screen" {
     let app: App = app_with([])
     app.servers = [Server { name: "origin", url: "https://github.com/a/b.git" }]
     app.requests = [request_to_review(.Github, "https://github.com/a/b/pull/7")]
-    app.open_view(.Branches)
+    app.open_view(.Reviews)
     app.cursor = app.rows.find_index({ r => r.kind == .Request }) ?? 0
     let text: str = "#7 t\nWhy\n\ndiff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,42 +1,42 @@\n"
     for n in 0..40 { text.push(" same $n\n") }
@@ -89,4 +115,22 @@ test "review: the cursor goes through every line of its side, selects as in vim,
         let _ = app.on_event(key_event('h'))
         assert !app.in_diff
     } }
+}
+
+fn spot_at(path: str, from: u64, to: u64, old: bool) -> Spot {
+    let end: fn(u64) -> Numbers = { n => Numbers { kind: .Same, was: n, now: n } }
+    Spot { path: path.clone(), was: path.clone(), first: end(from), last: end(to), old }
+}
+
+test "review: several comments go out as one text, in which each keeps its own lines" {
+    let drafts: Vec<Draft> = [
+        Draft { number: 7, spot: spot_at("a", 3, 5, false), text: "say \"hi\" \\ @x" },
+        Draft { number: 7, spot: spot_at("b", 1, 1, true), text: "two\nlines" },
+    ]
+    assert review_json(
+        "h1",
+        "COMMENT",
+        "",
+        drafts,
+    ) == "{\"commit_id\":\"h1\",\"event\":\"COMMENT\",\"body\":\"\",\"comments\":[{\"path\":\"a\",\"line\":5,\"side\":\"RIGHT\",\"start_line\":3,\"start_side\":\"RIGHT\",\"body\":\"say \\\"hi\\\" \\\\ @x\"},{\"path\":\"b\",\"line\":1,\"side\":\"LEFT\",\"body\":\"two\\nlines\"}]}"
 }

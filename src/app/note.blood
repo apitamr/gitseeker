@@ -8,6 +8,10 @@ pub struct Note {
     hash: str = "",
     short: str = "",
     was: str = "",
+    /// For a pull request of this branch.
+    server: str = "",
+    branch: str = "",
+    draft: bool = false,
 }
 
 pub const NOTE_W: u64 = 72
@@ -133,6 +137,10 @@ fn App.submit_note(mut app: App, move n: Note) -> Act {
         app.modal = .Note { n }
         return app.say("It needs a title")
     }
+    if !n.branch.is_empty() {
+        app.proposal = n.clone()
+        return .Propose { n }
+    }
     if !n.hash.is_empty() {
         if n.message() == n.was { return app.say("The message is the same as before") }
         return .Rewrite { how: Rewrite { edit: .Reword, hash: n.hash.clone(), text: n.message() } }
@@ -148,6 +156,10 @@ fn App.submit_note(mut app: App, move n: Note) -> Act {
 
 fn App.close_note(mut app: App, move n: Note) -> Act {
     if !n.hash.is_empty() { return .None }
+    if !n.branch.is_empty() {
+        app.proposal = n
+        return .None
+    }
     app.draft = n
     if app.draft.message().is_empty() {
         .None

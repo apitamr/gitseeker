@@ -23,7 +23,7 @@
 - **Stage a file, a folder, a change or a single line.** The circle fills as you stage: `○`, `◐`, `●`.
 - **Settle conflicts** with ours, the result and theirs beside each other.
 - **A history you can read:** a graph of branches and merges with their names, the history of a file, and who last changed each line.
-- **Pull requests:** the Branches view lists those open on GitHub, or the merge requests on GitLab, whether their checks passed, and their code to review. This needs `gh` or `glab`, the commands of GitHub and GitLab, signed in.
+- **Review pull requests without the browser:** `4` lists those open on GitHub, or the merge requests on GitLab, and whether their checks passed. Read the code, select lines as in vim, comment, answer, resolve, approve and merge. This needs `gh` or `glab`, the commands of GitHub and GitLab, signed in.
 - **Search in code:** `I` finds the commits that added or removed a text, and opens each at that place.
 - **Edit commits you have not pushed:** change the message, squash, drop, reorder, add what you forgot, take changes out, correct the author, or stop at one to change its files.
 - **Select several** files, commits or branches with `x`, and work on them together. `D` cleans up all merged branches.
@@ -97,13 +97,13 @@ gitseeker PATH
 
 | Where | Keys |
 |---|---|
-| Views | `1` work, `2` history, with a graph of its branches and merges, which reads older commits as you go down, `3` branches |
+| Views | `1` work, `2` history, with a graph of its branches and merges, which reads older commits as you go down, `3` branches, `4` reviews |
 | Move | `j` `k` up and down, in Work within a group; `tab` next group; `g` `G` top and bottom |
 | Changes | `space` stage or unstage a file or folder, `a` all, `` ` `` folders or one list, `enter` fold a folder, `c` commit, `C` commit in your editor, `A` amend, `d` discard, `i` ignore a new file, its folder or its ending, or take a file out of git, `e` edit, `S` shelve a file or folder (`git stash`), `s` shelve everything, or only what is staged or not |
 | Several | `x` selects a row or lets go of it, and goes on to the next; a folder selects its files; then `space` `d` `S` `i` on files, `S` (into one) `d` `t` `b` on commits, `d` on branches, tags and shelves, `y` copies; `esc` lets go |
 | A file | `H` every commit that changed it, also before it moved; `b` blame: who last changed each line (`enter` opens that commit, `]` `[` go to the next one). Both work in a diff too |
 | Diff | `l` or `enter` goes in, `h` or `esc` comes back; `J` `K`, `ctrl-d` `ctrl-u` scroll it from the list; `v` chooses the style, `w` hides whitespace changes or shows them |
-| In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage it; `enter` picks lines: `j` `k` next and previous line, `space` stage or unstage it, `h` back to whole changes. In a commit, `space` offers to make the change in your files too, to undo it there, or to take it out of the commit; `x` selects several changes or lines first, also in different files |
+| In the diff | `]` `[` (or `F7` `shift-F7`) next and previous change, `space` stage or unstage it; `enter` goes to single lines: `j` `k` move, `h` `l` change the side, `v` selects, `space` stages or unstages them, `h` at the left goes back to whole changes. In a commit, `space` offers to make the change in your files too, to undo it there, or to take it out of the commit; `x` selects several changes or lines first, also in different files |
 | Find in a diff | `/` in the diff, `n` `N` next and previous match, `esc` ends it |
 | In a conflict | `]` `[` next and previous, `o` ours, `t` theirs, `x` neither (press again to undo), `space` save and stage, `e` edit by hand |
 | Commit message | `tab` title or description, `enter` in the title or `ctrl-s` commits, `esc` keeps what you wrote for the next `c` |
@@ -115,7 +115,9 @@ gitseeker PATH
 | Servers | in `3` branches: `e` address, `r` rename, `d` remove; `@` adds one from anywhere |
 | Worktrees, submodules | in `3` branches: `enter` open, `esc` back; worktree: `d` remove; submodule: `u` get or update |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it. `/` also searches a long list to choose from |
-| Pull and merge requests | In the Branches view: `l` read the code, `space` check out, `r` comment, approve or ask for changes; in the code `j` `k` go to a line, `h` `l` to the old or new side, `v` selects lines and `r` comments on them; `O` open in the browser. ✓ all checks passed, ✗ one failed, ● one still runs; the right side says which |
+| Reviews | `4` lists the open pull or merge requests: ✓ all checks passed, ✗ one failed, ● one still runs. `l` read the code, `r` comment, approve or ask for changes, `M` merge, `space` check out, `O` open in the browser |
+| Code of a request | `j` `k` go to a line, `h` `l` to the old or new side, `v` selects lines, `r` comments on them, and `tab` keeps the comment to send all of them as one review. On a comment `r` answers and `x` resolves |
+| Start a request | `O` on a branch in `3`: here, as a draft, or in the browser |
 | Search in code | `I` from anywhere: you type a part of a line, and get the commits that added or removed it, whatever the case, each open at that place; `esc` goes back |
 | Anywhere | `z` undo, `$` the git commands behind what you did, to copy, `L` lost commits, `F` find the commit that broke something (bisect; `X` ends it), `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 

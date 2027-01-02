@@ -5,18 +5,22 @@ pub fn App.reads_request(app: App) -> bool {
     app.in_diff && !app.in_blame() && !app.diff.is_empty() && app.request_here() is .Some(_)
 }
 
+/// Whether the keys move a cursor through lines: those of a request, or those to stage one by one.
+pub fn App.reads_code(app: App) -> bool { app.reads_request() || app.in_line_mode() }
+
 fn App.has_sides(app: App) -> bool { app.layout == .Sides || app.layout == .Seam }
 
 /// Whether the cursor can be on line `i`: one of its side, or one that belongs to neither.
 fn App.stops_at(app: App, i: u64) -> bool {
     let l: DiffLine = app.diff[i]
-    !l.more && !(app.has_sides() && l.kind == if app.on_old { LineKind.Add } else { LineKind.Del })
+    !l.more && !(l.kind == .Remark && l.removed == CARD_END) &&
+        !(app.has_sides() && l.kind == if app.on_old { LineKind.Add } else { LineKind.Del })
 }
 
 /// The next line for the cursor from `i`, or nothing at the end.
 fn App.next_stop(app: App, i: u64, down: bool) -> Option<u64> {
     let at: u64 = i
-    while if down { at + 1 < app.diff.len() } else { at > 0 } {
+    while if down { at + 1 < app.own_lines } else { at > 0 } {
         at = if down { at + 1 } else { at - 1 }
         if app.stops_at(at) { return .Some(at) }
     }
@@ -28,6 +32,12 @@ fn App.put_spot(mut app: App, i: u64) {
     app.show_cursor = true
     let last: u64 = std.u64.saturating_sub(app.own_changes(), 1)
     app.change = std.num.min<u64>(app.changes.find_index({ c => c.to > i }) ?? last, last)
+}
+
+/// Puts the cursor on line `i`, on the side that has it.
+fn App.stand_on(mut app: App, i: u64) {
+    if app.diff[i].kind == .Del { app.on_old = true } else if app.diff[i].kind == .Add { app.on_old = false }
+    app.put_spot(app.first_row(i))
 }
 
 fn App.move_spot(mut app: App, by: i64) {
@@ -71,7 +81,8 @@ fn App.read_change(mut app: App, n: u64) {
     app.reveal = true
 }
 
-fn App.read_next_change(mut app: App, forward: bool) -> Act {
+/// False if there is no other change that way.
+fn App.read_next_change(mut app: App, forward: bool) -> bool {
     let at: u64 = app.spot
     let own: u64 = app.own_changes()
     let to: Option<u64> = if forward {
@@ -82,12 +93,17 @@ fn App.read_next_change(mut app: App, forward: bool) -> Act {
     }
     if to is .Some(n) { if n < own {
         app.read_change(n)
-        return .None
+        return true
     } }
-    app.say(if forward { "That was the last change" } else { "This is the first change" })
+    false
 }
 
-/// The lines that are selected, or the one with the cursor.
+/// Whether line `i` is selected, or has the cursor.
+fn App.is_selected(app: App, i: u64) -> bool {
+    let other: u64 = app.anchor ?? app.spot
+    i >= std.num.min<u64>(other, app.spot) && i <= std.num.max<u64>(other, app.spot) && app.stops_at(i)
+}
+
 fn App.read_lines(app: App) -> Vec<u64> {
     let other: u64 = app.anchor ?? app.spot
     let v: Vec<u64> = []
@@ -101,31 +117,46 @@ pub fn App.read_code(app: App) -> Vec<u64> { app.cursor_lines.filter({ i => is_c
 
 /// Whether `i` is marked on this side. A line that is the same on both is there twice.
 pub fn App.is_chosen(app: App, i: u64, old: bool) -> bool {
-    if app.reads_request() && app.has_sides() && app.diff[i].kind == .Same && old != app.on_old { return false }
+    if app.reads_code() && app.has_sides() && app.diff[i].kind == .Same && old != app.on_old { return false }
     app.is_under_cursor(i) || app.is_picked(i)
 }
 
-/// The row of the screen for line `i`, counted as `scroll` is.
-fn App.row_of_line(app: App, i: u64) -> u64 {
-    if app.layout == .One { return i }
-    let row: u64 = app.pairs.find_index({ p => p.left == .Some(i) || p.right == .Some(i) }) ?? 0
-    if app.layout != .Sides || !app.is_code(row) { return row }
-    let b: Stretch = app.stretch_at(row)
-    let top: u64 = app.alignment_row(b.bands, b.from)
-    let side: u64 = if app.on_old { 0 } else { 1 }
-    let .Some(n) = app.change_at(i) else { return side_row(b.bands, side, top, row) }
-    let c: Change = app.changes[n]
-    side_row(b.bands, side, top, c.row) + i - if app.on_old { c.from } else { c.mid }
+/// Where a line is, as far as scrolling does not change it.
+struct Place { row: u64, b: Stretch, change: Option<u64> }
+
+fn App.place_of(app: App, i: u64) -> Place {
+    let row: u64 = if app.layout == .One {
+        i
+    } else {
+        app.pairs.find_index({ p => p.left == .Some(i) || p.right == .Some(i) }) ?? 0
+    }
+    if app.layout != .Sides || !app.is_code(row) {
+        return Place { row, b: Stretch { from: 0, to: 0, bands: [] }, change: .None }
+    }
+    Place { row, b: app.stretch_at(row), change: app.change_at(i) }
 }
 
+/// The row of the screen for line `i`, counted as `scroll` is.
+fn App.row_in(app: App, p: Place, i: u64) -> u64 {
+    if p.b.to == 0 { return p.row }
+    let top: u64 = app.alignment_row(p.b.bands, p.b.from)
+    let side: u64 = if app.on_old { 0 } else { 1 }
+    let .Some(n) = p.change else { return side_row(p.b.bands, side, top, p.row) }
+    let c: Change = app.changes[n]
+    side_row(p.b.bands, side, top, c.row) + i - if app.on_old { c.from } else { c.mid }
+}
+
+fn App.row_of_line(app: App, i: u64) -> u64 { app.row_in(app.place_of(i), i) }
+
 fn App.show_spot(mut app: App) {
-    let row: u64 = app.row_of_line(app.spot)
+    let p: Place = app.place_of(app.spot)
+    let row: u64 = app.row_in(p, app.spot)
     if row + 2 * app.page < app.scroll || row > app.scroll + 3 * app.page {
         app.scroll = std.u64.saturating_sub(row, app.page / 2)
         app.clamp_scroll()
     }
     for _ in 0..8 * app.page {
-        let at: u64 = app.row_of_line(app.spot)
+        let at: u64 = app.row_in(p, app.spot)
         let was: u64 = app.scroll
         if at < app.scroll {
             app.scroll -= 1
@@ -149,9 +180,17 @@ fn App.keep_spot_in_view(mut app: App) {
 }
 
 fn App.place_spot(mut app: App) {
-    app.spot = app.first_row(std.num.min<u64>(app.spot, app.diff.len() - 1))
+    if app.in_line_mode() && app.find_spot {
+        app.read_change(app.change)
+        app.reveal = false
+    }
+    app.find_spot = false
+    app.spot = app.first_row(std.num.min<u64>(app.spot, app.own_lines - 1))
     if !app.stops_at(app.spot) { app.spot = app.next_stop(app.spot, false) ?? 0 }
     app.cursor_lines = app.read_lines()
+    if app.in_line_mode() {
+        for i in app.lines_to_stage() { if !app.is_selected(i) { app.cursor_lines.push(i) } }
+    }
     if app.show_cursor { app.show_spot() }
 }
 

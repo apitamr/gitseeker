@@ -1,0 +1,212 @@
+namespace gitseeker
+
+pub struct Remark { author: str, date: str, text: str }
+
+/// Comments that belong together. `id` is what the server resolves and `reply` what it answers to, if it can. Without
+/// a `path` they are on all of the request. `stale` ones are on code that has changed since, and a `mine` is not sent yet.
+pub struct Thread {
+    id: str, reply: str, path: str, line: u64, old: bool, done: bool = false, stale: bool = false, mine: bool = false,
+    remarks: Vec<Remark> = [],
+}
+
+const GITHUB_TALK: str = "query($$owner: String!, $$name: String!, $$number: Int!) { repository(owner: $$owner, name: $$name) { pullRequest(number: $$number) { comments(last: 100) { nodes { author { login } body createdAt } } reviews(last: 100) { nodes { state author { login } body createdAt } } reviewThreads(last: 100) { nodes { id isResolved isOutdated path line originalLine diffSide comments(first: 50) { nodes { databaseId author { login } body createdAt } } } } } } }"
+
+const TALK_END: str = "| map(gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\") | gsub(\"\\u0000\"; \" \")) | join(\"\\u0000\")"
+
+const GITHUB_TALK_FILTER: str = "def who: .author.login // \"ghost\"; .data.repository.pullRequest | ([.reviews.nodes[] | select(.state != \"PENDING\") | (if .state == \"APPROVED\" then \"Approved\" elif .state == \"CHANGES_REQUESTED\" then \"Asked for changes\" else \"\" end) as $$said | [.createdAt, who, ([$$said, .body] | map(select(. != \"\")) | join(\"\\n\"))]] + [.comments.nodes[] | [.createdAt, who, .body]] | sort | to_entries[] | select(.value[2] != \"\") | [\"g\" + (.key | tostring), \"\", \"\", \"0\", \"\", \"\", \"\", .value[1], .value[0][0:10], .value[2]]), (.reviewThreads.nodes[] | . as $$t | .comments.nodes[] | [$$t.id, ($$t.comments.nodes[0].databaseId | tostring), $$t.path, ($$t.line // $$t.originalLine // 0 | tostring), (if $$t.diffSide == \"LEFT\" then \"old\" else \"\" end), (if $$t.isResolved then \"done\" else \"\" end), (if $$t.isOutdated then \"stale\" else \"\" end), who, .createdAt[0:10], .body]) "
+
+const GITLAB_TALK: str = "query($$path: ID!, $$number: String!) { project(fullPath: $$path) { mergeRequest(iid: $$number) { diffHeadSha discussions(first: 100) { nodes { id resolvable resolved notes(first: 50) { nodes { system author { username } createdAt body position { newLine oldLine newPath oldPath diffRefs { headSha } } } } } } } } }"
+
+const GITLAB_TALK_FILTER: str = ".data.project.mergeRequest | .diffHeadSha as $$head | .discussions.nodes[] | select((.notes.nodes | length) > 0 and (.notes.nodes[0].system | not)) | . as $$t | .notes.nodes[0].position as $$p | (.id | split(\"/\") | last) as $$id | .notes.nodes[] | [$$id, $$id, ($$p.newPath // $$p.oldPath // \"\"), ($$p.newLine // $$p.oldLine // 0 | tostring), (if $$p and $$p.newLine == null then \"old\" else \"\" end), (if $$t.resolvable and $$t.resolved then \"done\" else \"\" end), (if $$p and $$p.diffRefs.headSha != $$head then \"stale\" else \"\" end), (.author.username // \"ghost\"), .createdAt[0:10], .body] "
+
+/// The server and the project of a request, from its page.
+pub fn Request.place(r: Request) -> Option<(str, str)> {
+    let .Some(at) = host_and_path(r.page) else { return .None }
+    let .Some(project) = halves(at.1, if r.site == .Gitlab { "/-/" } else { "/pull/" }) else { return .None }
+    .Some((at.0.clone(), project.0.clone()))
+}
+
+fn tool_command(root: str, args: Vec<str>) -> std.sys.Command {
+    let cmd: std.sys.Command = std.sys.command("env")
+    cmd.cwd = root.clone()
+    cmd.args = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GLAB_NO_PROMPT=1", "GLAB_CHECK_UPDATE=false"]
+    append(mut cmd.args, args.clone())
+    cmd
+}
+
+/// Asks for everything that was said about this request.
+fn Request.talk_command(r: Request, root: str) -> Option<std.sys.Command> {
+    let .Some(at) = r.place() else { return .None }
+    let gitlab: bool = r.site == .Gitlab
+    let args: Vec<str> = [if gitlab { "glab" } else { "gh" }, "api", "graphql", "--hostname", at.0.clone()]
+    if gitlab {
+        append(
+            mut args,
+            [
+                "-f",
+                "path=${at.1}",
+                "-f",
+                "number=${r.number}",
+                "-f",
+                "query=$GITLAB_TALK",
+                "--jq",
+                "$GITLAB_TALK_FILTER$TALK_END",
+            ],
+        )
+    } else {
+        let .Some(name) = halves(at.1, "/") else { return .None }
+        append(mut args, [
+            "-f", "owner=${name.0}", "-f", "name=${name.1}", "-F", "number=${r.number}", "-f", "query=$GITHUB_TALK", "--jq",
+            "$GITHUB_TALK_FILTER$TALK_END",
+        ])
+    }
+    .Some(tool_command(root, args))
+}
+
+/// Leaves out what a web page does not show: `<!-- ... -->`.
+/// shortcut: also inside quoted code, until comments are read as Markdown.
+pub fn without_notes(s: str) -> str {
+    let out: str = ""
+    let rest: str = s.clone()
+    while rest.contains("<!--") {
+        let from: u64 = rest.find("<!--") ?? rest.len()
+        let to: u64 = rest[from..].find("-->") ?? 0
+        if to == 0 { break }
+        out = "$out${rest[0..from]}"
+        rest = rest[from + to + 3..].trim_start().clone()
+    }
+    "$out$rest"
+}
+
+pub fn parse_threads(out: str) -> Vec<Thread> {
+    let v: Vec<Thread> = []
+    for f in records(out, 10) {
+        if v.is_empty() || v[v.len() - 1].id != f[0] {
+            v.push(Thread {
+                id: f[0].clone(),
+                reply: f[1].clone(),
+                path: f[2].clone(),
+                line: std.num.parse_u64(f[3]) ?? 0,
+                old: f[4] == "old",
+                done: f[5] == "done",
+                stale: f[6] == "stale",
+            })
+        }
+        let last: u64 = v.len() - 1
+        v[last].remarks.push(Remark {
+            author: f[7].clone(),
+            date: f[8].clone(),
+            text: without_notes(f[9].replace("\u{1}", "\n")),
+        })
+    }
+    v
+}
+
+fn Thread.place(t: Thread) -> str {
+    if t.path.is_empty() { return "" }
+    let line: str = if t.line == 0 { "" } else { "${if t.old { ", old line " } else { ", line " }}${t.line}" }
+    "${clean(t.path)}$line${if t.stale { ", which has changed since" } else { "" }}"
+}
+
+/// The parts of the card of a thread. The lines of its text are 0.
+const CARD_TOP: u64 = 1
+const CARD_END: u64 = 2
+const CARD_NEXT: u64 = 3
+const CARD_DONE: u64 = 4
+
+fn talk_line(n: u64, part: u64, text: str) -> DiffLine {
+    DiffLine { kind: .Remark, at: n, removed: part, text: clean(text) }
+}
+
+/// The lines that show thread `n`, with its place if it is not beside its code.
+fn Thread.lines(t: Thread, n: u64, apart: bool) -> Vec<DiffLine> {
+    let place: str = if apart { t.place() } else { "" }
+    if t.done {
+        let first: Remark = t.remarks[0].clone()
+        let said: str = first.text.trim()
+        let end: u64 = std.num.min<u64>(said.find("\n") ?? said.len(), said.floor_char_boundary(60))
+        let cut: str = if end < said.len() { "…" } else { "" }
+        let more: str = if t.remarks.len() > 1 { ", ${plural(t.remarks.len(), "comment")}" } else { "" }
+        let where: str = if place.is_empty() { "" } else { " on $place" }
+        return [talk_line(n, CARD_DONE, "✓ resolved$more$where: ${first.author}: ${said[0..end]}$cut")]
+    }
+    let v: Vec<DiffLine> = []
+    if !place.is_empty() { v.push(talk_line(n, CARD_TOP, place)) }
+    for r in t.remarks {
+        v.push(talk_line(
+            n,
+            if v.is_empty() { CARD_TOP } else { CARD_NEXT },
+            if t.mine { "you, not sent yet" } else { "${r.author}  ${r.date}" },
+        ))
+        for l in r.text.trim().lines() { v.push(talk_line(n, 0, l)) }
+    }
+    v.push(talk_line(n, CARD_END, ""))
+    for i in 0..v.len() { v[i].staged = t.mine }
+    v
+}
+
+fn Thread.is_on(t: Thread, l: DiffLine) -> bool {
+    match l.kind {
+        .Del => t.old && l.no == t.line,
+        .Add => !t.old && l.no == t.line,
+        .Same => t.line == if t.old { l.other } else { l.no },
+        _ => false,
+    }
+}
+
+/// Puts each thread below its line of code, and the others where `general` is in `v`.
+pub fn weave(move v: Vec<DiffLine>, threads: Vec<Thread>, general: u64) -> Vec<DiffLine> {
+    if threads.is_empty() { return v }
+    let after: Vec<(u64, u64)> = []
+    let near: Vec<u64> = []
+    for i in 0..v.len() {
+        if v[i].kind == .File {
+            let path: str = new_path(v[i].text)
+            near = []
+            for n in 0..threads.len() {
+                if threads[n].path == path && !threads[n].stale && threads[n].line > 0 { near.push(n) }
+            }
+        }
+        for n in near { if threads[n].is_on(v[i]) { after.push((i, n)) } }
+    }
+    // Between old lines and the new ones in their place it would push the two apart.
+    for c in changes(v) {
+        for k in 0..after.len() {
+            let i: u64 = after[k].0
+            if i >= c.from && i < c.mid && c.mid < c.to {
+                after[k] = (std.num.min<u64>(c.mid + i - c.from, c.to - 1), after[k].1)
+            }
+        }
+    }
+    let apart: Vec<DiffLine> = [note_line(.Title, "Comments")]
+    for n in 0..threads.len() { if !after.any({ a => a.1 == n }) { append(mut apart, threads[n].lines(n, true)) } }
+    if apart.len() == 1 { apart = [] } else { apart.push(note_line(.Text, "")) }
+    let out: Vec<DiffLine> = []
+    let i: u64 = 0
+    for l in move v {
+        if i == general { append(mut out, apart.clone()) }
+        out.push(move l)
+        for a in after { if a.0 == i { append(mut out, threads[a.1].lines(a.1, false)) } }
+        i += 1
+    }
+    if general >= i { append(mut out, apart.clone()) }
+    out
+}
+
+/// How many lines there are from `i` to the end, without the comments.
+pub fn lines_after(v: Vec<DiffLine>, i: u64) -> u64 {
+    let n: u64 = 0
+    for k in std.num.min<u64>(i, v.len())..v.len() { if !v[k].more && v[k].kind != .Remark { n += 1 } }
+    n
+}
+
+/// The line that has `n` lines from it to the end, without the comments.
+pub fn line_before_end(v: Vec<DiffLine>, n: u64) -> u64 {
+    let left: u64 = n
+    let i: u64 = v.len()
+    while i > 0 && left > 0 {
+        i -= 1
+        if !v[i].more && v[i].kind != .Remark { left -= 1 }
+    }
+    i
+}

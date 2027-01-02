@@ -97,10 +97,7 @@ fn App.on_line_click(mut app: App, i: u64) -> Act {
     let .Some(n) = app.change_at(i) else { return .None }
     let groups: Vec<Vec<u64>> = line_groups(app.diff, app.changes[n])
     let .Some(k) = groups.find_index({ g => g.contains(i) }) else { return .None }
-    if n < app.own_changes() {
-        app.change = n
-        app.line = k
-    }
+    if n < app.own_changes() { app.stand_on(i) }
     app.toggle_lines(groups[k])
 }
 
@@ -213,13 +210,9 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote | .Author | .CoAuthor | .Code | .Remark | .Changes if text.trim().is_empty() =>
             app.say("Cancelled: nothing typed"),
         .Code => app.open_code_history(text),
-        .Remark => .Send { args: app.about[1..].to_vec(), text: text.clone() },
-        .Changes => .Send {
-            args: app.about[1..].to_vec().map(
-                { a => if a == "event=COMMENT" { "event=REQUEST_CHANGES" } else { a.clone() } },
-            ),
-            text: text.clone(),
-        },
+        .Remark => .Send { what: Sending { steps: [with_body(app.about[1..].to_vec(), text)], text: text.clone() } },
+        .Opinion | .Changes => app.send_review(if ask == .Changes { "REQUEST_CHANGES" } else { "COMMENT" }, text),
+        .Proposal | .Drafted => .None,
         .Author | .CoAuthor => .Rewrite { how: Rewrite {
             edit: if ask == .Author { .Author } else { .CoAuthor },
             hash: app.about[0].clone(),
@@ -351,6 +344,7 @@ fn App.search_skins(mut app: App, text: str) {
 
 fn App.on_input(mut app: App, ask: Ask, text: str, code: u32, ctrl: bool) -> Act {
     if code == terminal.KEY_ENTER { return app.submit_input(ask, text.trim()) }
+    if ask == .Remark && code == terminal.KEY_TAB && app.aim is .Some(_) { return app.keep_draft(text.trim()) }
     if code == terminal.KEY_ESCAPE {
         if ask == .Seek { app.seek("") }
         if ask == .Find { app.find = "" }
@@ -383,7 +377,7 @@ fn App.type_ahead(mut app: App, ask: Ask, text: str) {
 fn App.step_back(mut app: App) {
     if app.in_diff && !app.find.is_empty() { app.find = "" }
     else if app.in_diff && !app.picked.is_empty() { app.picked = [] }
-    else if app.reads_request() && app.anchor is .Some(_) { app.anchor = .None }
+    else if app.reads_code() && app.anchor is .Some(_) { app.anchor = .None }
     else if app.in_blame() { app.close_blame() }
     else if app.in_line_mode() { app.by_line = false }
     else if app.in_diff { app.in_diff = false }
@@ -417,8 +411,7 @@ fn App.on_navigation_key(mut app: App, code: u32, ctrl: bool) -> bool {
 fn App.on_move_key(mut app: App, code: u32) -> bool {
     let far: i64 = 1_000_000_000
     let by: i64 = match code { 'j' => 1, 'k' => -1, 'G' => far, 'g' => -far, _ => return false }
-    if app.in_line_mode() { app.move_line(by) }
-    else if app.in_diff { app.scroll_by(by) }
+    if app.in_diff { app.scroll_by(by) }
     else if code == 'j' || code == 'k' { app.move_in_group(by) }
     else { app.move_by(by) }
     true
@@ -428,6 +421,12 @@ fn App.ask_to_quit(mut app: App) -> Act {
     if app.online == .Pulling || app.online == .Pushing {
         return app.confirm(
             "${app.online.name()}. Quit anyway? It may not finish, and you would not see if it fails.",
+            .Quit,
+        )
+    }
+    if !app.drafts.is_empty() {
+        return app.confirm(
+            "Quit? ${plural(app.drafts.len(), "comment")} that you kept for a review would be lost.",
             .Quit,
         )
     }
@@ -495,6 +494,7 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
         '1' => app.open_view(.Work),
         '2' => app.open_view(.History),
         '3' => app.open_view(.Branches),
+        '4' => app.open_view(.Reviews),
         _ => return .None,
     }
     .Some(.None)
@@ -591,7 +591,7 @@ fn App.on_diff_key(mut app: App, code: u32) -> Act {
         ' ' => if app.in_line_mode() { app.toggle_line() } else { app.toggle_change(app.change) },
         'o' => app.pick_side(app.change, "o"),
         't' => app.pick_side(app.change, "t"),
-        'x' if app.reads_request() => app.say("v selects lines, and r comments on them"),
+        'x' if app.reads_request() => app.settle_thread(),
         'x' if app.merge is .None => app.pick_part(),
         'x' => app.pick_side(app.change, "x"),
         'b' if app.merge is .None => app.open_blame(),
@@ -645,7 +645,7 @@ fn App.on_key(mut app: App, typed: u32, ctrl: bool) -> Act {
     if app.on_place_key(typed) is .Some(act) { return act }
     if app.on_navigation_key(typed, ctrl) || (ctrl && typed != 'p') { return .None }
     let code: u32 = if ctrl { '?' } else { vim_key(typed) }
-    if app.reads_request() && app.on_read_key(code) { return .None }
+    if app.reads_code() && app.on_read_key(code) { return .None }
     if app.on_move_key(code) { return .None }
     if app.on_view_key(code) is .Some(act) { return act }
     if app.on_repo_key(code) is .Some(act) { return act }

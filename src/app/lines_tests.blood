@@ -21,37 +21,37 @@ test "lines: the cursor goes through all of them, is always on the screen, and s
             let _ = app.on_event(key('l'))
             app.paint(mut grid)
             let _ = app.on_event(key(terminal.KEY_ENTER))
-            let want: [str; 8] = [
-                "-old1 +new1",
-                "-old2 +new2",
-                "-gone1",
-                "-gone2",
-                "+came1",
-                "+came2",
-                "+came3",
-                "-alone",
-            ]
-            for step in 0..16u64 {
-                let n: u64 = if step < 8 { step } else { 15 - step }
-                app.paint(mut grid)
-                assert app.in_line_mode()
-                let word: str = want[n].split(" ")[0]
-                let found: bool = false
-                for y in 0..size.1 {
-                    if grid_row(grid, y).contains(word[1..word.len()].clone()) && grid_row(grid, y).contains("▌") {
-                        found = true
+            assert app.in_line_mode()
+            // Down to the end and back: the cursor is seen on every line, and space stages what is there.
+            let seen: Vec<str> = []
+            for back in [false, true] {
+                for _ in 0..app.diff.len() {
+                    app.paint(mut grid)
+                    assert app.in_line_mode()
+                    let l: DiffLine = app.diff[app.spot].clone()
+                    let found: bool = false
+                    for y in 0..size.1 {
+                        if grid_row(grid, y).contains(l.text) && grid_row(grid, y).contains("▌") { found = true }
                     }
+                    assert found
+                    if l.kind == .Add || l.kind == .Del {
+                        let .Stage { pick } = app.toggle_line() else {
+                            assert false
+                            return
+                        }
+                        let said: str = std.text.join(pick.lines.map({ p => p.text.clone() }), " ")
+                        assert said.contains(l.text)
+                        if !seen.contains(said) { seen.push(said) }
+                    } else {
+                        assert app.toggle_line() is .None
+                    }
+                    let _ = app.on_event(key(if back { 'k' } else { 'j' }))
                 }
-                assert found
-                let .Stage { pick } = app.toggle_line() else {
-                    assert false
-                    return
-                }
-                let said: Vec<str> = []
-                for l in pick.lines { said.push(l.text.clone()) }
-                assert std.text.join(said, " ") == want[n]
-                if step != 7 { let _ = app.on_event(key(if step < 7 { 'j' } else { 'k' })) }
+                let _ = app.on_event(key('h'))
+                if !app.in_line_mode() { let _ = app.on_event(key('l')) }
             }
+            seen.sort()
+            assert std.text.join(seen, "|") == "+came1|+came2|+came3|-alone|-gone1|-gone2|-old1 +new1|-old2 +new2"
             let _ = app.on_event(key('G'))
             app.paint(mut grid)
             assert app.change == 2
@@ -63,7 +63,9 @@ test "lines: the cursor goes through all of them, is always on the screen, and s
                 })
                 app.paint(mut grid)
             }
-            assert app.change == 0 && app.in_line_mode()
+            let row: u64 = app.row_of_line(app.spot)
+            assert app.scroll == 0 && row < app.page && app.in_line_mode()
+            if app.has_sides() && !app.on_old { let _ = app.on_event(key('h')) }
             let _ = app.on_event(key('h'))
             assert app.in_diff && !app.in_line_mode()
             let _ = app.on_event(key('h'))
@@ -99,7 +101,7 @@ test "lines: each has its circle when a change is partly staged, and space then 
         let _ = app.on_event(key('j'))
         let _ = app.on_event(key(' '))
         app.resume_cursor()
-        assert app.change == 1 && app.line == 0
+        assert app.change == 1 && app.diff[app.spot].text == "gone1"
     }
 }
 
@@ -134,4 +136,25 @@ test "changes: the keys go through them and on to the next file, and space stage
     let _ = app.on_event(key('l'))
     app.paint(mut grid)
     assert app.on_event(key(' ')) is .Stage { .. }
+}
+
+test "lines: v selects several, also over lines that are the same, and space stages all of them" {
+    for style in STYLES {
+        let app: App = with_lines(style)
+        let grid: terminal.Grid = terminal.new_grid(210, 60)
+        app.paint(mut grid)
+        let keys: [u32; 5] = ['l', 'l', ']', 'v', 'G']
+        for k in keys {
+            let _ = app.on_event(key(k))
+            app.paint(mut grid)
+        }
+        assert app.anchor is .Some(_) && grid_text(grid).contains("stage ")
+        let .Stage { pick } = app.on_event(key(' ')) else {
+            assert false
+            return
+        }
+        // Beside each other, only the side with the cursor is selected.
+        assert pick.lines.len() == if app.has_sides() { 3 } else { 6 }
+        assert app.anchor is .None && app.in_line_mode()
+    }
 }

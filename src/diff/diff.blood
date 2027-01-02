@@ -3,7 +3,7 @@ namespace gitseeker
 fn clean(s: str) -> str { terminal.sanitize(s.replace("\t", "    ")) }
 
 @derive(Copy, Eq)
-pub enum LineKind { Title, Text, Stat, File, Hunk, Same, Add, Del, Graph, Blame, Check }
+pub enum LineKind { Title, Text, Stat, File, Hunk, Same, Add, Del, Graph, Blame, Check, Remark }
 
 pub struct Origin { hash: str, author: str, age: str }
 
@@ -12,7 +12,8 @@ pub struct Origin { hash: str, author: str, age: str }
 pub struct Span { start: u32, end: u32, tone: syntax.Tone }
 
 /// `no` is the line number in its own file and `other` the one across. `at` is the number in the diff it is staged
-/// from, if that is another. `origin` is the commit of a line in a blame. `from..to` is the part that was edited. With `more` it continues the line above.
+/// from, if that is another, or the thread of a remark, whose `removed` is its part of the
+/// card and whose `staged` means that it is not sent yet. `origin` is the commit of a line in a blame. `from..to` is the part that was edited. With `more` it continues the line above.
 pub struct DiffLine {
     kind: LineKind, no: u64 = 0, other: u64 = 0, text: str, spans: Vec<Span> = [],
     from: u64 = 0, to: u64 = 0, removed: u64 = 0, no_eol: bool = false,

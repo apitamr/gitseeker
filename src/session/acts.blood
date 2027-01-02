@@ -163,8 +163,12 @@ fn carry_out(
             save_settings(mut app)
             return .Stay
         },
-        .Send { args, text } => {
-            b.send(mut app, args, text)
+        .Send { what } => {
+            b.send(mut app, what)
+            return .Stay
+        },
+        .Propose { n } => {
+            propose(mut app, mut b, n)
             return .Stay
         },
         .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
@@ -429,9 +433,50 @@ fn browse(
     } else if main == "$server/$branch" {
         home
     } else {
-        request_page(home, site, branch)
+        let start: str = request_page(home, site, branch)
+        if site != .Bitbucket {
+            let _ = app.offer_proposal(server, branch, start)
+            return .Stay
+        }
+        start
     }
     open_page(mut app, page)
+}
+
+/// Starts a pull request, or a merge request, into the main branch of the server.
+fn propose(mut app: App, mut b: Background, n: Note) needs { std.sys.Process, std.sys.Fs } {
+    let page: str = web_page(git_trimmed(app.root, ["remote", "get-url", n.server.clone()])) ?? ""
+    let main: str = git_trimmed(app.root, ["symbolic-ref", "-q", "--short", "refs/remotes/${n.server}/HEAD"])
+    let into: str = main.replace("${n.server}/", "")
+    let .Some(at) = host_and_path(page) else {
+        app.message = "${n.server} has no web page that gitseeker knows"
+        return
+    }
+    if into.is_empty() {
+        app.message = "Which branch is the main one of ${n.server}? git remote set-head ${n.server} -a finds it"
+        return
+    }
+    if into == n.branch {
+        app.message = "$into is the main branch. Start a pull request from another one"
+        return
+    }
+    let args: Vec<str> = match site_of(app.root, page) {
+        .Bitbucket => {
+            app.message = "gitseeker cannot start one on Bitbucket yet. Choose Browser"
+            return
+        },
+        .Gitlab => [
+            "glab", "api", "--hostname", at.0.clone(), "--method", "POST",
+            "projects/${at.1.replace("/", "%2F")}/merge_requests", "-f", "source_branch=${n.branch}", "-f",
+            "target_branch=$into", "-f", "title=${if n.draft { "Draft: " } else { "" }}${n.title.trim()}", "-f",
+            "description=${n.about()}",
+        ],
+        .Github => [
+            "gh", "api", "--hostname", at.0.clone(), "--method", "POST", "repos/${at.1}/pulls", "-f", "head=${n.branch}", "-f",
+            "base=$into", "-f", "title=${n.title.trim()}", "-f", "body=${n.about()}", "-F", "draft=${n.draft}",
+        ],
+    }
+    b.send(mut app, Sending { steps: [args], done: "It is open. 4 shows it", starts: true })
 }
 
 fn open_page(mut app: App, page: str) -> Next needs { std.sys.Process, std.sys.Env } {

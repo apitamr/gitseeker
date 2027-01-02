@@ -90,13 +90,15 @@ pub fn App.rebuild(mut app: App, key: str) {
         },
         .Branches => {
             app.add_group(.Branch, "Branches", 0, app.branches.len())
-            let merges: bool = !app.requests.is_empty() && app.requests[0].site == .Gitlab
-            app.add_group(.Request, if merges { "Merge requests" } else { "Pull requests" }, 0, app.requests.len())
             app.add_group(.Remote, "On the server", 0, app.remotes.len())
             app.add_group(.Worktree, "Worktrees", 0, app.worktrees.len())
             app.add_group(.Submodule, "Submodules", 0, app.submodules.len())
             app.add_group(.Server, "Servers", 0, app.servers.len())
             app.add_group(.Tag, "Tags", 0, app.tags.len())
+        },
+        .Reviews => {
+            let merges: bool = !app.requests.is_empty() && app.requests[0].site == .Gitlab
+            app.add_group(.Request, if merges { "Merge requests" } else { "Pull requests" }, 0, app.requests.len())
         },
     }
     app.keep_marks()

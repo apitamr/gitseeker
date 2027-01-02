@@ -23,10 +23,7 @@ fn App.go_to_line(mut app: App, i: u64) {
     }
     if app.layout == .Sides || row < app.scroll || row >= app.scroll + app.page { app.scroll_to(row) }
     app.clamp_scroll()
-    if app.reads_request() {
-        if app.diff[i].kind == .Del { app.on_old = true } else if app.diff[i].kind == .Add { app.on_old = false }
-        app.put_spot(app.first_row(i))
-    }
+    if app.reads_code() { app.stand_on(i) }
 }
 
 fn App.find_from(mut app: App, text: str, from: u64) {
