@@ -121,6 +121,17 @@ fn App.offer_logs(mut app: App, r: Request) -> Act {
     match all[0].act.clone() { .Say { text } => app.say(text), act => act }
 }
 
+fn App.run_check_again(mut app: App) -> Act {
+    let .Some(r) = app.request_here() else { return .None }
+    let .Some(c) = r.checks.find({ c => c.page == app.check_log.page }) else {
+        return app.say("This check is not one of the request any more. R asks again")
+    }
+    let .Some(args) = c.again_args(r) else { return app.say("gitseeker cannot start this one. O opens its page") }
+    app.confirm("Run \"${clean(c.name)}\" again on the server?", .Send {
+        what: Sending { steps: [args], done: "It runs again. The list shows how it goes", keeps: true },
+    })
+}
+
 /// The keys that work differently in the log of a check. None for the others.
 fn App.on_check_log_key(mut app: App, code: u32) -> Option<Act> {
     match code {
@@ -134,7 +145,8 @@ fn App.on_check_log_key(mut app: App, code: u32) -> Option<Act> {
             app.check_log.at = if code == ']' { at + 1 } else { at - 1 }
             app.show_error()
         },
-        'l' | ' ' | 'v' | 'x' | 'r' | 'b' | '{' | '}' => (),
+        'r' => return .Some(app.run_check_again()),
+        'l' | ' ' | 'v' | 'x' | 'b' | '{' | '}' => (),
         _ => return .None,
     }
     .Some(.None)

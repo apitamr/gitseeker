@@ -30,17 +30,21 @@ test "check log: only one that is on the server of the request" {
     let of: fn(str) -> RequestCheck = { page => RequestCheck { state: .Failed, name: "t", page: page.clone() } }
     let args: Vec<str> = of("https://github.com/a/b/actions/runs/5/job/64").log_args(r) ?? []
     assert args[4..] == ["gh", "run", "view", "--job", "64", "--log-failed", "-R", "github.com/a/b"]
+    assert of("https://github.com/a/b/actions/runs/5/job/64").again_args(r) ==
+        .Some(["gh", "api", "--hostname", "github.com", "--method", "POST", "repos/a/b/actions/jobs/64/rerun"])
     for page in [
         "",
         "https://ci.example.com/job/64",
         "https://github.com/a/b/runs/64",
         "https://github.com/a/b/actions/runs/5/job/x",
     ] {
-        assert of(page).log_args(r) is .None
+        assert of(page).log_args(r) is .None && of(page).again_args(r) is .None
     }
     let m: Request = request_to_review(.Gitlab, "https://gitlab.com/a/b/-/merge_requests/7")
     let job: Vec<str> = of("https://gitlab.com/fork/b/-/jobs/64").log_args(m) ?? []
     assert job[4..] == ["glab", "api", "--hostname", "gitlab.com", "projects/fork%2Fb/jobs/64/trace"]
+    let again: Vec<str> = of("https://gitlab.com/fork/b/-/jobs/64").again_args(m) ?? []
+    assert again[6] == "projects/fork%2Fb/jobs/64/retry"
     let line: str = "7\u{0}t\u{0}ada\u{0}x\u{0}false\u{0}\u{0}https://gitlab.com/a/b/-/merge_requests/7\u{0}FAILED unit\u{2}/a/b/-/jobs/3\u{0}\u{0}h\u{0}b\u{0}main\u{0}s\n"
     let c: RequestCheck = parse_requests(line, .Gitlab)[0].checks[0].clone()
     assert c.name == "unit" && c.page == "https://gitlab.com/a/b/-/jobs/3"

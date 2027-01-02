@@ -55,6 +55,9 @@ struct Background {
     // The log of a check, and for which one.
     log: Vec<std.sys.IoChild> = [],
     log_of: str = "",
+    // Who can review a request.
+    people: Vec<std.sys.IoChild> = [],
+    people_for: Vec<Request> = [],
     // The question for a new version.
     news: Vec<std.sys.IoChild> = [],
 }
@@ -397,6 +400,39 @@ fn Background.take_log(mut b: Background, mut app: App) -> bool needs { std.sys.
     true
 }
 
+fn Background.ask_for_people(mut b: Background, mut app: App, r: Request) needs { std.sys.Process } {
+    for child in move std.mem.take(mut b.people) { child.abort() }
+    let .Some(args) = r.people_args() else {
+        app.message = "gitseeker does not know the address of this request"
+        return
+    }
+    match started(tool_command(app.root, args)) {
+        .Ok(child) => {
+            b.people.push(move child)
+            b.people_for = [r.clone()]
+            app.message = "Asking who can review it ..."
+        },
+        .Err(e) => { app.message = e },
+    }
+}
+
+/// Offers those who can review, unless the user does something else by now. True if there is something to show.
+fn Background.take_people(mut b: Background, mut app: App) -> bool needs { std.sys.Process } {
+    if b.people.is_empty() { return false }
+    let ended: bool = try { b.people[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended { return false }
+    let said: Result<str, str> = .Err("")
+    for child in move std.mem.take(mut b.people) { said = answer_of(move child) }
+    let r: Request = b.people_for[0].clone()
+    let here: bool = if app.request_here() is .Some(now) { now.page == r.page } else { false }
+    if !here || !(app.modal is .None) { return false }
+    let _ = match said {
+        .Ok(out) => app.offer_people(r, parse_people(out)),
+        .Err(e) => app.say("The server does not say who can review it: ${refusal("", e)}"),
+    }
+    true
+}
+
 fn Background.wants_talk(b: Background, app: App, now: u64) -> bool {
     if !b.talk.is_empty() { return false }
     if app.request_here() is .Some(r) { b.talk_of != r.number || now >= b.talk_at } else { false }
@@ -524,6 +560,7 @@ fn Background.tick(
     if b.take_sent(mut app) { marks = true }
     if b.take_talk(mut app, now, quiet_at) { marks = true }
     if b.take_log(mut app) { marks = true }
+    if b.take_people(mut app) { marks = true }
     if app.wants_more_requests() {
         app.requests_most = 100
         b.requests_at = 0
@@ -555,7 +592,8 @@ fn Background.wake(b: Background, app: App, now: u64, quiet_at: u64) -> u64 {
     if app.news is .Some(_) && app.modal is .None { at = std.num.min<u64>(at, std.num.max<u64>(quiet_at, now)) }
     let searching: bool = !b.search.is_empty() && app.log.commits.len() < app.commit_limit
     if searching || !b.trying.is_empty() || !b.requests.is_empty() || !b.code.is_empty() ||
-        !b.sending.is_empty() || !b.talk.is_empty() || !b.log.is_empty() || !b.news.is_empty() {
+        !b.sending.is_empty() || !b.talk.is_empty() || !b.log.is_empty() || !b.people.is_empty() ||
+        !b.news.is_empty() {
         std.num.min<u64>(at, now + FOUND_NS)
     } else {
         at
@@ -569,8 +607,9 @@ fn Background.wait(mut b: Background) {
 
 /// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
 fn Background.leave(move b: Background) needs { std.sys.Process } {
-    let Background { child: online, counting, status, search, trying, requests, code, sending, talk, log, news, .. } = move b
+    let Background { child: online, counting, status, search, trying, requests, code, sending, talk, log, people, news, .. } = move b
     for child in move status { child.abort() }
+    for child in move people { child.abort() }
     for child in move search { child.abort() }
     for child in move counting { child.abort() }
     for child in move requests { child.abort() }

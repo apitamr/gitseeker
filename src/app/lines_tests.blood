@@ -47,7 +47,7 @@ test "lines: the cursor goes through all of them, is always on the screen, and s
                     }
                     let _ = app.on_event(key(if back { 'k' } else { 'j' }))
                 }
-                let _ = app.on_event(key('h'))
+                let _ = app.on_event(key(if app.has_sides() { terminal.KEY_TAB } else { '0' }))
                 if !app.in_line_mode() { let _ = app.on_event(key('l')) }
             }
             seen.sort()
@@ -65,7 +65,8 @@ test "lines: the cursor goes through all of them, is always on the screen, and s
             }
             let row: u64 = app.row_of_line(app.spot)
             assert app.scroll == 0 && row < app.page && app.in_line_mode()
-            if app.has_sides() && !app.on_old { let _ = app.on_event(key('h')) }
+            if app.has_sides() && !app.on_old { let _ = app.on_event(key(terminal.KEY_TAB)) }
+            let _ = app.on_event(key('0'))
             let _ = app.on_event(key('h'))
             assert app.in_diff && !app.in_line_mode()
             let _ = app.on_event(key('h'))

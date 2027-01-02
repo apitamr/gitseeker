@@ -101,6 +101,14 @@ fn App.paint_file_line(app: App, mut grid: terminal.Grid, l: DiffLine, r: Rect, 
     let (tag, color) = badge(theme, path)
     let _ = put(mut grid, x, y, end, tag, bold(fg(color)))
     let stop: u64 = app.put_counts(mut grid, end, y, l.no, l.removed)
+    if app.was_read(l) is .Some(same) {
+        let (about, tone): (str, u32) = if same {
+            ("✓ read", theme.green)
+        } else {
+            ("changed since you read it", theme.yellow)
+        }
+        stop = put_right(mut grid, stop, y, about, fg(tone)) - 1
+    }
     app.put_path(mut grid, x + 4, y, stop, path, bold(fg(if own { theme.text } else { theme.muted })))
     let parts: Vec<str> = path.split("/")
     let name: str = parts[parts.len() - 1].clone()
@@ -250,7 +258,7 @@ fn App.paint_letters(app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64, 
     for k in line..i { before += app.diff[k].text.len() }
     let l: DiffLine = app.diff[i].clone()
     let parts: Vec<(u64, u64, u32)> = []
-    if app.selected_letters() is .Some(s) {
+    if app.selected_letters() is .Some(s) && app.is_selected(line) {
         parts.push((
             if line == s.first { s.from } else { 0 },
             if line == s.last { s.to } else { text.len() },

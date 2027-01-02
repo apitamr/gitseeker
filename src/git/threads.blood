@@ -4,21 +4,21 @@ namespace gitseeker
 pub struct Remark { author: str, date: str, text: str, own: str = "", raw: str = "" }
 
 /// Comments that belong together. `id` is what the server resolves and `reply` what it answers to, if it can. Without
-/// a `path` they are on all of the request. `stale` ones are on code that has changed since, and a `mine` is not sent yet.
+/// a `path` they are on all of the request. `from` is 0 if they are on one line, or if the server does not say. `stale` ones are on code that has changed since, and a `mine` is not sent yet.
 pub struct Thread {
-    id: str, reply: str, path: str, line: u64, old: bool, done: bool = false, stale: bool = false, mine: bool = false,
+    id: str, reply: str, path: str, from: u64 = 0, line: u64, old: bool, done: bool = false, stale: bool = false, mine: bool = false,
     remarks: Vec<Remark> = [],
 }
 
-const GITHUB_TALK: str = "query($$owner: String!, $$name: String!, $$number: Int!) { repository(owner: $$owner, name: $$name) { pullRequest(number: $$number) { comments(last: 100) { nodes { databaseId viewerDidAuthor author { login } body createdAt } } reviews(last: 100) { nodes { state author { login } body createdAt } } reviewThreads(last: 100) { nodes { id isResolved isOutdated path line originalLine diffSide comments(first: 50) { nodes { databaseId viewerDidAuthor author { login } body createdAt } } } } } } }"
+const GITHUB_TALK: str = "query($$owner: String!, $$name: String!, $$number: Int!) { repository(owner: $$owner, name: $$name) { pullRequest(number: $$number) { comments(last: 100) { nodes { databaseId viewerDidAuthor author { login } body createdAt } } reviews(last: 100) { nodes { state author { login } body createdAt } } reviewThreads(last: 100) { nodes { id isResolved isOutdated path startLine line originalLine diffSide comments(first: 50) { nodes { databaseId viewerDidAuthor author { login } body createdAt } } } } } } }"
 
 const TALK_END: str = "| map(gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\") | gsub(\"\\u0000\"; \" \")) | join(\"\\u0000\")"
 
-const GITHUB_TALK_FILTER: str = "def who: .author.login // \"ghost\"; def own($$kind): if .viewerDidAuthor then \"/\" + $$kind + \"/comments/\" + (.databaseId | tostring) else \"\" end; .data.repository.pullRequest | ([.reviews.nodes[] | select(.state != \"PENDING\") | (if .state == \"APPROVED\" then \"Approved\" elif .state == \"CHANGES_REQUESTED\" then \"Asked for changes\" else \"\" end) as $$said | [.createdAt, who, ([$$said, .body] | map(select(. != \"\")) | join(\"\\n\")), \"\"]] + [.comments.nodes[] | [.createdAt, who, .body, own(\"issues\")]] | sort | to_entries[] | select(.value[2] != \"\") | [\"g\" + (.key | tostring), \"\", \"\", \"0\", \"\", \"\", \"\", .value[1], .value[0][0:10], .value[2], .value[3]]), (.reviewThreads.nodes[] | . as $$t | .comments.nodes[] | [$$t.id, ($$t.comments.nodes[0].databaseId | tostring), $$t.path, ($$t.line // $$t.originalLine // 0 | tostring), (if $$t.diffSide == \"LEFT\" then \"old\" else \"\" end), (if $$t.isResolved then \"done\" else \"\" end), (if $$t.isOutdated then \"stale\" else \"\" end), who, .createdAt[0:10], .body, own(\"pulls\")]) "
+const GITHUB_TALK_FILTER: str = "def who: .author.login // \"ghost\"; def own($$kind): if .viewerDidAuthor then \"/\" + $$kind + \"/comments/\" + (.databaseId | tostring) else \"\" end; .data.repository.pullRequest | ([.reviews.nodes[] | select(.state != \"PENDING\") | (if .state == \"APPROVED\" then \"Approved\" elif .state == \"CHANGES_REQUESTED\" then \"Asked for changes\" else \"\" end) as $$said | [.createdAt, who, ([$$said, .body] | map(select(. != \"\")) | join(\"\\n\")), \"\"]] + [.comments.nodes[] | [.createdAt, who, .body, own(\"issues\")]] | sort | to_entries[] | select(.value[2] != \"\") | [\"g\" + (.key | tostring), \"\", \"\", \"0\", \"\", \"\", \"\", .value[1], .value[0][0:10], .value[2], .value[3], \"0\"]), (.reviewThreads.nodes[] | . as $$t | .comments.nodes[] | [$$t.id, ($$t.comments.nodes[0].databaseId | tostring), $$t.path, ($$t.line // $$t.originalLine // 0 | tostring), (if $$t.diffSide == \"LEFT\" then \"old\" else \"\" end), (if $$t.isResolved then \"done\" else \"\" end), (if $$t.isOutdated then \"stale\" else \"\" end), who, .createdAt[0:10], .body, own(\"pulls\"), ($$t.startLine // 0 | tostring)]) "
 
 const GITLAB_TALK: str = "query($$path: ID!, $$number: String!) { currentUser { username } project(fullPath: $$path) { mergeRequest(iid: $$number) { diffHeadSha discussions(first: 100) { nodes { id resolvable resolved notes(first: 50) { nodes { id system author { username } createdAt body position { newLine oldLine newPath oldPath diffRefs { headSha } } } } } } } } }"
 
-const GITLAB_TALK_FILTER: str = ".data.currentUser.username as $$me | .data.project.mergeRequest | .diffHeadSha as $$head | .discussions.nodes[] | select((.notes.nodes | length) > 0 and (.notes.nodes[0].system | not)) | . as $$t | .notes.nodes[0].position as $$p | (.id | split(\"/\") | last) as $$id | .notes.nodes[] | [$$id, $$id, ($$p.newPath // $$p.oldPath // \"\"), ($$p.newLine // $$p.oldLine // 0 | tostring), (if $$p and $$p.newLine == null then \"old\" else \"\" end), (if $$t.resolvable and $$t.resolved then \"done\" else \"\" end), (if $$p and $$p.diffRefs.headSha != $$head then \"stale\" else \"\" end), (.author.username // \"ghost\"), .createdAt[0:10], .body, (if $$me and .author.username == $$me then \"/discussions/\" + $$id + \"/notes/\" + (.id | split(\"/\") | last) else \"\" end)] "
+const GITLAB_TALK_FILTER: str = ".data.currentUser.username as $$me | .data.project.mergeRequest | .diffHeadSha as $$head | .discussions.nodes[] | select((.notes.nodes | length) > 0 and (.notes.nodes[0].system | not)) | . as $$t | .notes.nodes[0].position as $$p | (.id | split(\"/\") | last) as $$id | .notes.nodes[] | [$$id, $$id, ($$p.newPath // $$p.oldPath // \"\"), ($$p.newLine // $$p.oldLine // 0 | tostring), (if $$p and $$p.newLine == null then \"old\" else \"\" end), (if $$t.resolvable and $$t.resolved then \"done\" else \"\" end), (if $$p and $$p.diffRefs.headSha != $$head then \"stale\" else \"\" end), (.author.username // \"ghost\"), .createdAt[0:10], .body, (if $$me and .author.username == $$me then \"/discussions/\" + $$id + \"/notes/\" + (.id | split(\"/\") | last) else \"\" end), \"0\"] "
 
 /// The server and the project of a request, from its page.
 pub fn Request.place(r: Request) -> Option<(str, str)> {
@@ -81,12 +81,13 @@ pub fn without_notes(s: str) -> str {
 
 pub fn parse_threads(out: str) -> Vec<Thread> {
     let v: Vec<Thread> = []
-    for f in records(out, 11) {
+    for f in records(out, 12) {
         if v.is_empty() || v[v.len() - 1].id != f[0] {
             v.push(Thread {
                 id: f[0].clone(),
                 reply: f[1].clone(),
                 path: f[2].clone(),
+                from: std.num.parse_u64(f[11]) ?? 0,
                 line: std.num.parse_u64(f[3]) ?? 0,
                 old: f[4] == "old",
                 done: f[5] == "done",

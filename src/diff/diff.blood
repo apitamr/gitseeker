@@ -12,7 +12,7 @@ pub struct Origin { hash: str, author: str, age: str }
 pub struct Span { start: u32, end: u32, tone: syntax.Tone }
 
 /// `no` is the line number in its own file and `other` the one across. `at` is the number in the diff it is staged
-/// from, if that is another, or the thread of a remark, whose `removed` is its part of the
+/// from, if that is another, what the two versions of a file are for its title, or the thread of a remark, whose `removed` is its part of the
 /// card and whose `staged` means that it is not sent yet. `origin` is the commit of a line in a blame. `from..to` is the part that was edited. With `more` it continues the line above.
 pub struct DiffLine {
     kind: LineKind, no: u64 = 0, other: u64 = 0, text: str, spans: Vec<Span> = [],
@@ -170,8 +170,23 @@ fn is_file_header(l: str) -> bool {
     false
 }
 
+/// A number for the line of git that names both versions of a file, from the first 7 letters of each.
+/// shortcut: always 0 if git is set to show fewer; ask it for whole names then.
+pub fn versions(l: str) -> u64 {
+    let n: u64 = 0
+    for part in l["index ".len()..].clone().split(" ")[0].split("..") {
+        if part.len() < 7 { return 0 }
+        for c in part[0..7].clone().chars() {
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return 0 }
+            n = n * 16 + if c >= 'a' { c - 'a' + 10 } else { c - '0' }.to_u64()
+        }
+    }
+    n
+}
+
 fn Parser.other_diff_line(mut p: Parser, l: str) {
     if l.starts_with("@@ ") { p.start_hunk(l) }
+    else if l.starts_with("index ") { p.lines[p.file].at = versions(l) }
     else if is_file_header(l) { return }
     else if l.starts_with("+") || l.starts_with(" +") { p.add(.Add, l) }
     else if l.starts_with("-") || l.starts_with(" -") { p.add(.Del, l) }

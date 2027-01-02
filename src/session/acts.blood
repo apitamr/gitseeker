@@ -62,6 +62,7 @@ fn Act.words(act: Act) -> str {
         .Untrack { paths, .. } => "# take out of git: ${std.text.join(paths, " ")}",
         .Ignore { lines, .. } => "# ignore ${std.text.join(lines, " ")}",
         .Settle { file } => "# settle the conflicts in ${file.path}",
+        .Take { what } => "# take over a suggestion in ${what.path}",
         _ => "",
     }
 }
@@ -183,6 +184,10 @@ fn carry_out(
             save_settings(mut app)
             return .Stay
         },
+        .AskPeople { r } => {
+            b.ask_for_people(mut app, r)
+            return .Stay
+        },
         .ReadLog { name, page, args } => {
             b.read_log(mut app, name, page, args)
             return .Stay
@@ -228,6 +233,16 @@ fn carry_out(
                 },
                 .Err(e) => { app.message = e },
             }
+            return .Reload { scope: .Files }
+        },
+        .MarkRead { file, on } => {
+            app.mark_read(file, on)
+            return .Reload { scope: .Files }
+        },
+        .Take { what } => {
+            let done: Result<Undo, str> = take_over(app.root, what)
+            if done is .Ok(_) { app.message = "In your files now. 1 shows it, and z takes it back" }
+            app.keep_undo(done)
             return .Reload { scope: .Files }
         },
         .Shelve { note, staged } => app.keep_undo(shelve_part(app.root, note, staged)),
@@ -510,7 +525,10 @@ fn propose(mut app: App, mut b: Background, n: Note) needs { std.sys.Process, st
             "base=$into", "-f", "title=${n.title.trim()}", "-f", "body=${n.about()}", "-F", "draft=${n.draft}",
         ],
     }
-    b.send(mut app, Sending { steps: [args], done: "It is open. 4 shows it", starts: true })
+    b.send(
+        mut app,
+        Sending { steps: [args], done: "It is open. Go to it with 4, and r asks someone to review it", starts: true },
+    )
 }
 
 fn open_page(mut app: App, page: str) -> Next needs { std.sys.Process, std.sys.Env } {

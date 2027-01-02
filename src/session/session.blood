@@ -74,6 +74,7 @@ fn new_app(
     app.fill_lines = app.lines_to_fill()
     app.has_slants = draws_slants(std.sys.Env.var("TERM_PROGRAM") ?? "", std.sys.Env.var("TERM") ?? "")
     let _ = app.sync_drafts()
+    if read_if_there(app.shared_path("gitseeker-read")) is .Ok(.Some(text)) { app.read = parse_read_files(text) }
     app
 }
 

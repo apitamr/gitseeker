@@ -359,6 +359,7 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
         if row.kind == .File && !app.in_blame() { app.load_files() } else {
             if row.kind == .Request { app.follow_drafts(app.requests[row.i]) }
             app.diff = app.selected_diff()
+            if row.kind == .Request { app.diff = app.fold_read(std.mem.take(mut app.diff)) }
             app.own_lines = app.diff.len()
         }
         below = lines_after(app.diff, app.own_lines)
@@ -379,6 +380,7 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     let style: Style = app.layout
     app.lay_out(style)
     app.resume_cursor()
+    app.go_to_next_file()
     if new_conflict {
         app.change = 0
         app.reveal = true

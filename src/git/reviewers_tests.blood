@@ -1,0 +1,10 @@
+namespace gitseeker
+
+test "reviewers: those who are not asked yet come first, and one is asked beside the others" {
+    let v: Vec<Reviewer> = parse_people("bob\u{0}Bob B\u{0}asked\nZoe\u{0}\u{0}\nada\u{0}Ada\u{0}\nbad line\n")
+    assert std.text.join(v.map({ p => p.name.clone() }), " ") == "ada Zoe bob" && v[2].asked
+    let hub: Vec<str> = request_to_review(.Github, "https://github.com/a/b/pull/7").ask_args("ada")
+    assert hub[5] == "POST" && hub[6] == "repos/a/b/pulls/7/requested_reviewers" && hub[8] == "reviewers[]=ada"
+    let lab: Vec<str> = request_to_review(.Gitlab, "https://git.a.org/g/s/b/-/merge_requests/7").ask_args("ada")
+    assert lab[4] == "git.a.org" && lab.contains("path=g/s/b") && lab.contains("who=ada")
+}

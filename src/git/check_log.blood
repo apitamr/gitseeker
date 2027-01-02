@@ -7,21 +7,40 @@ pub struct CheckLog { name: str = "", page: str = "", lines: Vec<DiffLine> = [],
 /// Enough to see what went wrong. The rest is on the page of the check.
 const MOST_LOG: u64 = 3000
 
-/// What prints the end of its log, or nothing if that is not on the server of the request.
-pub fn RequestCheck.log_args(c: RequestCheck, r: Request) -> Option<Vec<str>> {
+/// The server, the project and the number of its job, or nothing if it did not run on the server of the request.
+fn RequestCheck.job(c: RequestCheck, r: Request) -> Option<(str, str, str)> {
     let (host, project): (str, str) = r.place()?
     let (there, path): (str, str) = host_and_path(c.page)?
     if there != host { return .None }
     let parts: Vec<str> = path.split("/")
     let id: str = parts[parts.len() - 1].split("?")[0].split("#")[0].clone()
     if (std.num.parse_u64(id) ?? 0) == 0 { return .None }
-    let args: Vec<str> = ["sh", "-c", "\"$$@\" | tail -n $MOST_LOG", "sh"]
     if r.site == .Gitlab {
         // The pipeline can be one of a fork.
         let (owner, _): (str, str) = halves(path, "/-/jobs/")?
-        append(mut args, ["glab", "api", "--hostname", host, "projects/${owner.replace("/", "%2F")}/jobs/$id/trace"])
+        return .Some((host, owner.replace("/", "%2F"), id))
+    }
+    if path.contains("/job/") { .Some((host, project, id)) } else { .None }
+}
+
+/// What makes the server run it once more.
+pub fn RequestCheck.again_args(c: RequestCheck, r: Request) -> Option<Vec<str>> {
+    let (host, project, id): (str, str, str) = c.job(r)?
+    let (tool, path): (str, str) = if r.site == .Gitlab {
+        ("glab", "projects/$project/jobs/$id/retry")
     } else {
-        if !path.contains("/job/") { return .None }
+        ("gh", "repos/$project/actions/jobs/$id/rerun")
+    }
+    .Some([tool, "api", "--hostname", host, "--method", "POST", path])
+}
+
+/// What prints the end of its log.
+pub fn RequestCheck.log_args(c: RequestCheck, r: Request) -> Option<Vec<str>> {
+    let (host, project, id): (str, str, str) = c.job(r)?
+    let args: Vec<str> = ["sh", "-c", "\"$$@\" | tail -n $MOST_LOG", "sh"]
+    if r.site == .Gitlab {
+        append(mut args, ["glab", "api", "--hostname", host, "projects/$project/jobs/$id/trace"])
+    } else {
         append(mut args, ["gh", "run", "view", "--job", id, "--log-failed", "-R", "$host/$project"])
     }
     .Some(args)

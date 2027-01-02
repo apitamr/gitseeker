@@ -1,0 +1,81 @@
+namespace gitseeker
+
+/// Code that a comment suggests, for `above` lines before its line to `below` after it.
+pub struct Suggestion { above: u64, below: u64, code: Vec<str> }
+
+/// All that is suggested in a comment, in fences that start with "suggestion" as both servers write them.
+pub fn suggestions_in(text: str) -> Vec<Suggestion> {
+    let v: Vec<Suggestion> = []
+    let fence: str = ""
+    for l in text.lines() {
+        let t: str = l.trim()
+        if fence.is_empty() {
+            if !t.starts_with("```") || !t.contains("`suggestion") { continue }
+            let from: u64 = t.find("s") ?? 0
+            fence = t[0..from].clone()
+            let (above, below): (str, str) = halves(t[from..].clone().replace("suggestion:-", ""), "+") ?? ("", "")
+            v.push(Suggestion {
+                above: std.num.parse_u64(above) ?? 0,
+                below: std.num.parse_u64(below) ?? 0,
+                code: [],
+            })
+        } else if t == fence {
+            fence = ""
+        } else {
+            let last: u64 = v.len() - 1
+            v[last].code.push(l.clone())
+        }
+    }
+    v
+}
+
+pub fn Thread.suggests(t: Thread) -> bool { t.remarks.any({ r => !suggestions_in(r.raw).is_empty() }) }
+
+/// Lines `from` to `to` of a file in `commit`, which become `code`.
+pub struct TakeOver { commit: str, path: str, from: u64, to: u64, code: Vec<str> }
+
+/// Puts what the comment with the cursor suggests into the files.
+fn App.take_over(mut app: App) -> Act {
+    let .Some(r) = app.request_here() else { return .None }
+    let .Some(t) = app.thread_here(r) else { return app.say("Go to a comment that suggests code first") }
+    if !t.suggests() { return app.say("This comment suggests no code") }
+    if t.stale || t.old || t.line == 0 {
+        return app.say("The code has changed since, so this has to be put in by hand")
+    }
+    let all: Vec<Choice> = []
+    for c in t.remarks {
+        for s in suggestions_in(c.raw) {
+            let from: u64 = if s.above == 0 && t.from > 0 { t.from } else { std.u64.saturating_sub(t.line, s.above) }
+            let what: TakeOver = TakeOver {
+                commit: r.head.clone(), path: t.path.clone(), from, to: t.line + s.below, code: s.code.clone(),
+            }
+            let first: str = if s.code.is_empty() { "remove this" } else { clean(s.code[0].trim()) }
+            all.push(Choice.new(first, clean(c.author), .Take { what }))
+        }
+    }
+    if all.len() == 1 { return all[0].act.clone() }
+    app.offer("Which one do you want in your files?", move all)
+}
+
+/// `now` with the lines that `was` had from `from` to `to` changed into `code`. They can have moved meanwhile, but there
+/// has to be one place where they can be.
+pub fn with_suggestion(now: str, was: str, from: u64, to: u64, code: Vec<str>) -> Option<str> {
+    let (here, there): (Vec<str>, Vec<str>) = (now.split("\n"), was.split("\n"))
+    if from == 0 || from > to || to > there.len() { return .None }
+    let old: Vec<str> = there[from - 1..to].to_vec()
+    let places: Vec<u64> = []
+    for i in 0..std.u64.saturating_sub(here.len() + 1, old.len()) {
+        if here[i..i + old.len()].to_vec() == old { places.push(i) }
+    }
+    let at: u64 = from - 1
+    // A short one like `}` can be at the same number by chance, so all above it has to be the same too.
+    if !places.contains(at) || here[0..at].to_vec() != there[0..at].to_vec() {
+        if places.len() != 1 { return .None }
+        at = places[0]
+    }
+    let end: str = if old[0].ends_with("\r") { "\r" } else { "" }
+    let all: Vec<str> = here[0..at].to_vec()
+    append(mut all, code.map({ l => "$l$end" }))
+    append(mut all, here[at + old.len()..].to_vec())
+    .Some(std.text.join(all, "\n"))
+}

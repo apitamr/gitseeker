@@ -29,6 +29,12 @@ pub enum Act {
     Ignore { lines: Vec<str>, alone: bool },
     /// Opens the code of these lines as it is in `commit`, to suggest something else.
     Suggest { commit: str, spot: Spot },
+    /// Gets the names of those who can review this request, to choose from.
+    AskPeople { r: Request },
+    /// Remembers that a file of a request was read, or forgets it.
+    MarkRead { file: ReadFile, on: bool },
+    /// Puts code that somebody suggests into the files.
+    Take { what: TakeOver },
     /// Lists only these requests.
     Only { whose: Whose },
     /// Opens what a check wrote, which `args` print.
@@ -208,6 +214,9 @@ pub struct App {
     /// A comment that the server did not take, and the text of a request that is not started yet.
     unsent: str = "",
     suggestion: Note = Note {},
+    /// The files that were read, and the one to go to after a reload.
+    read: Vec<ReadFile> = [],
+    file_next: str = "",
     /// Goes before the comment that is typed.
     quote: str = "",
     proposal: Note = Note {},

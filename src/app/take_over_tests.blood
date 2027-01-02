@@ -1,0 +1,22 @@
+namespace gitseeker
+
+test "suggestions: read from a comment, as both servers write them" {
+    let v: Vec<Suggestion> = suggestions_in("Shorter:\n```suggestion\n\tuno\n\n```\nor\n````suggestion:-2+1\n```sh\n````\nend")
+    assert v.len() == 2 && v[0].code == ["\tuno", ""] && v[0].above == 0 && v[0].below == 0
+    assert v[1].code == ["```sh"] && v[1].above == 2 && v[1].below == 1
+    assert suggestions_in("```sh\nsuggestion\n```").is_empty() &&
+        suggestions_in("```suggestion\n```")[0].code.is_empty()
+}
+
+test "suggestions: go to the right lines, also if those have moved, or nowhere" {
+    let was: str = "a\nb\n}\nc\n}\n"
+    let none: Vec<str> = []
+    assert with_suggestion(was, was, 2, 3, ["B"]) == .Some("a\nB\nc\n}\n")
+    assert with_suggestion(was, was, 5, 5, none) == .Some("a\nb\n}\nc\n")
+    assert with_suggestion("new\n$was", was, 2, 2, ["x", "y"]) == .Some("new\na\nx\ny\n}\nc\n}\n")
+    // Two places could be meant, and the one with the same number is the wrong one.
+    assert with_suggestion("new\n}\n}\nb\n}\nc\n}\n", was, 3, 3, ["x"]) is .None
+    assert with_suggestion("a\nB\n}\nc\n}\n", was, 2, 2, ["x"]) is .None
+    assert with_suggestion("a\r\nb\r\n", "a\r\nb\r\n", 2, 2, ["x"]) == .Some("a\r\nx\r\n")
+    assert with_suggestion(was, was, 0, 1, none) is .None && with_suggestion(was, was, 6, 9, none) is .None
+}

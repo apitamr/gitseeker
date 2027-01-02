@@ -1,0 +1,81 @@
+namespace gitseeker
+
+/// A file of the request with this page that the user has read, as it was then.
+pub struct ReadFile { page: str, path: str, at: u64 }
+
+pub fn read_files_text(v: Vec<ReadFile>) -> str {
+    std.text.join(v.map({ f => "${f.page}$NUL${f.path}$NUL${f.at}\n" }), "")
+}
+
+pub fn parse_read_files(text: str) -> Vec<ReadFile> {
+    records(text, 3).map({ f => ReadFile { page: f[0].clone(), path: f[1].clone(), at: std.num.parse_u64(f[2]) ?? 0 } })
+}
+
+/// The oldest ones are forgotten, as requests are merged and nobody looks at them again.
+const MOST_READ: u64 = 5000
+
+/// `all` with this file marked, or without it.
+pub fn with_read(all: Vec<ReadFile>, f: ReadFile, on: bool) -> Vec<ReadFile> {
+    let v: Vec<ReadFile> = all.filter({ r => r.page != f.page || r.path != f.path })
+    if on { v.push(f.clone()) }
+    v[std.u64.saturating_sub(v.len(), MOST_READ)..].to_vec()
+}
+
+/// Whether the file with this title was read, or nothing if it never was. False means that it has changed since.
+pub fn App.was_read(app: App, title: DiffLine) -> Option<bool> {
+    if app.read.is_empty() || title.kind != .File { return .None }
+    let .Some(r) = app.request_here() else { return .None }
+    let path: str = new_path(title.text)
+    let .Some(f) = app.read.find({ f => f.page == r.page && f.path == path }) else { return .None }
+    .Some(f.at == title.at)
+}
+
+/// Leaves only the titles of the files that were read, and the comments in them.
+fn App.fold_read(app: App, move v: Vec<DiffLine>) -> Vec<DiffLine> {
+    let all: Vec<DiffLine> = v.filter({ l => l.kind == .File })
+    let n: u64 = all.count({ l => app.was_read(l) == .Some(true) })
+    if n == 0 { return v }
+    let out: Vec<DiffLine> = []
+    let (folded, first): (bool, bool) = (false, true)
+    for l in move v {
+        if l.kind == .File {
+            if first {
+                append(mut out, [note_line(.Text, "$n of ${plural(all.len(), "file")} read"), note_line(.Text, "")])
+            }
+            first = false
+            folded = app.was_read(l) == .Some(true)
+        }
+        if !folded || l.kind == .File || l.kind == .Remark { out.push(move l) }
+    }
+    out
+}
+
+/// Marks the file with the cursor as read and goes on to the next one that is not, or takes the mark off.
+fn App.toggle_read(mut app: App) -> Act {
+    let .Some(r) = app.request_here() else { return .None }
+    let i: u64 = app.spot
+    while i > 0 && app.diff[i].kind != .File { i -= 1 }
+    if app.diff[i].kind != .File { return app.say("Go to a file first. ] goes to the next change") }
+    let on: bool = app.was_read(app.diff[i]) != .Some(true)
+    let to: u64 = i
+    if on {
+        for k in i + 1..app.own_lines {
+            if app.diff[k].kind == .File && app.was_read(app.diff[k]) != .Some(true) {
+                to = k
+                break
+            }
+        }
+    }
+    app.anchor = .None
+    app.file_next = new_path(app.diff[to].text)
+    .MarkRead { file: ReadFile { page: r.page, path: new_path(app.diff[i].text), at: app.diff[i].at }, on }
+}
+
+/// Puts the cursor on the title of the file that it has to go to after a reload.
+fn App.go_to_next_file(mut app: App) {
+    let path: str = std.mem.replace(mut app.file_next, "")
+    if path.is_empty() { return }
+    let .Some(i) = app.diff.find_index({ l => l.kind == .File && new_path(l.text) == path }) else { return }
+    app.put_spot(i)
+    app.show_well()
+}

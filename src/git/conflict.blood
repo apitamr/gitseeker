@@ -45,3 +45,25 @@ fn save_merge(root: str, s: Settled) -> Result<str, str> needs { std.sys.Process
     }
     git(root, ["add", "--", s.path.clone()])
 }
+
+/// Only where the files are those of the request, as else it would end up in another branch.
+fn take_over(root: str, t: TakeOver) -> Result<Undo, str> needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    if git(root, ["merge-base", "--is-ancestor", t.commit.clone(), "HEAD"]) is .Err(_) {
+        return .Err("Your files are not those of this request. Go back with esc, and check it out with space")
+    }
+    let was: str = git(root, ["show", "${t.commit}:${t.path}"])?
+    let path: str = std.path.join(root, t.path)
+    let now: str = try { std.sys.Fs.read_text_os(std.path.OsPath.from_str(path))? } catch {
+        std.sys.IoError { path: at, kind } => return .Err("$at: $kind"),
+        std.Malformed { .. } => return .Err("${t.path} is not UTF-8 text"),
+    }
+    let .Some(new) = with_suggestion(now, was, t.from, t.to, t.code) else {
+        return .Err("These lines are different in your files by now, so this has to be put in by hand")
+    }
+    if new == now { return .Err("Your files have it already") }
+    if !write_file(path, new) { return .Err("Could not write ${t.path}") }
+    .Ok(Undo {
+        question: "Take the suggestion out of ${t.path} again?",
+        file: .Some(Edited { path, was: .Some(now), now: new }),
+    })
+}

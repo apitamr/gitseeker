@@ -71,7 +71,7 @@ fn App.paint_note(mut app: App, mut grid: terminal.Grid, n: Note) {
     let staged: u64 = app.files.count({ f => f.staged() })
     let is_new: bool = n.hash.is_empty()
     let tall: u64 = std.num.clamp<u64>(std.u64.saturating_sub(grid.rows, 12), 2, 10)
-    let has_title: bool = n.own.is_empty()
+    let has_title: bool = !n.is_comment()
     let r: Rect = app.open_dialog(
         mut grid,
         if !has_title {

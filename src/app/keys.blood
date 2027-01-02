@@ -610,8 +610,10 @@ fn App.on_repo_key(mut app: App, code: u32) -> Option<Act> {
 
 fn App.on_diff_key(mut app: App, code: u32) -> Act {
     match code {
+        ' ' if app.reads_request() => app.toggle_read(),
         ' ' => if app.in_line_mode() { app.toggle_line() } else { app.toggle_change(app.change) },
         'o' => app.pick_side(app.change, "o"),
+        't' if app.reads_request() => app.take_over(),
         't' => app.pick_side(app.change, "t"),
         'x' if app.reads_request() => app.settle_thread(),
         'd' if app.reads_request() => app.change_own(true),

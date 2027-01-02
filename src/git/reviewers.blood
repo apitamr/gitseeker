@@ -1,0 +1,55 @@
+namespace gitseeker
+
+/// Somebody who can review a request. `asked` ones are asked already.
+pub struct Reviewer { name: str, about: str, asked: bool }
+
+/// shortcut: the first 100 of them; let the server search by name if somebody is missed.
+const GITHUB_PEOPLE: str = "query($$owner: String!, $$name: String!, $$number: Int!) { repository(owner: $$owner, name: $$name) { assignableUsers(first: 100) { nodes { login name } } pullRequest(number: $$number) { author { login } reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } } } } }"
+
+const GITHUB_PEOPLE_FILTER: str = ".data.repository | .pullRequest.author.login as $$by | [.pullRequest.reviewRequests.nodes[].requestedReviewer.login?] as $$asked | .assignableUsers.nodes[] | select(.login != $$by) | [.login, (.name // \"\"), (if .login | IN($$asked[]) then \"asked\" else \"\" end)] "
+
+const GITLAB_PEOPLE: str = "query($$path: ID!, $$number: String!) { project(fullPath: $$path) { projectMembers(first: 100, relations: [DIRECT, INHERITED, INVITED_GROUPS]) { nodes { user { username name state } } } mergeRequest(iid: $$number) { author { username } reviewers(first: 100) { nodes { username } } } } }"
+
+const GITLAB_PEOPLE_FILTER: str = ".data.project | .mergeRequest.author.username as $$by | [.mergeRequest.reviewers.nodes[].username] as $$asked | [.projectMembers.nodes[].user | select(. != null and .state == \"active\" and .username != $$by)] | unique_by(.username)[] | [.username, (.name // \"\"), (if .username | IN($$asked[]) then \"asked\" else \"\" end)] "
+
+/// Asks who can review this request.
+pub fn Request.people_args(r: Request) -> Option<Vec<str>> {
+    let (host, project): (str, str) = r.place()?
+    if r.site == .Gitlab {
+        return .Some([
+            "glab", "api", "graphql", "--hostname", host, "-f", "path=$project", "-f", "number=${r.number}", "-f",
+            "query=$GITLAB_PEOPLE", "--jq", "$GITLAB_PEOPLE_FILTER$TALK_END",
+        ])
+    }
+    let (owner, name): (str, str) = halves(project, "/")?
+    .Some([
+        "gh", "api", "graphql", "--hostname", host, "-f", "owner=$owner", "-f", "name=$name", "-F", "number=${r.number}",
+        "-f", "query=$GITHUB_PEOPLE", "--jq", "$GITHUB_PEOPLE_FILTER$TALK_END",
+    ])
+}
+
+/// Those who are not asked yet come first, each group by name.
+pub fn parse_people(out: str) -> Vec<Reviewer> {
+    let v: Vec<Reviewer> = records(out, 3).map({ f =>
+        Reviewer { name: f[0].clone(), about: f[1].clone(), asked: f[2] == "asked" }
+    })
+    v.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) })
+    let all: Vec<Reviewer> = v.filter({ p => !p.asked })
+    append(mut all, v.filter({ p => p.asked }))
+    all
+}
+
+/// Asks `name` for a review, beside those who are asked already.
+pub fn Request.ask_args(r: Request, name: str) -> Vec<str> {
+    if r.site != .Gitlab {
+        return append_all(r.send_args("POST", "/requested_reviewers"), ["-f", "reviewers[]=$name"])
+    }
+    let (host, project): (str, str) = r.place() ?? ("", "")
+    [
+        "glab", "api", "graphql", "--hostname", host, "-f", "path=$project", "-f", "number=${r.number}", "-f",
+        "who=$name", "-f",
+        "query=mutation($$path: ID!, $$number: String!, $$who: String!) { mergeRequestSetReviewers(input: { projectPath: $$path, iid: $$number, reviewerUsernames: [$$who], operationMode: APPEND }) { errors } }",
+        "--jq",
+        "(.errors[0].message // .data.mergeRequestSetReviewers.errors[0]) | if . then error(.) else empty end",
+    ]
+}

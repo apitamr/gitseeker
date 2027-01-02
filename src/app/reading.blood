@@ -118,13 +118,17 @@ fn App.go_to_comment(mut app: App, forward: bool) -> Act {
         app.start_reading()
     }
     app.put_spot(at[if forward { 0 } else { at.len() - 1 }])
-    // So that its text is on the screen too, and not only its first line.
+    app.show_well()
+    .None
+}
+
+/// Scrolls so that what follows the cursor is on the screen too.
+fn App.show_well(mut app: App) {
     let row: u64 = app.row_of_line(app.spot)
     if row < app.scroll || row + 8 > app.scroll + app.page {
         app.scroll = std.u64.saturating_sub(row, app.page / 3)
         app.clamp_scroll()
     }
-    .None
 }
 
 pub fn App.has_open_comments(app: App) -> bool { app.diff.any({ l => l.kind == .Remark && l.removed == CARD_TOP }) }

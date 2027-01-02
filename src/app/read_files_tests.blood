@@ -1,0 +1,25 @@
+namespace gitseeker
+
+test "files that were read: folded until they change, with the comments in them" {
+    let text: str = "diff --git a/f b/f\nindex 1111111..2222222 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-one\n+uno\ndiff --git a/g b/g\nindex 3333333..4444444 100644\n--- a/g\n+++ b/g\n@@ -1 +1 @@\n-two\n+due\n"
+    let app: App = App {
+        root: "/r",
+        git_dir: "",
+        requests: [request_to_review(.Github, "https://github.com/a/b/pull/7")],
+        rows: [Row { kind: .Request }],
+        view: .Reviews,
+    }
+    let v: Vec<DiffLine> = parse_diff(text)
+    let titles: Vec<DiffLine> = v.filter({ l => l.kind == .File })
+    assert titles[0].at == versions("index 1111111..2222222 100644") && titles[0].at != titles[1].at
+    assert versions("index 1111..2222") == 0 && versions("index abc12,3..1234567") == 0
+    assert app.fold_read(v.clone()).len() == v.len() && app.was_read(titles[0]) is .None
+    let f: ReadFile = ReadFile { page: app.requests[0].page.clone(), path: "f", at: titles[0].at }
+    app.read = with_read([], f, true)
+    let shown: str = std.text.join(app.fold_read(v.clone()).map({ l => l.text.clone() }), "|")
+    assert shown == "1 of 2 files read||f|g|two|due"
+    app.read = with_read(app.read, ReadFile { at: 5, ..f.clone() }, true)
+    assert app.read.len() == 1 && app.was_read(titles[0]) == .Some(false) && app.fold_read(v.clone()).len() == v.len()
+    assert read_files_text(parse_read_files(read_files_text(app.read))) == read_files_text(app.read)
+    assert with_read(app.read, f, false).is_empty() && parse_read_files("no such thing\n").is_empty()
+}

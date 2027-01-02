@@ -16,6 +16,8 @@ pub struct Note {
     place: str = "",
     /// For a comment that is there already: what changes it. It has no title, and `was` is its text now.
     own: Vec<str> = [],
+    /// The same for one that is not sent yet: how it is kept.
+    kept: str = "",
     /// What is selected in the body goes from here to `at`, and is replaced by what is typed.
     mark: Option<u64> = Option<u64>.None,
 }
@@ -156,7 +158,10 @@ fn Note.key(mut n: Note, code: u32, ctrl: bool, room: u64) {
     }
 }
 
-fn Note.is_code(n: Note) -> bool { !n.place.is_empty() || !n.own.is_empty() }
+/// Whether it changes a comment, which has no title.
+pub fn Note.is_comment(n: Note) -> bool { !n.own.is_empty() || !n.kept.is_empty() }
+
+fn Note.is_code(n: Note) -> bool { !n.place.is_empty() || n.is_comment() }
 
 /// How wide the window for it is, which is more for code.
 pub fn Note.width(n: Note) -> u64 { if n.is_code() { 110 } else { NOTE_W } }
@@ -167,7 +172,7 @@ pub fn App.note_room(app: App, n: Note) -> u64 {
 
 fn App.submit_note(mut app: App, move n: Note) -> Act {
     if !n.place.is_empty() { return app.send_suggestion(move n, false) }
-    if !n.own.is_empty() { return app.send_change(move n) }
+    if n.is_comment() { return app.send_change(move n) }
     if n.title.trim().is_empty() {
         if n.about().is_empty() { return app.say("Cancelled: nothing typed") }
         n.in_body = false
@@ -198,7 +203,7 @@ fn App.close_note(mut app: App, move n: Note) -> Act {
         app.suggestion = if same { Note {} } else { n }
         return if same { .None } else { app.say("What you wrote is kept: e on the same lines goes on with it") }
     }
-    if !n.own.is_empty() {
+    if n.is_comment() {
         if n.body == n.was { return .None }
         app.suggestion = n
         return app.say("What you wrote is kept: e on the same comment goes on with it")
@@ -222,7 +227,7 @@ fn App.on_note(mut app: App, now: Note, code: u32, ctrl: bool) -> Act {
     if (ctrl && (code == 's' || enter)) || (enter && !n.in_body) { return app.submit_note(move n) }
     if code == terminal.KEY_ESCAPE { return app.close_note(move n) }
     if code == KEEP || (ctrl && code == 'k' && !n.place.is_empty()) { return app.send_suggestion(move n, true) }
-    let has_title: bool = n.own.is_empty()
+    let has_title: bool = !n.is_comment()
     let leaves_body: bool = code == terminal.KEY_UP && n.in_body && !n.move_row(false, app.note_room(now))
     let enters_body: bool = code == terminal.KEY_DOWN && !n.in_body
     if has_title && (code == terminal.KEY_TAB || leaves_body || enters_body) {

@@ -61,9 +61,9 @@ fn App.text_of_line(app: App, i: u64) -> str {
     text
 }
 
-/// The letter with the cursor, counted in bytes, if it is on code of a request.
+/// The letter with the cursor, counted in bytes, if the cursor is on code.
 pub fn App.letter_here(app: App) -> Option<u64> {
-    if !app.reads_request() || app.spot >= app.diff.len() || !is_code_line(app.diff[app.spot]) { return .None }
+    if !app.reads_code() || app.spot >= app.diff.len() || !is_code_line(app.diff[app.spot]) { return .None }
     let text: str = app.text_of_line(app.spot)
     if text.is_empty() { .None } else { .Some(text.floor_char_boundary(std.num.min<u64>(app.column, text.len() - 1))) }
 }

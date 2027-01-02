@@ -330,7 +330,7 @@ fn App.settle_thread(mut app: App) -> Act {
         return app.say("x resolves a comment: go to one first. v selects lines, and r comments on them")
     }
     if t.mine {
-        let n: u64 = app.diff[app.spot].at - if app.threads_of == r.number { app.threads.len() } else { 0 }
+        let n: u64 = app.draft_here(r)
         let own: Vec<Draft> = app.drafts_of(r)
         app.drafts.retain({ d => d.page != r.page })
         for i in 0..own.len() { if i != n { app.drafts.push(own[i].clone()) } }
@@ -370,7 +370,11 @@ fn App.settle_thread(mut app: App) -> Act {
 fn App.change_own(mut app: App, deletes: bool) -> Act {
     let .Some(r) = app.request_here() else { return .None }
     let .Some(t) = app.thread_here(r) else { return app.say("Go to one of your comments first") }
-    if t.mine { return app.say("This is not sent yet. x drops it") }
+    if t.mine {
+        if deletes { return app.say("This is not sent yet. x drops it") }
+        let d: Draft = app.drafts_of(r)[app.draft_here(r)].clone()
+        return app.open_change(Note { kept: d.record(), body: d.text.clone(), was: d.text.clone() })
+    }
     let .Some(c) = t.own() else {
         return app.say("Only your own comments can be changed here. For the text of a review, O opens the browser")
     }
@@ -386,11 +390,20 @@ fn App.change_own(mut app: App, deletes: bool) -> Act {
         )
     }
     let own: Vec<str> = r.send_args(if r.site == .Gitlab { "PUT" } else { "PATCH" }, c.own)
+    app.open_change(Note { own, body: c.raw.clone(), was: c.raw.clone() })
+}
+
+/// Opens a comment to change it, as it was left if that was not saved.
+fn App.open_change(mut app: App, n: Note) -> Act {
     let old: Note = app.suggestion.clone()
-    app.modal = .Note {n: if old.own == own && old.was == c.raw { old } else {
-        Note { own, body: c.raw.clone(), was: c.raw.clone(), at: c.raw.len(), in_body: true }
-    }}
+    let same: bool = old.is_comment() && old.own == n.own && old.kept == n.kept && old.was == n.was
+    app.modal = .Note { n: if same { old } else { Note { at: n.body.len(), in_body: true, ..n.clone() } } }
     .None
+}
+
+/// Which of the comments that are not sent yet has the cursor.
+fn App.draft_here(app: App, r: Request) -> u64 {
+    app.diff[app.spot].at - if app.threads_of == r.number { app.threads.len() } else { 0 }
 }
 
 fn App.send_change(mut app: App, move n: Note) -> Act {
@@ -402,6 +415,16 @@ fn App.send_change(mut app: App, move n: Note) -> Act {
         } else {
             "It is still the same"
         })
+    }
+    if !n.kept.is_empty() {
+        let .Some(i) = app.drafts.find_index({ d => d.record() == n.kept }) else {
+            app.modal = .Note { n }
+            return app.say("It is not there any more: it was sent or dropped meanwhile")
+        }
+        app.drafts[i].text = n.body.clone()
+        app.suggestion = Note {}
+        app.message = "Changed. It is still not sent"
+        return .Refresh
     }
     let args: Vec<str> = with_body(n.own, n.body)
     app.suggestion = n
@@ -439,9 +462,20 @@ fn App.review(mut app: App, r: Request) -> Act {
         Choice.new("Comment", about, .Ask { ask: .Opinion }),
         Choice.new("Approve", "it can be merged as it is", app.send_review("APPROVE", "")),
         Choice.new("Needs changes", "say what has to change first", .Ask { ask: .Changes }),
+        Choice.new("Ask someone", "to review it", .AskPeople { r: r.clone() }),
     ]
     app.about = ["Comment on ${r.name()}"]
     app.offer("Review ${r.name()}$with", move all)
+}
+
+/// Lets the user choose who should review a request, once the server has said who can.
+pub fn App.offer_people(mut app: App, r: Request, people: Vec<Reviewer>) -> Act {
+    if people.is_empty() { return app.say("Nobody else can review ${r.name()}") }
+    app.offer("Who should review ${r.name()}?", people.map({ p =>
+        Choice.new(clean(p.name), if p.asked { "asked already" } else { clean(p.about) }, .Send { what: Sending {
+            steps: [r.ask_args(p.name)], done: "${clean(p.name)} is asked to review ${r.name()}", keeps: true,
+        } })
+    }))
 }
 
 /// Says to GitLab that this request needs changes. What it refuses is in an answer that looks fine otherwise.
