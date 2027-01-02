@@ -53,7 +53,7 @@ fn upgrade() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.L
     0
 }
 
-/// When GitHub was asked, and the version that was shown last.
+/// When GitHub was asked, and the newest version that it is known to have.
 fn news_path() -> str needs { std.sys.Env } { own_path("XDG_STATE_HOME", ".local/state", "update") }
 
 fn now_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
@@ -75,11 +75,14 @@ fn Background.ask_for_news(
     mut b: Background,
     app: App,
 ) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    if !app.update_check || now_seconds() < last_news().0 + DAY { return }
+    if !app.update_check { return }
+    let (asked, known): (i64, str) = last_news()
+    // Until the user upgrades, every start shows the window again.
+    if now_seconds() < asked + DAY && !is_newer(known, VERSION) { return }
     if started(release_command()) is .Ok(child) { b.news.push(move child) }
 }
 
-/// Opens the window about a new version, once for each, when nobody is typing.
+/// Opens the window about a new version, once at each start, when nobody is typing.
 fn Background.take_news(
     mut b: Background,
     mut app: App,
@@ -89,18 +92,17 @@ fn Background.take_news(
     if !b.news.is_empty() {
         let ended: bool = try { b.news[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
         if !ended { return }
-        let shown: str = last_news().1
+        let known: str = last_news().1
         for child in move std.mem.take(mut b.news) {
-            if parse_release(or_empty(answer_of(move child))) is .Some(n) && is_newer(n.version, VERSION) &&
-                n.version != shown {
+            if parse_release(or_empty(answer_of(move child))) is .Some(n) && is_newer(n.version, VERSION) {
+                known = n.version.clone()
                 app.news = .Some(with_way(n))
             }
         }
-        save_news(shown)
+        save_news(known)
     }
     if now < quiet_at || !(app.modal is .None) { return }
     if app.news is .Some(n) {
-        save_news(n.version)
         app.modal = .News { n: n.clone() }
         app.news = .None
     }

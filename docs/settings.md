@@ -10,7 +10,7 @@ update_check = "on"            # "off" never asks GitHub for a new version
 reviews = "all"                # the requests to list: "all", "yours" or "to review"
 ```
 
-With `update_check` on, gitseeker asks GitHub once a day, when it starts, whether there is a new version, and shows once what is new and how to get it. It sends nothing about you or your repositories.
+With `update_check` on, gitseeker asks GitHub once a day, when it starts, whether there is a new version, and shows what is new and how to get it. The window comes back at every start until you upgrade. It sends nothing about you or your repositories.
 
 gitseeker changes only the values, so your comments stay, and the file can be a link into your dotfiles. An edit counts from the next start.
 
