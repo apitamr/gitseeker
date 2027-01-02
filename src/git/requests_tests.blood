@@ -4,6 +4,7 @@ test "pull requests: what the checks come to, and what has to be read first" {
     let line: str = "12\u{0}Add \u{1b}[31ma thing\u{0}app/bot\u{0}feat/x\u{0}false\u{0}REVIEW_REQUIRED\u{0}https://github.com/a/b/pull/12\u{0}CHECKS\u{0}Why\u{1}\u{1}Because\n"
     let v: Vec<Request> = parse_requests(
         "${line.replace("CHECKS", "SUCCESS lint\u{1}SKIPPED deploy\u{1}FAILURE test (mac)\u{1}PENDING build")}${line.replace("CHECKS", "SUCCESS a\u{1}PENDING b")}${line.replace("CHECKS", "SUCCESS a\u{1}NEUTRAL b")}${line.replace("CHECKS", "")}",
+        .Github,
     )
     assert v.len() == 4 && v[0].author == "bot" && v[0].checks.len() == 3
     assert v[0].state() == .Some(.Failed) && v[1].state() == .Some(.Waiting) && v[2].state() == .Some(.Passed)
@@ -15,7 +16,21 @@ test "pull requests: what the checks come to, and what has to be read first" {
 }
 
 test "pull requests: an answer that is not one gives none" {
-    assert parse_requests("").is_empty() && parse_requests("no such thing\n").is_empty()
-    assert parse_requests("x\u{0}t\u{0}a\u{0}b\u{0}false\u{0}\u{0}https://x\u{0}\u{0}\n").is_empty()
-    assert parse_requests("1\u{0}t\u{0}a\u{0}b\u{0}false\u{0}\u{0}file:///x\u{0}\u{0}\n").is_empty()
+    assert parse_requests("", .Github).is_empty() && parse_requests("no such thing\n", .Github).is_empty()
+    assert parse_requests("x\u{0}t\u{0}a\u{0}b\u{0}false\u{0}\u{0}https://x\u{0}\u{0}\n", .Github).is_empty()
+    assert parse_requests("1\u{0}t\u{0}a\u{0}b\u{0}false\u{0}\u{0}file:///x\u{0}\u{0}\n", .Github).is_empty()
+}
+
+test "merge requests: GitLab has its own states, and says why it does not answer" {
+    let v: Vec<Request> = parse_requests(
+        "5\u{0}Add it\u{0}ada\u{0}x\u{0}true\u{0}APPROVED\u{0}https://git.a.org/b/-/merge_requests/5\u{0}SUCCESS lint\u{1}MANUAL deploy\u{1}RUNNING test\u{0}\n",
+        .Gitlab,
+    )
+    assert v[0].state() == .Some(.Waiting) && v[0].checks.len() == 2
+    assert v[0].lines()[0].text == "!5 Add it" && v[0].lines()[1].text == "ada wants to merge x, a draft, approved"
+    assert host_and_path("https://git.a.org:8443/b/c/d") == .Some(("git.a.org:8443", "b/c/d"))
+    let page: str = "https://git.a.org/b/c"
+    assert gitlab_problem(page, "--jq error: error: no such project").ends_with("glab auth login --hostname git.a.org")
+    assert gitlab_problem(page, "glab: Field 'x' doesn't exist") == "git.a.org says: Field 'x' doesn't exist"
+    assert gitlab_problem(page, "env: glab: No such file or directory").is_empty()
 }

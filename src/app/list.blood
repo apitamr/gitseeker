@@ -18,7 +18,7 @@ fn App.searchable_text(app: App, kind: Kind, i: u64) -> str {
         .Server => "${app.servers[i].name} ${app.servers[i].shown()}",
         .Request => {
             let r: Request = app.requests[i].clone()
-            "#${r.number} ${r.title} ${r.author} ${r.branch}"
+            "${r.name()} ${r.title} ${r.author} ${r.branch}"
         },
         .Heading | .Folder => "",
     }
@@ -90,7 +90,8 @@ pub fn App.rebuild(mut app: App, key: str) {
         },
         .Branches => {
             app.add_group(.Branch, "Branches", 0, app.branches.len())
-            app.add_group(.Request, "Pull requests", 0, app.requests.len())
+            let merges: bool = !app.requests.is_empty() && app.requests[0].site == .Gitlab
+            app.add_group(.Request, if merges { "Merge requests" } else { "Pull requests" }, 0, app.requests.len())
             app.add_group(.Remote, "On the server", 0, app.remotes.len())
             app.add_group(.Worktree, "Worktrees", 0, app.worktrees.len())
             app.add_group(.Submodule, "Submodules", 0, app.submodules.len())

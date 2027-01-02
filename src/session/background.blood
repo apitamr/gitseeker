@@ -38,6 +38,8 @@ struct Background {
     // What the server says of its pull requests, as it was last, and when to ask again.
     requests: Vec<std.sys.IoChild> = [],
     requests_said: str = "",
+    requests_site: Site = Site.Github,
+    requests_page: str = "",
     requests_at: u64 = 0,
 }
 
@@ -152,12 +154,26 @@ fn Background.follows_requests(b: Background, app: App) -> bool {
     app.view == .Branches && b.requests.is_empty() && !app.servers.is_empty()
 }
 
+/// `gh` finds the project by itself, also through a name that only ssh knows.
+fn Background.ask_for_requests(mut b: Background, app: App) needs { std.sys.Process, std.sys.Fs } {
+    let page: str = web_page(git_trimmed(app.root, ["remote", "get-url", app.server()])) ?? ""
+    let site: Site = site_of(app.root, page)
+    b.requests_site = site
+    b.requests_page = page.clone()
+    let cmd: std.sys.Command = match site {
+        .Github => request_command(app.root),
+        .Gitlab => gitlab_command(app.root, page) ?? return,
+        .Bitbucket => return,
+    }
+    if started(cmd) is .Ok(child) { b.requests.push(move child) }
+}
+
 /// Asks for the pull requests while the branches are looked at. True if they are others than before.
-fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool needs { std.sys.Process } {
+fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool needs { std.sys.Process, std.sys.Fs } {
     if b.requests.is_empty() {
         if b.follows_requests(app) && now >= b.requests_at {
             b.requests_at = now + FETCH_NS
-            if started(request_command(app.root)) is .Ok(child) { b.requests.push(move child) }
+            b.ask_for_requests(app)
         }
         return false
     }
@@ -167,10 +183,12 @@ fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool n
     for child in move std.mem.take(mut b.requests) { answer = answer_of(move child) }
     match answer {
         .Ok(said) => {
-            if said == b.requests_said { return false }
+            let first: bool = app.requests_from is .None
+            app.requests_from = .Some(b.requests_site)
+            if said == b.requests_said { return first }
             // The selected one may be gone now.
             let key: str = app.selected_key()
-            app.requests = parse_requests(said)
+            app.requests = parse_requests(said, b.requests_site)
             b.requests_said = said
             app.rebuild(key)
             true
@@ -178,7 +196,12 @@ fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool n
         // No `gh`, no network, or not a server it knows.
         .Err(e) => {
             b.requests_at = now + REST_NS
-            if e.contains("gh auth login") { app.message = "To see pull requests here, run gh auth login" }
+            if b.requests_site == .Gitlab {
+                let problem: str = gitlab_problem(b.requests_page, e)
+                if !problem.is_empty() { app.message = problem }
+            } else if e.contains("gh auth login") {
+                app.message = "To see pull requests here, run gh auth login"
+            }
             false
         },
     }
