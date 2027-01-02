@@ -23,7 +23,7 @@
 - **Stage a file, a folder, a change or a single line.** The circle fills as you stage: `○`, `◐`, `●`.
 - **Settle conflicts** with ours, the result and theirs beside each other.
 - **A history you can read:** a graph of branches and merges with their names, the history of a file, and who last changed each line.
-- **Pull requests:** the Branches view lists those open on GitHub, or the merge requests on GitLab, and whether their checks passed. This needs `gh` or `glab`, the commands of GitHub and GitLab, signed in.
+- **Pull requests:** the Branches view lists those open on GitHub, or the merge requests on GitLab, whether their checks passed, and their code to review. This needs `gh` or `glab`, the commands of GitHub and GitLab, signed in.
 - **Search in code:** `I` finds the commits that added or removed a text, and opens each at that place.
 - **Edit commits you have not pushed:** change the message, squash, drop, reorder, add what you forgot, take changes out, correct the author, or stop at one to change its files.
 - **Select several** files, commits or branches with `x`, and work on them together. `D` cleans up all merged branches.
@@ -115,7 +115,7 @@ gitseeker PATH
 | Servers | in `3` branches: `e` address, `r` rename, `d` remove; `@` adds one from anywhere |
 | Worktrees, submodules | in `3` branches: `enter` open, `esc` back; worktree: `d` remove; submodule: `u` get or update |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it. `/` also searches a long list to choose from |
-| Pull and merge requests | In the Branches view: `space` check out, `O` open in the browser. ✓ all checks passed, ✗ one failed, ● one still runs; the right side says which |
+| Pull and merge requests | In the Branches view: `l` read the code, `space` check out, `r` comment, approve or ask for changes; in the code `j` `k` go to a line, `h` `l` to the old or new side, `v` selects lines and `r` comments on them; `O` open in the browser. ✓ all checks passed, ✗ one failed, ● one still runs; the right side says which |
 | Search in code | `I` from anywhere: you type a part of a line, and get the commits that added or removed it, whatever the case, each open at that place; `esc` goes back |
 | Anywhere | `z` undo, `$` the git commands behind what you did, to copy, `L` lost commits, `F` find the commit that broke something (bisect; `X` ends it), `m` continue and `X` cancel a merge or rebase, `p` pull, `P` push, `f` fetch, `y` copy the path, hash or name of what is selected, `V` choose the theme, `R` refresh, `?` or `ctrl-p` commands, `q` quit |
 

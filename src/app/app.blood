@@ -29,6 +29,8 @@ pub enum Act {
     Ignore { lines: Vec<str>, alone: bool },
     Stage { pick: Pick },
     Foreground { args: Vec<str> },
+    /// Sends `text` to the server of a request, or only the answer that `args` has.
+    Send { args: Vec<str>, text: str },
     /// Starts a rebase that stops at this commit, to change it.
     StopAt { c: Commit },
     /// A command of the user, for a shell. With `wait`, what it prints stays until enter is pressed.
@@ -67,6 +69,8 @@ pub enum Ask {
     Theme,
     Author,
     CoAuthor,
+    Remark,
+    Changes,
     Code,
     Seek,
     Find,
@@ -172,6 +176,8 @@ pub struct App {
     requests: Vec<Request> = [],
     /// Who said so, if anybody did.
     requests_from: Option<Site> = Option<Site>.None,
+    /// A comment that the server did not take.
+    unsent: str = "",
     // The folders to go back to with esc, the last one first.
     came_from: Vec<str> = [],
     view: View = View.Work,
@@ -229,6 +235,10 @@ pub struct App {
     by_line: bool = false,
     line: u64 = 0,
     cursor_lines: Vec<u64> = [],
+    // The line of the cursor in a pull request, where its selection started, and whether it is on the old side.
+    spot: u64 = 0,
+    anchor: Option<u64> = Option<u64>.None,
+    on_old: bool = false,
     // The lines in `diff` that are selected to take them out of a commit together.
     picked: Vec<u64> = [],
     // Where the line cursor goes after the next reload.
@@ -266,7 +276,8 @@ fn App.confirm(mut app: App, question: str, move act: Act) -> Act {
 }
 
 fn App.ask(mut app: App, ask: Ask) -> Act {
-    app.modal = .Input { ask, text: "" }
+    // One that could not be sent is there again.
+    app.modal = .Input { ask, text: if ask == .Remark || ask == .Changes { app.unsent.clone() } else { "" } }
     .None
 }
 

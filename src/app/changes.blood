@@ -7,8 +7,14 @@ fn App.go_to_change(mut app: App, forward: bool) -> Act {
     if !app.in_diff {
         app.in_diff = true
         app.by_line = false
+        app.start_reading()
+        if app.reads_request() && app.change < app.own_changes() {
+            let n: u64 = if app.scroll == 0 { 0 } else { app.change }
+            app.read_change(n)
+        }
         return .None
     }
+    if app.reads_request() { return app.read_next_change(forward) }
     if forward && app.change + 1 < app.own_changes() {
         app.change += 1
         return .None

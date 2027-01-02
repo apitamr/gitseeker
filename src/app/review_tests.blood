@@ -1,0 +1,92 @@
+namespace gitseeker
+
+fn request_to_review(site: Site, page: str) -> Request {
+    Request {
+        site, number: 7, title: "t", author: "ada", branch: "x", draft: false, review: "", page: page.clone(),
+        head: "h1", base: "b1", start: "s1", target: "main",
+    }
+}
+
+test "review: a comment goes to the lines that are chosen, in one file" {
+    let v: Vec<DiffLine> = parse_titled_diff(
+        "diff --git a/old.txt b/new.txt\n--- a/old.txt\n+++ b/new.txt\n@@ -3,3 +3,4 @@\n same\n-gone\n+one\n+two\n same\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-x\n+y\n",
+    )
+    let all: Vec<u64> = []
+    for i in 0..v.len() { if v[i].kind == .Add || v[i].kind == .Del { all.push(i) } }
+    assert all.len() == 5 && spot_of(v, all, false) is .None && spot_of(v, [], false) is .None
+    let .Some(new) = spot_of(v, [all[0], all[1], all[2]], false) else { assert false }
+    assert new.path == "new.txt" && new.was == "old.txt" && (new.from, new.to, new.old) == (4, 5, false)
+    let .Some(old) = spot_of(v, [all[0]], false) else { assert false }
+    assert (old.from, old.to, old.old) == (4, 4, true) && old.name() == "new.txt, old line 4"
+    let .Some(last) = spot_of(v, [all[4]], false) else { assert false }
+    assert last.path == "b" && last.was == "b" && last.to == 1
+
+    let .Some(same) = spot_of(v, [all[0] - 1, all[0], all[1]], false) else { assert false }
+    assert (same.from, same.to, same.old) == (3, 4, false)
+    let .Some(left) = spot_of(v, [all[2] + 1], true) else { assert false }
+    assert (left.to, left.beside, left.old) == (5, 6, true)
+
+    let hub: Vec<str> = request_to_review(.Github, "https://github.com/a/b/pull/7").remark_args(new) ?? []
+    assert hub[0..5] == ["gh", "api", "--hostname", "github.com", "repos/a/b/pulls/7/comments"]
+    assert hub.contains("line=5") && hub.contains("start_line=4") && hub.contains("side=RIGHT")
+    let lab: Vec<str> = request_to_review(.Gitlab, "https://git.a.org/g/s/b/-/merge_requests/7").remark_args(old) ?? []
+    assert lab[0..5] == ["glab", "api", "--hostname", "git.a.org", "projects/g%2Fs%2Fb/merge_requests/7/discussions"]
+    assert lab[6].contains("\"start_sha\":\"s1\"") && lab[6].ends_with("\"new_path\":\"new.txt\",\"old_line\":4}")
+}
+
+test "review: the cursor goes through every line of its side, selects as in vim, and is always on the screen" {
+    let app: App = app_with([])
+    app.servers = [Server { name: "origin", url: "https://github.com/a/b.git" }]
+    app.requests = [request_to_review(.Github, "https://github.com/a/b/pull/7")]
+    app.open_view(.Branches)
+    app.cursor = app.rows.find_index({ r => r.kind == .Request }) ?? 0
+    let text: str = "#7 t\nWhy\n\ndiff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,42 +1,42 @@\n"
+    for n in 0..40 { text.push(" same $n\n") }
+    text.push("-old one\n-old two\n+new one\n")
+    for n in 0..30 { text.push(" more $n\n") }
+    app.diff = parse_titled_diff(text)
+    app.own_lines = app.diff.len()
+    for style in STYLES { for cols in [70u64, 200] {
+        let grid: terminal.Grid = terminal.new_grid(cols, 20)
+        app.style = style
+        app.in_diff = false
+        app.scroll = 0
+        app.paint(mut grid)
+        let _ = app.on_event(key_event('l'))
+        let _ = app.on_event(key_event('g'))
+        let steps: u64 = 0
+        let ways: [u32; 2] = ['j', 'k']
+        for key in ways {
+            for _ in 0..90 {
+                let was: u64 = app.spot
+                let _ = app.on_event(key_event(key))
+                app.paint(mut grid)
+                let row: u64 = app.row_of_line(app.spot)
+                assert row >= app.scroll && row < app.scroll + app.page && app.cursor_lines == [app.spot]
+                if app.spot != was { steps += 1 }
+            }
+            assert app.spot == if key == 'j' { app.diff.len() - 1 } else { 0 }
+        }
+        assert steps == 2 * (app.diff.len() - 1 - if app.has_sides() { 2 } else { 0 })
+        let _ = app.on_event(key_event(']'))
+        app.paint(mut grid)
+        if app.has_sides() {
+            assert app.diff[app.spot].text == "new one"
+            let _ = app.on_event(key_event('h'))
+            app.paint(mut grid)
+        }
+        assert app.diff[app.spot].text == "old one" && app.in_diff
+        let keys: [u32; 4] = ['k', 'v', 'j', 'j']
+        for key in keys { let _ = app.on_event(key_event(key)) }
+        app.paint(mut grid)
+        assert app.cursor_lines.len() == 3
+        let _ = app.on_event(key_event('r'))
+        assert if app.modal is .Input { ask, .. } { ask == .Remark } else { false }
+        assert app.about[0] == "Comment on f, old lines 40 to 42"
+        app.modal = .None
+        let _ = app.on_event(key_event(terminal.KEY_ESCAPE))
+        assert app.in_diff && app.anchor is .None
+        let _ = app.on_event(key_event('h'))
+        assert !app.in_diff
+    } }
+}

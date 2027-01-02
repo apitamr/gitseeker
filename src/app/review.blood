@@ -1,0 +1,115 @@
+namespace gitseeker
+
+/// The lines `from` to `to` of a file, counted as they were before with `old`. `was` is the name it had then, and
+/// `beside` the number that the last line has on the other side, if it is there.
+pub struct Spot { path: str, was: str, from: u64, to: u64, old: bool, beside: u64 = 0 }
+
+/// Where the lines `heads` of a diff are, or nothing if they are in several files. With `old` it is the old side, as it
+/// is if the last one was removed. Lines of the other side do not count.
+pub fn spot_of(v: Vec<DiffLine>, heads: Vec<u64>, left: bool) -> Option<Spot> {
+    if heads.is_empty() { return .None }
+    let old: bool = left || v[heads[heads.len() - 1]].kind == .Del
+    let chosen: Vec<u64> = heads.filter({ i => v[i].kind != if old { LineKind.Add } else { LineKind.Del } })
+    if chosen.is_empty() { return .None }
+    let (first, last): (u64, u64) = (chosen[0], chosen[chosen.len() - 1])
+    let file: u64 = first
+    while file > 0 && v[file].kind != .File { file -= 1 }
+    if v[file].kind != .File { return .None }
+    for i in file + 1..last { if v[i].kind == .File { return .None } }
+    let title: str = v[file].text.clone()
+    let path: str = new_path(title)
+    let was: str = if path == title { title } else { title[2..title.len() - path.len() - 3].clone() }
+    let same: bool = v[last].kind == .Same
+    .Some(Spot {
+        path, was, old,
+        from: if old { old_no(v[first]) } else { v[first].no },
+        to: if old { old_no(v[last]) } else { v[last].no },
+        beside: if !same { 0 } else if old { v[last].no } else { v[last].other },
+    })
+}
+
+fn old_no(l: DiffLine) -> u64 { if l.kind == .Same { l.other } else { l.no } }
+
+fn Spot.name(s: Spot) -> str {
+    let lines: str = if s.from == s.to { "line ${s.to}" } else { "lines ${s.from} to ${s.to}" }
+    "${clean(s.path)}, ${if s.old { "old " } else { "" }}$lines"
+}
+
+fn json_text(s: str) -> str { s.replace("\\", "\\\\").replace("\"", "\\\"") }
+
+/// What `gh` or `glab` needs to send something to `what` of this request.
+fn Request.send_args(r: Request, what: str) -> Option<Vec<str>> {
+    let .Some(at) = host_and_path(r.page) else { return .None }
+    let gitlab: bool = r.site == .Gitlab
+    let .Some(project) = halves(at.1, if gitlab { "/-/" } else { "/pull/" }) else { return .None }
+    let path: str = if gitlab {
+        "projects/${project.0.replace("/", "%2F")}/merge_requests/${r.number}/$what"
+    } else {
+        "repos/${project.0}/pulls/${r.number}/$what"
+    }
+    .Some([if gitlab { "glab" } else { "gh" }, "api", "--hostname", at.0.clone(), path])
+}
+
+/// For a comment on these lines, still without its text.
+pub fn Request.remark_args(r: Request, s: Spot) -> Option<Vec<str>> {
+    if r.site == .Gitlab {
+        let .Some(args) = r.send_args("discussions") else { return .None }
+        let (here, there): (str, str) = if s.old { ("old_line", "new_line") } else { ("new_line", "old_line") }
+        // GitLab wants both numbers of a line that did not change.
+        let line: str = if s.beside > 0 { "\"$here\":${s.to},\"$there\":${s.beside}" } else { "\"$here\":${s.to}" }
+        append(mut args, [
+            "-F",
+            "position={\"position_type\":\"text\",\"base_sha\":\"${r.base}\",\"start_sha\":\"${r.start}\",\"head_sha\":\"${r.head}\",\"old_path\":\"${json_text(s.was)}\",\"new_path\":\"${json_text(s.path)}\",$line}",
+        ])
+        return .Some(args)
+    }
+    let .Some(args) = r.send_args("comments") else { return .None }
+    let side: str = if s.old { "LEFT" } else { "RIGHT" }
+    append(mut args, ["-f", "commit_id=${r.head}", "-f", "path=${s.path}", "-F", "line=${s.to}", "-f", "side=$side"])
+    if s.from < s.to { append(mut args, ["-F", "start_line=${s.from}", "-f", "start_side=$side"]) }
+    .Some(args)
+}
+
+fn App.comment_here(mut app: App, r: Request) -> Act {
+    let .Some(s) = spot_of(app.diff, app.read_code(), app.has_sides() && app.on_old) else {
+        return app.say("One comment can only be on lines of one file. esc lets go of them")
+    }
+    // shortcut: GitLab wants a code for each end of a range; add it if several lines are missed there.
+    if r.site == .Gitlab && s.from < s.to {
+        return app.say("On GitLab a comment is on one line. esc lets go of the others")
+    }
+    let .Some(args) = r.remark_args(s) else { return app.say("gitseeker does not know the address of this request") }
+    app.about = ["Comment on ${s.name()}"]
+    append(mut app.about, args)
+    app.ask(.Remark)
+}
+
+fn App.review(mut app: App, r: Request) -> Act {
+    if app.reads_request() && !app.read_code().is_empty() { return app.comment_here(r) }
+    let gitlab: bool = r.site == .Gitlab
+    let .Some(args) = r.send_args(if gitlab { "notes" } else { "reviews" }) else {
+        return app.say("gitseeker does not know the address of this request")
+    }
+    let approve: Vec<str> = if gitlab {
+        append_all(r.send_args("approve") ?? [], ["-f", "sha=${r.head}"])
+    } else {
+        append_all(args, ["-f", "commit_id=${r.head}", "-f", "event=APPROVE"])
+    }
+    let all: Vec<Choice> = [
+        Choice.new("Comment", "on all of it. For a line, press l and go to it", .Ask { ask: .Remark }),
+        Choice.new("Approve", "it can be merged as it is", .Send { args: approve, text: "" }),
+    ]
+    app.about = ["Comment on ${r.name()}"]
+    append(
+        mut app.about,
+        if gitlab { args } else { append_all(args, ["-f", "commit_id=${r.head}", "-f", "event=COMMENT"]) },
+    )
+    if !gitlab { all.push(Choice.new("Needs changes", "say what has to change first", .Ask { ask: .Changes })) }
+    app.offer("Review ${r.name()}", move all)
+}
+
+fn append_all(v: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = v.clone()
+    append(mut all, more.clone())
+    all
+}

@@ -27,7 +27,9 @@ pub fn App.in_line_mode(app: App) -> bool {
 }
 
 /// Whether the line can be used on its own: staged, or taken from a commit.
-pub fn App.can_pick(app: App, i: u64) -> bool { app.diff[i].owner is .Some(_) || app.shows_commit() }
+pub fn App.can_pick(app: App, i: u64) -> bool {
+    app.diff[i].owner is .Some(_) || app.shows_commit()
+}
 
 fn App.shows_commit(app: App) -> bool {
     app.cursor < app.rows.len() && app.rows[app.cursor].kind == .Commit && !app.in_blame() && app.base is .None
@@ -53,7 +55,9 @@ pub fn App.is_picked(app: App, i: u64) -> bool { !app.picked.is_empty() && app.p
 
 /// Selects the change or the line, or lets go of it, and goes on to the next one.
 fn App.pick_part(mut app: App) -> Act {
-    if !app.shows_commit() { return app.say("x selects changes of a commit. Here space stages them one by one") }
+    if !app.shows_commit() {
+        return app.say("x selects changes of a commit. Here space stages them one by one")
+    }
     if app.change >= app.own_changes() { return .None }
     let by_line: bool = app.in_line_mode()
     let heads: Vec<u64> = if by_line {

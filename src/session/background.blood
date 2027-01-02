@@ -41,6 +41,12 @@ struct Background {
     requests_site: Site = Site.Github,
     requests_page: str = "",
     requests_at: u64 = 0,
+    // The code of the selected one, and the newest commits of those that were asked for.
+    code: Vec<std.sys.IoChild> = [],
+    code_asked: Vec<str> = [],
+    // A comment on its way, and its text.
+    sending: Vec<std.sys.IoChild> = [],
+    sent: str = "",
 }
 
 fn online_kind(args: Vec<str>) -> Online { match args[0] { "pull" => .Pulling, "push" => .Pushing, _ => .Fetching } }
@@ -207,6 +213,87 @@ fn Background.take_requests(mut b: Background, mut app: App, now: u64) -> bool n
     }
 }
 
+fn Background.wants_code(b: Background, app: App) -> bool {
+    if !b.code.is_empty() { return false }
+    if app.request_here() is .Some(r) { !r.head.is_empty() && !b.code_asked.contains(r.head) } else { false }
+}
+
+/// Gets the code of the selected request once the keys rest on it. True if it has come.
+fn Background.take_code(mut b: Background, mut app: App, now: u64, quiet_at: u64) -> bool needs { std.sys.Process } {
+    if b.code.is_empty() {
+        if now < quiet_at || !b.wants_code(app) { return false }
+        let .Some(r) = app.request_here() else { return false }
+        b.code_asked.push(r.head.clone())
+        if r.commits(app.root) is .Some(_) { return false }
+        if spawn_git(app.root, r.fetch_args(app.server_of(r))) is .Ok(child) { b.code.push(move child) }
+        return false
+    }
+    let ended: bool = try { b.code[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended { return false }
+    for child in move std.mem.take(mut b.code) {
+        let error: str = finish_git(move child)
+        if !error.is_empty() { app.message = "The code of this request did not come: $error" }
+    }
+    true
+}
+
+/// `gh` and `glab` know the account. What is sent is public at once, so only a key of the user comes here.
+fn Background.send(mut b: Background, mut app: App, args: Vec<str>, text: str) needs { std.sys.Process } {
+    if !b.sending.is_empty() {
+        app.unsent = text.clone()
+        app.message = "The one before is still on its way. Press r again in a moment"
+        return
+    }
+    let cmd: std.sys.Command = std.sys.command("env")
+    cmd.cwd = app.root.clone()
+    cmd.args = ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GLAB_NO_PROMPT=1", "GLAB_CHECK_UPDATE=false"]
+    append(mut cmd.args, args.clone())
+    append(mut cmd.args, if text.is_empty() { ["--method", "POST"] } else { ["--method", "POST", "-f", "body=$text"] })
+    match started(cmd) {
+        .Ok(child) => {
+            b.sending.push(move child)
+            b.sent = text.clone()
+            app.message = "Sending ..."
+        },
+        .Err(e) => {
+            app.unsent = text.clone()
+            app.message = "Not sent: $e"
+        },
+    }
+}
+
+/// What a server says when it does not take a comment. `gh` has the reason only in the answer itself.
+pub fn refusal(out: str, error: str) -> str {
+    if out.contains("approve your own pull request") { return "GitHub does not let you approve your own pull request" }
+    if out.contains("request changes on your own") { return "GitHub does not let you ask yourself for changes" }
+    if out.contains("must be part of the") {
+        return "GitHub only takes comments on lines near a change, and not across a gap"
+    }
+    let lines: Vec<str> = error.lines().map({ l => clean(l.trim()) }).filter({ l => !l.is_empty() })
+    if lines.is_empty() { "the server does not say why" } else { std.text.join(lines, " ") }
+}
+
+fn Background.take_sent(mut b: Background, mut app: App) needs { std.sys.Process } {
+    if b.sending.is_empty() { return }
+    let ended: bool = try { b.sending[0].wait_within(1_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+    if !ended { return }
+    for child in move std.mem.take(mut b.sending) {
+        let wrong: str = try {
+            let o: std.sys.Output = child.close()?
+            if o.status is .Code { code: 0 } { "" } else { refusal(o.stdout, o.stderr) }
+        } catch { std.sys.IoError { path, kind } => "$path: $kind" }
+        if wrong.is_empty() {
+            app.unsent = ""
+            app.picked = []
+            app.message = "Sent. O shows it in the browser"
+            b.requests_at = 0
+        } else {
+            app.unsent = b.sent.clone()
+            app.message = "Not sent: $wrong"
+        }
+    }
+}
+
 fn Background.count_lines(mut b: Background, root: str) needs { std.sys.Process } {
     b.stop_counting()
     if started(git_command(root, stats_args())) is .Ok(child) { b.counting.push(move child) }
@@ -298,6 +385,8 @@ fn Background.tick(
     b.take_found(mut app, now)
     let marks: bool = b.try_merges(app)
     if b.take_requests(mut app, now) { marks = true }
+    if b.take_code(mut app, now, quiet_at) { marks = true }
+    b.take_sent(mut app)
     b.fetch_if_due(mut app, now, quiet_at)
     if marks || b.child.is_empty() { return marks }
     app.spinner = now / SPIN_NS
@@ -319,8 +408,14 @@ fn Background.wake(b: Background, app: App, now: u64, quiet_at: u64) -> u64 {
     if !b.counting.is_empty() { at = std.num.min<u64>(at, now + COUNT_AGAIN_NS) }
     if b.has_merges_to_try(app) { return now }
     if b.follows_requests(app) { at = std.num.min<u64>(at, std.num.max<u64>(b.requests_at, now)) }
+    if b.wants_code(app) { at = std.num.min<u64>(at, std.num.max<u64>(quiet_at, now)) }
     let searching: bool = !b.search.is_empty() && app.log.commits.len() < app.commit_limit
-    if searching || !b.trying.is_empty() || !b.requests.is_empty() { std.num.min<u64>(at, now + FOUND_NS) } else { at }
+    if searching || !b.trying.is_empty() || !b.requests.is_empty() || !b.code.is_empty() ||
+        !b.sending.is_empty() {
+        std.num.min<u64>(at, now + FOUND_NS)
+    } else {
+        at
+    }
 }
 
 fn Background.wait(mut b: Background) {
@@ -330,13 +425,15 @@ fn Background.wait(mut b: Background) {
 
 /// Lets git go on without gitseeker: stopping it halfway could leave locks behind.
 fn Background.leave(move b: Background) needs { std.sys.Process } {
-    let Background { child: online, counting, status, search, trying, requests, .. } = move b
+    let Background { child: online, counting, status, search, trying, requests, code, sending, .. } = move b
     for child in move status { child.abort() }
     for child in move search { child.abort() }
     for child in move counting { child.abort() }
     for child in move requests { child.abort() }
     // These clean up after themselves.
     for child in move trying { online.push(move child) }
+    for child in move code { online.push(move child) }
+    for child in move sending { online.push(move child) }
     for child in move online {
         match std.sys.IoChild.detach(move child) {
             .Ok(_) => (),

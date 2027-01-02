@@ -87,6 +87,24 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
         )
         return keys
     }
+    if app.reads_request() {
+        let n: u64 = app.read_code().len()
+        let what: str = if n == 0 {
+            "review"
+        } else if n == 1 {
+            "comment on this line"
+        } else {
+            "comment on ${plural(n, "line")}"
+        }
+        let left: bool = app.has_sides() && !app.on_old
+        return [
+            hint("r", what, 'r'),
+            if app.anchor is .Some(_) { hint("esc", "let go", terminal.KEY_ESCAPE) } else { hint("v", "select", 'v') },
+            hint("j", "down", 'j'),
+            hint("]", "next change", ']'),
+            hint("h", if left { "old side" } else { "back" }, 'h'),
+        ]
+    }
     if app.in_line_mode() {
         if app.shows_commit() {
             let n: u64 = app.picked.len()
@@ -255,7 +273,12 @@ fn App.item_hints(app: App) -> Vec<Hint> {
                 '@',
             ),
         ],
-        .Request => [hint("space", "check out", ' '), hint("O", "browser", 'O'), hint("l", "read", 'l')],
+        .Request => [
+            hint("space", "check out", ' '),
+            hint("O", "browser", 'O'),
+            hint("l", "read", 'l'),
+            hint("r", "review", 'r'),
+        ],
         .Submodule => [
             hint("enter", "open", terminal.KEY_ENTER),
             hint("l", "its commits", 'l'),
@@ -467,6 +490,18 @@ fn App.paint_modal(mut app: App, mut grid: terminal.Grid) {
             "Which code? You get the commits that added or removed it",
             text,
             "a name, or a part of a line",
+        ),
+        .Input { ask: .Remark, text } => app.paint_input(
+            mut grid,
+            app.about[0],
+            text,
+            "enter sends it, and others can read it",
+        ),
+        .Input { ask: .Changes, text } => app.paint_input(
+            mut grid,
+            "What has to change?",
+            text,
+            "enter sends it, and others can read it",
         ),
         .Input { ask: .CoAuthor, text } => app.paint_input(
             mut grid,

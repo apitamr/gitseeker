@@ -82,6 +82,10 @@ fn App.paint_mark(mut app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64)
 }
 
 fn App.paint_cursor(app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64) {
+    if app.reads_request() {
+        if app.first_row(i) == app.spot { let _ = put(mut grid, x, y, x + 1, "▌", fg(app.theme.accent)) }
+        return
+    }
     let .Some(n) = app.change_at(i) else { return }
     if app.in_diff && n == app.change && (app.cursor_lines.is_empty() || app.is_under_cursor(i)) &&
             n < app.own_changes() {
@@ -89,10 +93,10 @@ fn App.paint_cursor(app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64) {
     }
 }
 
-fn App.paint_file_line(app: App, mut grid: terminal.Grid, l: DiffLine, r: Rect, y: u64, own: bool) {
+fn App.paint_file_line(app: App, mut grid: terminal.Grid, l: DiffLine, r: Rect, y: u64, own: bool, band: u32) {
     let theme: Theme = app.theme.clone()
     let (x, end) = (r.x + 2, r.end() - 2)
-    fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, theme.raised)
+    fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, band)
     if own { let _ = put(mut grid, r.x, y, end, "▌", fg(theme.accent)) }
     let path: str = new_path(l.text)
     let (tag, color) = badge(theme, path)
@@ -114,7 +118,7 @@ fn App.paint_code_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y
         .Del => ("-", theme.red, theme.del, theme.del_hot),
         _ => (" ", theme.faint, theme.card, theme.card),
     }
-    if l.kind != .Same {
+    if l.kind != .Same || app.is_under_cursor(i) {
         fill(
             mut grid,
             Rect { x: r.x, y, w: r.w - 1, h: 1 },
@@ -124,8 +128,8 @@ fn App.paint_code_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y
     app.put_number(mut grid, l, l.no, x + 5, y, tone)
     if !l.more { let _ = put(mut grid, x + 6, y, end, sign, bold(fg(tone))) }
     app.paint_code(mut grid, l, x + 8, y, end, hot)
-    let .Some(n) = app.change_at(i) else { return }
     app.paint_cursor(mut grid, i, r.x, y)
+    let .Some(n) = app.change_at(i) else { return }
     if app.has_line_marks(n) || app.changes[n].from == i { app.paint_mark(mut grid, i, r.x + 1, y) }
 }
 
@@ -138,6 +142,11 @@ fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64
     let l: DiffLine = app.diff[i].clone()
     let own: bool = i < app.own_lines
     let (x, end) = (r.x + 2, r.end() - 2)
+    let here: bool = app.reads_request() && app.is_under_cursor(i)
+    if here && !is_code_line(l) {
+        fill(mut grid, Rect { x: r.x, y, w: r.w - 1, h: 1 }, theme.select)
+        app.paint_cursor(mut grid, i, r.x, y)
+    }
     match l.kind {
         .Title => {
             let _ = put(mut grid, x, y, end, l.text, bold(fg(if own { theme.text } else { theme.muted })))
@@ -155,7 +164,7 @@ fn App.paint_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y: u64
         .Blame => app.paint_blame(mut grid, i, r, y),
         .Graph => app.paint_graph(mut grid, l.text, x, y, end),
         .Stat => app.paint_stat(mut grid, l.text, x, y, end),
-        .File => app.paint_file_line(mut grid, l, r, y, own),
+        .File => app.paint_file_line(mut grid, l, r, y, own, if here { theme.select } else { theme.raised }),
         .Same | .Add | .Del => app.paint_code_line(mut grid, i, r, y),
     }
 }
@@ -218,7 +227,7 @@ fn App.paint_code(app: App, mut grid: terminal.Grid, l: DiffLine, x: u64, y: u64
 }
 
 @derive(Copy)
-struct Pane { from: u64, to: u64, number: u64, code: u64, end: u64, mark: u64 = 0 }
+struct Pane { from: u64, to: u64, number: u64, code: u64, end: u64, mark: u64 = 0, old: bool = false }
 
 @derive(Copy)
 struct PaneColors { tone: u32, band: u32, hot: u32 }
@@ -230,9 +239,10 @@ fn App.paint_pane(app: App, mut grid: terminal.Grid, p: Pane, y: u64, l: DiffLin
 }
 
 fn App.paint_diff_pane(mut app: App, mut grid: terminal.Grid, p: Pane, y: u64, k: u64, no: u64, colors: PaneColors) {
-    let band: u32 = if app.is_under_cursor(k) || app.is_picked(k) { app.theme.select } else { colors.band }
+    let marked: bool = app.is_chosen(k, p.old)
+    let band: u32 = if marked { app.theme.select } else { colors.band }
     app.paint_pane(mut grid, p, y, app.diff[k].clone(), no, PaneColors { band, ..colors })
-    app.paint_cursor(mut grid, k, p.from, y)
+    if marked || !app.reads_request() { app.paint_cursor(mut grid, k, p.from, y) }
     let .Some(n) = app.change_at(k) else { return }
     if app.has_line_marks(n) { app.paint_mark(mut grid, k, p.mark, y) }
 }

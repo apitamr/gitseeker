@@ -163,6 +163,10 @@ fn carry_out(
             save_settings(mut app)
             return .Stay
         },
+        .Send { args, text } => {
+            b.send(mut app, args, text)
+            return .Stay
+        },
         .Foreground { args } => return give_terminal_to_git(mut app, mut b, args),
         .StopAt { c } => return stop_at(mut app, mut b, c),
         .Shell { run, wait } => {

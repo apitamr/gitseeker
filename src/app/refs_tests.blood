@@ -117,7 +117,7 @@ test "pull requests: space checks one out, and O opens its page" {
     let app: App = app_with([])
     app.branches = [Branch { current: true, name: "main", track: "" }]
     app.requests = parse_requests(
-        "7\u{0}Fix it\u{0}ada\u{0}fix\u{0}false\u{0}\u{0}https://github.com/a/b/pull/7\u{0}SUCCESS ci\u{0}\n",
+        "7\u{0}Fix it\u{0}ada\u{0}fix\u{0}false\u{0}\u{0}https://github.com/a/b/pull/7\u{0}SUCCESS ci\u{0}\u{0}h1\u{0}b1\u{0}main\u{0}\n",
         .Github,
     )
     app.open_view(.Branches)
