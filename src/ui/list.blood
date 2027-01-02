@@ -161,6 +161,11 @@ fn App.paint_heading(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: R
         x = app.put_key(mut grid, x + 2, y, end, "tab", "", terminal.KEY_TAB, 1)
     }
     if row.label == "Changes" { app.paint_progress(mut grid, x, y, end) }
+    // Else nobody could tell an empty list from one that does not work.
+    if row.label == "Branches" && app.requests.is_empty() && app.requests_from is .Some(site) {
+        let what: str = if site == .Gitlab { "no open merge requests" } else { "no open pull requests" }
+        if x + what.len() + 2 <= end { let _ = put_right(mut grid, end, y, what, fg(theme.faint)) }
+    }
 }
 
 fn App.author_color(app: App, author: str) -> u32 {
@@ -292,7 +297,7 @@ fn App.paint_row(mut app: App, mut grid: terminal.Grid, i: u64, y: u64, r: Rect)
                 (clean(p.author), app.author_color(p.author))
             }
             let stop: u64 = put_right(mut grid, end, y, who, fg(tone))
-            let x: u64 = put(mut grid, r.x + 4, y, stop - 1, "#${p.number} ", fg(theme.faint))
+            let x: u64 = put(mut grid, r.x + 4, y, stop - 1, "${p.name()} ", fg(theme.faint))
             let _ = put(mut grid, x, y, stop - 1, clean(p.title), style)
         },
         .Server => {

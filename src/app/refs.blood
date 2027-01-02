@@ -43,7 +43,11 @@ fn App.on_branch_key(mut app: App, code: u32, name: str) -> Act {
 
 fn App.on_request_key(mut app: App, code: u32, r: Request) -> Act {
     match code {
-        ' ' => .Shell { run: "gh pr checkout ${r.number}", wait: false },
+        ' ' => {
+            let tool: str = if r.site == .Gitlab { "glab mr" } else { "gh pr" }
+            // Else the screen stays empty until the server answers.
+            .Shell { run: "echo 'Checking out ${r.name()} ...'; $tool checkout ${r.number}", wait: false }
+        },
         'O' => .OpenPage { page: r.page.clone() },
         _ => .None,
     }

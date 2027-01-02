@@ -170,6 +170,8 @@ pub struct App {
     submodules: Vec<Submodule> = [],
     servers: Vec<Server> = [],
     requests: Vec<Request> = [],
+    /// Who said so, if anybody did.
+    requests_from: Option<Site> = Option<Site>.None,
     // The folders to go back to with esc, the last one first.
     came_from: Vec<str> = [],
     view: View = View.Work,

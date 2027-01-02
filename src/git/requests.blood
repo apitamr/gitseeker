@@ -5,8 +5,9 @@ pub enum CheckState { Passed, Failed, Waiting }
 
 pub struct RequestCheck { state: CheckState, name: str }
 
-/// A pull request that is open.
+/// A pull request that is open, or a merge request, as GitLab calls it.
 pub struct Request {
+    site: Site,
     number: u64,
     title: str,
     author: str,
@@ -18,7 +19,7 @@ pub struct Request {
     body: str = "",
 }
 
-/// For `gh`, which knows the server and the account. gitseeker itself never sees a password.
+/// For `gh`, which knows the server and the account, as `glab` does for GitLab. gitseeker itself never sees a password.
 /// shortcut: the newest 30, as each costs the server time; load more on scrolling if that is missed.
 const REQUEST_ARGS: [str; 8] = [
     "pr",
@@ -30,6 +31,50 @@ const REQUEST_ARGS: [str; 8] = [
     "--jq",
     ".[] | [(.number | tostring), .title, .author.login, .headRefName, (.isDraft | tostring), .reviewDecision, .url, ([.statusCheckRollup[]? | (if .state then .state elif .status != \"COMPLETED\" then \"PENDING\" else .conclusion end) + \" \" + (.name // .context)] | join(\"\\u0001\")), (.body // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\"))] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")",
 ]
+
+const GITLAB_QUERY: str = "query($$path: ID!) { project(fullPath: $$path) { mergeRequests(state: opened, first: 30) { nodes { iid title author { username } sourceBranch draft approved approvedBy(first: 1) { nodes { username } } detailedMergeStatus webUrl description headPipeline { status jobs(first: 100, retried: false) { nodes { name status allowFailure } } } } } } }"
+
+/// Makes the same of its answer as `REQUEST_ARGS` does. A job that may fail does not count, and neither do those after
+/// one that waits for somebody to start it.
+const GITLAB_FILTER: str = ".data.project // error(\"no such project\") | .mergeRequests.nodes[] | .headPipeline as $$p | [.iid, .title, .author.username, .sourceBranch, (.draft | tostring), (if .detailedMergeStatus == \"REQUESTED_CHANGES\" then \"CHANGES_REQUESTED\" elif .detailedMergeStatus == \"NOT_APPROVED\" then \"REVIEW_REQUIRED\" elif .approved and (.approvedBy.nodes | length) > 0 then \"APPROVED\" else \"\" end), .webUrl, ([$$p.jobs.nodes[]? | (if (.status == \"FAILED\" and .allowFailure) or (.status == \"CREATED\" and $$p.status == \"MANUAL\") then \"SKIPPED\" else .status end) + \" \" + .name] | if . == [] and $$p then [$$p.status + \" pipeline\"] else . end | join(\"\\u0001\")), (.description // \"\" | gsub(\"\\r\"; \"\") | gsub(\"\\n\"; \"\\u0001\"))] | map(gsub(\"[\\u0000\\n]\"; \" \")) | join(\"\\u0000\")"
+
+/// The server and the project, from the page of a project.
+pub fn host_and_path(page: str) -> Option<(str, str)> {
+    let .Some(parts) = halves(page, "://") else { return .None }
+    halves(parts.1, "/")
+}
+
+fn gitlab_command(root: str, page: str) -> Option<std.sys.Command> {
+    let .Some(at) = host_and_path(page) else { return .None }
+    let cmd: std.sys.Command = std.sys.command("env")
+    cmd.cwd = root.clone()
+    cmd.args = [
+        "GLAB_NO_PROMPT=1",
+        "GLAB_CHECK_UPDATE=false",
+        "glab",
+        "api",
+        "graphql",
+        "--hostname",
+        at.0.clone(),
+        "-f",
+        "query=$GITLAB_QUERY",
+        "-f",
+        "path=${at.1}",
+        "--jq",
+        GITLAB_FILTER,
+    ]
+    .Some(cmd)
+}
+
+/// What to say if `glab` failed. Nothing if it is not there, or there is no network.
+pub fn gitlab_problem(page: str, error: str) -> str {
+    let host: str = if host_and_path(page) is .Some(at) { at.0.clone() } else { "" }
+    if error.contains("no such project") || error.contains("Invalid token") || error.contains("401") {
+        return "To see merge requests here, run glab auth login --hostname $host"
+    }
+    for l in error.lines() { if l.starts_with("glab: ") { return "$host says: ${clean(l[6..].clone())}" } }
+    ""
+}
 
 fn request_command(root: str) -> std.sys.Command {
     let cmd: std.sys.Command = std.sys.command("env")
@@ -44,14 +89,15 @@ fn parse_check(text: str) -> Option<RequestCheck> {
     let end: u64 = text.find(" ") ?? text.len()
     let state: CheckState = match text[0..end] {
         "SUCCESS" | "NEUTRAL" => .Passed,
-        "SKIPPED" => return .None,
-        "PENDING" | "EXPECTED" => .Waiting,
+        "SKIPPED" | "MANUAL" => return .None,
+        "PENDING" | "EXPECTED" | "CREATED" | "RUNNING" | "PREPARING" | "SCHEDULED" | "WAITING_FOR_RESOURCE" |
+            "WAITING_FOR_CALLBACK" | "CANCELING" => .Waiting,
         _ => .Failed,
     }
     .Some(RequestCheck { state, name: text[end..text.len()].trim() })
 }
 
-pub fn parse_requests(out: str) -> Vec<Request> {
+pub fn parse_requests(out: str, site: Site) -> Vec<Request> {
     let v: Vec<Request> = []
     for f in records(out, 9) {
         let checks: Vec<RequestCheck> = []
@@ -59,6 +105,7 @@ pub fn parse_requests(out: str) -> Vec<Request> {
             for c in f[7].split("\u{1}") { if parse_check(c) is .Some(known) { checks.push(known.clone()) } }
         }
         v.push(Request {
+            site,
             number: std.num.parse_u64(f[0]) ?? 0,
             title: f[1].clone(),
             author: f[2].replace("app/", ""),
@@ -79,6 +126,9 @@ pub fn parse_requests(out: str) -> Vec<Request> {
     v
 }
 
+/// As its server writes it.
+fn Request.name(r: Request) -> str { if r.site == .Gitlab { "!${r.number}" } else { "#${r.number}" } }
+
 fn Request.count(r: Request, state: CheckState) -> u64 { r.checks.filter({ c => c.state == state }).len() }
 
 /// What all its checks come to. Nothing without any.
@@ -96,7 +146,7 @@ pub fn Request.lines(r: Request) -> Vec<DiffLine> {
     if r.draft { about.push(", a draft") }
     if !r.review.is_empty() { about.push(", ${r.review}") }
     let v: Vec<DiffLine> = [
-        note_line(.Title, "#${r.number} ${clean(r.title)}"),
+        note_line(.Title, "${r.name()} ${clean(r.title)}"),
         note_line(.Text, about),
         note_line(.Text, ""),
     ]
