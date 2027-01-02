@@ -2,12 +2,17 @@ namespace gitseeker
 
 test "words: from one to the next, as in vim" {
     let t: str = "  echo \"Put $$dir é_1\" ;;"
-    assert next_word(t, 2) == 7 && next_word(t, 7) == 8 && next_word(t, 8) == 12 && next_word(t, 12) == 13
-    assert next_end(t, 10) == 12 && next_end(t, 12) == 15 && next_end(t, 5) == 7
-    assert prev_word(t, 12) == 8 && prev_word(t, 8) == 7 && prev_word(t, 7) == 2 && prev_word(t, 0) == 0
+    let goes: fn(Option<u64>) -> u64 = { o => if o is .Some(i) { i } else { 99 } }
+    assert goes(next_word(t, 2)) == 7 && goes(next_word(t, 7)) == 8 && goes(next_word(t, 8)) == 12 &&
+        goes(next_word(t, 12)) == 13
+    assert goes(next_end(t, 8)) == 10 && goes(next_end(t, 10)) == 12 && goes(next_end(t, 12)) == 15 &&
+        goes(next_end(t, 0)) == 5
+    assert goes(prev_word(t, 12)) == 8 && goes(prev_word(t, 10)) == 8 && goes(prev_word(t, 8)) == 7 &&
+        goes(prev_word(t, 7)) == 2
     let last: u64 = t.len() - 1
-    assert next_word(t, last) == last && next_end(t, last) == last && end_of_word(t, 17) == 20 &&
-        start_of_word(t, 20) == 17
+    assert next_word(t, last) is .None && next_end(t, last) is .None && prev_word(t, 2) is .None &&
+        prev_word(t, 0) is .None
+    assert end_of_word(t, 17) == 20 && start_of_word(t, 20) == 17
 }
 
 test "words: where they are in a line with tabs, and how a comment names them" {

@@ -23,7 +23,11 @@ fn App.go_to_line(mut app: App, i: u64) {
     }
     if app.layout == .Sides || row < app.scroll || row >= app.scroll + app.page { app.scroll_to(row) }
     app.clamp_scroll()
-    if app.reads_code() { app.stand_on(i) }
+    if app.reads_code() {
+        app.stand_on(i)
+        let low: str = std.text.ascii_lower_str(app.text_of_line(app.spot))
+        app.column = low.find(std.text.ascii_lower_str(app.find)) ?? 0
+    }
 }
 
 fn App.find_from(mut app: App, text: str, from: u64) {

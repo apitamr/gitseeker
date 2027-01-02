@@ -1,9 +1,5 @@
 namespace gitseeker
 
-/// A cursor on a letter of line `line`, where `at` counts bytes of its text. What is selected goes from `mark` to it.
-@derive(Copy)
-pub struct Words { line: u64, at: u64, mark: Option<u64> = Option<u64>.None }
-
 fn word_kind(text: str, at: u64) -> u8 {
     let c: u8 = text.byte(at)
     if c == ' ' || c == '\t' { 0 }
@@ -28,24 +24,30 @@ fn start_of_word(text: str, at: u64) -> u64 {
     i
 }
 
-/// The first letter of the word after the one with `at`, or the last letter if there is none.
-pub fn next_word(text: str, at: u64) -> u64 {
+/// The first letter of the next word, or nothing at the end of the line.
+pub fn next_word(text: str, at: u64) -> Option<u64> {
     let i: u64 = next_char(text, end_of_word(text, at))
     if i < text.len() && word_kind(text, i) == 0 { i = next_char(text, end_of_word(text, i)) }
-    if i < text.len() { i } else { prev_char(text, text.len()) }
+    if i < text.len() { .Some(i) } else { .None }
 }
 
-/// The last letter of the word after the one that ends here.
-pub fn next_end(text: str, at: u64) -> u64 {
-    let i: u64 = next_char(text, at)
-    if i < text.len() && word_kind(text, i) == 0 { i = next_char(text, end_of_word(text, i)) }
-    if i < text.len() { end_of_word(text, i) } else { at }
+/// The last letter of this word, or of the next one if it is there already.
+pub fn next_end(text: str, at: u64) -> Option<u64> {
+    let end: u64 = end_of_word(text, at)
+    if word_kind(text, at) != 0 && end > at { return .Some(end) }
+    if next_word(text, at) is .Some(i) { .Some(end_of_word(text, i)) } else { .None }
 }
 
-pub fn prev_word(text: str, at: u64) -> u64 {
+/// The first letter of this word, or of the one before if it is there already.
+pub fn prev_word(text: str, at: u64) -> Option<u64> {
+    if at == 0 { return .None }
     let i: u64 = prev_char(text, at)
-    if i > 0 && word_kind(text, i) == 0 { i = prev_char(text, start_of_word(text, i)) }
-    start_of_word(text, i)
+    if word_kind(text, i) == 0 {
+        i = start_of_word(text, i)
+        if i == 0 { return .None }
+        i = prev_char(text, i)
+    }
+    .Some(start_of_word(text, i))
 }
 
 /// The text of line `i`, with the rows that it goes on in.
@@ -59,80 +61,159 @@ fn App.text_of_line(app: App, i: u64) -> str {
     text
 }
 
-/// The cursor on a letter, as long as its line has the cursor.
-pub fn App.words_here(app: App) -> Option<Words> {
-    let .Some(w) = app.words else { return .None }
-    if !app.reads_request() || w.line != app.spot || w.line >= app.diff.len() || !is_code_line(app.diff[w.line]) {
-        return .None
-    }
-    if w.at < app.text_of_line(w.line).len() { .Some(w) } else { .None }
-}
-
-/// From where to where the selection goes, or else the word with the cursor.
-fn App.chosen_words(app: App, w: Words) -> (u64, u64) {
-    let text: str = app.text_of_line(w.line)
-    let .Some(m) = w.mark else { return (start_of_word(text, w.at), next_char(text, end_of_word(text, w.at))) }
-    (std.num.min<u64>(m, w.at), next_char(text, std.num.max<u64>(m, w.at)))
-}
-
-/// Puts the cursor on a letter: where the line was edited, or on its first word.
-fn App.start_words(mut app: App) {
-    app.anchor = .None
+/// The letter with the cursor, counted in bytes, if it is on code of a request.
+pub fn App.letter_here(app: App) -> Option<u64> {
+    if !app.reads_request() || app.spot >= app.diff.len() || !is_code_line(app.diff[app.spot]) { return .None }
     let text: str = app.text_of_line(app.spot)
-    if text.trim().is_empty() { return }
-    let at: u64 = text.len() - text.trim_start().len()
+    if text.is_empty() { .None } else { .Some(text.floor_char_boundary(std.num.min<u64>(app.column, text.len() - 1))) }
+}
+
+/// The selected letters go from byte `from` of line `first` to byte `to` of line `last`.
+@derive(Copy)
+pub struct Letters { first: u64, from: u64, last: u64, to: u64 }
+
+/// What is selected letter by letter, and not as whole lines.
+pub fn App.selected_letters(app: App) -> Option<Letters> {
+    let (line, mark, at): (u64, u64, u64) = (app.anchor?, app.mark?, app.letter_here()?)
+    if line >= app.diff.len() || !is_code_line(app.diff[line]) { return .None }
+    let forward: bool = line < app.spot || (line == app.spot && mark <= at)
+    let (first, from, last, end): (u64, u64, u64, u64) = if forward {
+        (line, mark, app.spot, at)
+    } else {
+        (app.spot, at, line, mark)
+    }
+    .Some(Letters { first, from, last, to: next_char(app.text_of_line(last), end) })
+}
+
+/// Ends the selection once it is used, with the cursor at its start as in vim.
+pub fn App.let_go(mut app: App) {
+    if app.selected_letters() is .Some(l) {
+        app.put_spot(l.first)
+        app.column = l.from
+    }
+    app.anchor = .None
+}
+
+/// The selected text, or else the word with the cursor.
+fn App.text_to_copy(app: App) -> str {
+    let chosen: Option<Letters> = app.selected_letters()
+    if chosen is .None && app.anchor is .None {
+        let text: str = app.text_of_line(app.spot)
+        let at: u64 = app.letter_here() ?? 0
+        return text[start_of_word(text, at)..next_char(text, end_of_word(text, at))].clone()
+    }
+    let v: Vec<str> = []
+    for i in app.read_lines() {
+        if !is_code_line(app.diff[i]) { continue }
+        let text: str = app.text_of_line(i)
+        let (from, to): (u64, u64) = if chosen is .Some(l) {
+            (if i == l.first { l.from } else { 0 }, if i == l.last { l.to } else { text.len() })
+        } else {
+            (0, text.len())
+        }
+        v.push(text[from..to].clone())
+    }
+    std.text.join(v, "\n")
+}
+
+/// The first letter of line `i`, or with `edited` the first word of it that was changed.
+fn App.first_letter(app: App, i: u64, edited: bool) -> u64 {
+    let text: str = app.text_of_line(i)
     let before: u64 = 0
-    for k in app.spot..app.diff.len() {
+    for k in i..app.diff.len() {
         let l: DiffLine = app.diff[k].clone()
-        if k > app.spot && !l.more { break }
+        if !edited || (k > i && !l.more) { break }
         if l.to > l.from {
-            at = start_of_word(text, before + l.from)
-            break
+            let at: u64 = start_of_word(text, before + l.from)
+            return if word_kind(text, at) == 0 { next_word(text, at) ?? at } else { at }
         }
         before += l.text.len()
     }
-    if word_kind(text, at) == 0 { at = next_word(text, at) }
-    app.words = .Some(Words { line: app.spot, at })
+    text.len() - text.trim_start().len()
 }
 
-/// The keys while the cursor is on a letter. None for those that mean the same as always.
-fn App.on_words_key(mut app: App, w: Words, code: u32) -> Option<Act> {
-    let text: str = app.text_of_line(w.line)
-    let selects: bool = w.mark is .Some(_)
-    let to: Words = w
-    if code == terminal.KEY_ESCAPE {
-        app.words = if selects { .Some(Words { mark: .None, ..w }) } else { .None }
-        return .Some(.None)
+/// Goes to another word, also on the next line that has one.
+fn App.move_word(mut app: App, at: u64, forward: bool) {
+    let text: str = app.text_of_line(app.spot)
+    let selects: bool = app.anchor is .Some(_)
+    let to: Option<u64> = if !forward {
+        prev_word(text, at)
+    } else if selects {
+        next_end(text, at)
+    } else {
+        next_word(text, at)
     }
+    if to is .Some(i) {
+        app.column = i
+        return
+    }
+    let line: u64 = app.spot
+    while app.next_stop(line, forward) is .Some(next) {
+        line = next
+        if !is_code_line(app.diff[line]) { continue }
+        let there: str = app.text_of_line(line)
+        if there.trim().is_empty() { continue }
+        app.put_spot(line)
+        let first: u64 = app.first_letter(line, false)
+        app.column = if !forward {
+            start_of_word(there, prev_char(there, there.trim_end().len()))
+        } else if selects { end_of_word(there, first) } else { first }
+        return
+    }
+    app.column = if forward { text.len() - 1 } else { 0 }
+}
+
+/// The keys of vim on a letter. None for those that mean the same as always.
+fn App.on_letter_key(mut app: App, at: u64, code: u32) -> Option<Act> {
+    let end: u64 = prev_char(app.text_of_line(app.spot), app.text_of_line(app.spot).len())
+    let selects: bool = app.anchor is .Some(_)
+    let crosses: bool = app.has_sides() && !selects
     match code {
-        'h' => { to.at = prev_char(text, w.at) },
-        'l' => { to.at = std.num.min<u64>(next_char(text, w.at), prev_char(text, text.len())) },
-        'w' => { to.at = if selects { next_end(text, w.at) } else { next_word(text, w.at) } },
-        'b' => { to.at = prev_word(text, w.at) },
-        '0' => { to.at = 0 },
-        '$' => { to.at = prev_char(text, text.len()) },
-        'v' if selects => { to.mark = .None },
-        'v' => {
-            to.mark = .Some(w.at)
-            to.at = end_of_word(text, w.at)
+        'h' if at > 0 => { app.column = prev_char(app.text_of_line(app.spot), at) },
+        'h' if crosses && !app.on_old => {
+            app.change_side(true)
+            app.column = app.text_of_line(app.spot).len()
         },
-        'j' | 'k' => {
-            app.move_spot(if code == 'j' { 1 } else { -1 })
-            let next: str = app.text_of_line(app.spot)
-            app.words = if !is_code_line(app.diff[app.spot]) || next.is_empty() { .None } else {
-                .Some(Words { line: app.spot, at: next.floor_char_boundary(std.num.min<u64>(w.at, next.len() - 1)) })
-            }
-            return .Some(.None)
+        // Further left is the list, but not by chance while something is selected.
+        'h' => return if selects { .Some(.None) } else { .None },
+        'l' if at < end => { app.column = next_char(app.text_of_line(app.spot), at) },
+        'l' if crosses && app.on_old => {
+            app.change_side(false)
+            app.column = 0
+        },
+        'l' => (),
+        'w' => app.move_word(at, true),
+        'b' => app.move_word(at, false),
+        // b is taken here by the word before.
+        'B' => return .Some(app.open_blame()),
+        '0' => { app.column = 0 },
+        '^' => { app.column = app.first_letter(app.spot, false) },
+        '$' => { app.column = std.u64.MAX },
+        'v' | 'V' => {
+            let letters: bool = code == 'v'
+            let same: bool = selects && letters == (app.mark is .Some(_))
+            app.anchor = if same { .None } else { .Some(app.anchor ?? app.spot) }
+            app.mark = if letters { .Some(at) } else { .None }
         },
         'y' => {
-            let (from, end): (u64, u64) = app.chosen_words(w)
-            app.words = .None
-            return .Some(.Copy { text: text[from..end].clone() })
+            let text: str = app.text_to_copy()
+            app.let_go()
+            return .Some(.Copy { text })
         },
+        _ if code == terminal.KEY_TAB => if crosses { app.change_side(!app.on_old) },
         _ => return .None,
     }
-    app.words = .Some(to)
     .Some(.None)
+}
+
+/// Where byte `at` of line `i` is in `code`, which has the new lines of the file from number `from` on.
+fn App.place_in_code(app: App, code: str, from: u64, i: u64, at: u64) -> Option<u64> {
+    let l: DiffLine = app.diff[i].clone()
+    let lines: Vec<str> = code.split("\n")
+    if l.kind == .Del || l.no < from || l.no - from >= lines.len() { return .None }
+    let before: u64 = 0
+    for k in 0..l.no - from { before += lines[k].len() + 1 }
+    .Some(before + place_in_raw(lines[l.no - from], at))
 }
 
 /// Where byte `at` of a line as it is shown is in the line of the file, which can have tabs.

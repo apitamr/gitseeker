@@ -112,6 +112,7 @@ test "review: the cursor goes through every line of its side, selects as in vim,
         app.modal = .None
         let _ = app.on_event(key_event(terminal.KEY_ESCAPE))
         assert app.in_diff && app.anchor is .None
+        let _ = app.on_event(key_event('0'))
         let _ = app.on_event(key_event('h'))
         assert !app.in_diff
     } }

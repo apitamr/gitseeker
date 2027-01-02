@@ -272,7 +272,10 @@ pub struct App {
     // The line of the cursor in a pull request, where its selection started, and whether it is on the old side.
     spot: u64 = 0,
     anchor: Option<u64> = Option<u64>.None,
-    words: Option<Words> = Option<Words>.None,
+    /// The byte of its line where the selection starts, or nothing for whole lines.
+    mark: Option<u64> = Option<u64>.None,
+    /// The byte that the cursor wants to be on. A shorter line has it at its end.
+    column: u64 = 0,
     on_old: bool = false,
     // The lines in `diff` that are selected to take them out of a commit together.
     picked: Vec<u64> = [],

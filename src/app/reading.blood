@@ -71,6 +71,7 @@ fn App.start_reading(mut app: App) {
     let at: u64 = top
     while at < end && !(is_code_line(app.diff[at]) && app.stops_at(at)) { at += 1 }
     app.put_spot(if at < end { at } else { app.first_row(top) })
+    app.column = app.first_letter(app.spot, false)
 }
 
 fn App.read_change(mut app: App, n: u64) {
@@ -79,6 +80,7 @@ fn App.read_change(mut app: App, n: u64) {
     app.put_spot(if !app.has_sides() || app.on_old { c.from } else { c.mid })
     app.change = n
     app.reveal = true
+    app.column = app.first_letter(app.spot, true)
 }
 
 /// False if there is no other change that way.
@@ -232,8 +234,10 @@ fn App.on_read_key(mut app: App, code: u32) -> bool {
         'G' => app.move_spot(1_000_000_000),
         'l' => if app.has_sides() && app.on_old { app.change_side(false) },
         'h' if app.has_sides() && !app.on_old => app.change_side(true),
-        'v' if app.anchor is .Some(_) && app.reads_request() && is_code_line(app.diff[app.spot]) => app.start_words(),
-        'v' | 'V' => { app.anchor = if app.anchor is .Some(_) { .None } else { .Some(app.spot) } },
+        'v' | 'V' => {
+            app.anchor = if app.anchor is .Some(_) { .None } else { .Some(app.spot) }
+            app.mark = .None
+        },
         _ => return false,
     }
     true

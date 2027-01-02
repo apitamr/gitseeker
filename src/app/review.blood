@@ -219,9 +219,9 @@ fn App.comment_here(mut app: App, r: Request) -> Act {
     let .Some(s) = spot_of(app.diff, app.read_code(), app.has_sides() && app.on_old) else {
         return app.say("One comment can only be on lines of one file. esc lets go of them")
     }
-    let words: str = if app.words_here() is .Some(w) {
-        let (from, end): (u64, u64) = app.chosen_words(w)
-        app.text_of_line(w.line)[from..end].trim().clone()
+    // Lines that are commented on as a whole need no quote.
+    let words: str = if app.selected_letters() is .Some(l) && l.first == l.last {
+        app.text_of_line(l.first)[l.from..l.to].trim().clone()
     } else {
         ""
     }
@@ -242,10 +242,9 @@ fn App.keep_draft(mut app: App, text: str) -> Act {
     if text.is_empty() { return app.say("Cancelled: nothing typed") }
     app.drafts.push(Draft { text: app.quoted(text), ..d })
     app.unsent = ""
-    app.words = .None
     app.suggestion = Note {}
-    app.anchor = .None
-    app.message = "Kept for your review. Go back with h, and r sends all of it"
+    app.let_go()
+    app.message = "Kept for your review. Go back with esc, and r sends all of it"
     .Refresh
 }
 
@@ -283,12 +282,14 @@ pub fn App.open_suggestion(mut app: App, s: Spot, file: str) -> Act {
     }
     n.in_body = true
     n.at = 0
-    if app.words_here() is .Some(w) && n.body == n.was {
-        let (from, end): (u64, u64) = app.chosen_words(w)
-        n.mark = .Some(place_in_raw(n.body, from))
-        n.at = place_in_raw(n.body, end)
+    if n.body == n.was {
+        if app.selected_letters() is .Some(l) {
+            n.mark = app.place_in_code(n.body, s.from(), l.first, l.from)
+            n.at = app.place_in_code(n.body, s.from(), l.last, l.to) ?? 0
+        } else if app.letter_here() is .Some(at) && app.anchor is .None {
+            n.at = app.place_in_code(n.body, s.from(), app.spot, at) ?? 0
+        }
     }
-    app.words = .None
     app.modal = .Note { n }
     .None
 }

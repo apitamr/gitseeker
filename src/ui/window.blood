@@ -128,16 +128,24 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
                 hint("h", if left { "old side" } else { "back" }, 'h'),
             ]
         } }
-        if app.words_here() is .Some(w) {
-            return [
-                hint("v", if w.mark is .Some(_) { "start again" } else { "select words" }, 'v'),
-                hint("w", "next word", 'w'),
-                hint("b", "back", 'b'),
-                hint("e", "suggest a change", 'e'),
-                hint("r", "comment", 'r'),
-                hint("y", "copy", 'y'),
-                hint("esc", "let go", terminal.KEY_ESCAPE),
-            ]
+        if app.letter_here() is .Some(_) {
+            let selects: bool = app.anchor is .Some(_)
+            let on: str = if app.selected_letters() is .Some(l) && l.first == l.last {
+                "comment on these words"
+            } else {
+                what
+            }
+            let keys: Vec<Hint> = [hint("r", on, 'r')]
+            if !(app.has_sides() && app.on_old) { keys.push(hint("e", "suggest a change", 'e')) }
+            if selects { keys.push(hint("y", "copy", 'y')) } else { keys.push(hint("v", "select", 'v')) }
+            keys.push(hint("w", "next word", 'w'))
+            if app.has_open_comments() && !selects { keys.push(hint("}", "next comment", '}')) }
+            if !selects { keys.push(hint("]", "next change", ']')) }
+            if app.has_sides() && !selects {
+                keys.push(hint("tab", if left { "old side" } else { "new side" }, terminal.KEY_TAB))
+            }
+            keys.push(hint("esc", if selects { "let go" } else { "back" }, terminal.KEY_ESCAPE))
+            return keys
         }
         let on_check: bool = if app.request_here() is .Some(r) { app.check_here(r) is .Some(_) } else { false }
         let keys: Vec<Hint> = [
@@ -147,7 +155,6 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
         keys.push(
             if app.anchor is .Some(_) { hint("esc", "let go", terminal.KEY_ESCAPE) } else { hint("v", "select", 'v') },
         )
-        if n == 1 && app.anchor is .Some(_) { keys.push(hint("v", "only some words", 'v')) }
         if app.has_open_comments() { keys.push(hint("}", "next comment", '}')) }
         append(mut keys, [
             hint("j", "down", 'j'),

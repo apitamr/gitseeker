@@ -329,7 +329,7 @@ fn Background.take_sent(mut b: Background, mut app: App) -> bool needs { std.sys
     app.unsent = ""
     app.suggestion = Note {}
     app.picked = []
-    app.anchor = .None
+    app.let_go()
     app.message = b.sent.done.clone()
     if b.sent.starts { app.proposal = Note {} }
     b.requests_at = 0
