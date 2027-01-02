@@ -21,6 +21,7 @@ GIT = dict(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NA
 MAC = sys.platform == "darwin"
 ARM = platform.machine() in ("arm64", "aarch64")
 DOWN = "\x1b[B"
+HUGE, HUGE_ROUNDS = 100_000, 3
 
 
 class Gitseeker:
@@ -86,6 +87,19 @@ def prepare(repo, source):
     for i in range(12):
         open(f"{repo}/aa{i:02}.js", "w").write(f"const a = '{word('Q', i)}';\n" + code(" // new"))
     git(repo, "status")
+
+
+def prepare_huge(repo):
+    """A repository with one file, in which every line but the first is changed."""
+    os.makedirs(repo)
+    git(repo, "init", "-q")
+    for edit in ("", " // new"):
+        with open(repo + "/huge.js", "w") as f:
+            f.write(f"const a = '{word('Q', 0)}';\n")
+            f.writelines(f"export const value{i} = {i * 70 % 97};{edit}\n" for i in range(HUGE))
+        if not edit:
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "file")
 
 
 # What a terminal answers when a program asks about it.
@@ -246,6 +260,26 @@ def one_round(program, binary, repo, home):
     return {"memory": [memory], "processor": [processor], "stage": staged or [None]}, s.out, [(key, end, *step) for key, end, step in zip(s.keys, ends, steps) if step]
 
 
+def huge_round(program, binary, repo, home):
+    """Shows the huge diff and stages it. Gives the memory after that."""
+    s = Session([binary], repo, home)
+    if not s.read(30, word("Q", 0), after=1):
+        sys.exit(f"{program.name} never showed the huge diff")
+    if program.before:
+        s.press(program.before, 0.5)
+    s.press(program.stage, 0.5)
+    end = time.perf_counter() + 30
+    while not git(repo, "diff", "--cached", "--name-only"):
+        if time.perf_counter() > end:
+            sys.exit(f"{program.name} did not stage the huge file")
+        s.read(0.2)
+    s.read(3)
+    memory = s.memory()
+    s.quit()
+    git(repo, "reset", "-q")
+    return memory
+
+
 class Replay:
     """Feeds the output to a terminal emulator, piece by piece as it came."""
     # pyte does not know these, or would print them.
@@ -341,6 +375,7 @@ def table(versions, start, own, got, rounds):
             ("Next commit, until its diff", "ms", "next commit"),
             ("Processor time of a whole round", "ms", "processor"),
             ("Memory of the program", "MB", "memory"),
+            (f"Memory with {HUGE:,} changed lines", "MB", "huge"),
         )]
     lines = ["| | " + " | ".join(f"{p.name} {v}" for p, v in zip(PROGRAMS, versions)) + " |", "|---|" + "--:|" * len(PROGRAMS)]
     for title, unit, values in rows:
@@ -350,7 +385,9 @@ def table(versions, start, own, got, rounds):
     version = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.split()[2]
     lines += ["", f"Less is better. Medians of {rounds} rounds on {time.strftime('%Y-%m-%d', time.gmtime())}, in git's own repository at {TAG}: "
               f"{machine()}, git {version}. The start includes {own:.0f} ms of measuring. "
-              "The memory leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits."]
+              f"The memory is read at the end of a round, and for the {HUGE:,} lines, all in one file of another repository, after staging them, {HUGE_ROUNDS} times. "
+              "gitseeker keeps only the first 1 MB of a diff, and says so below it. "
+              "It leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits."]
     return "\n".join(lines)
 
 
@@ -404,7 +441,9 @@ def main():
                 # The first round only warms up.
                 if n:
                     ROUNDS.append((p, one))
-    got = {p.name: {} for p in PROGRAMS}
+        print("the huge diff", file=sys.stderr, flush=True)
+        prepare_huge(where + "/huge")
+        got = {p.name: {"huge": [huge_round(p, b, where + "/huge", home) for _ in range(HUGE_ROUNDS)]} for p, b in zip(PROGRAMS, binaries)}
     with multiprocessing.get_context("fork").Pool() as pool:
         for name, numbers in pool.imap(replay, range(len(ROUNDS))):
             for what, values in numbers.items():

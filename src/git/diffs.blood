@@ -75,14 +75,15 @@ fn file_diffs(
     files: Vec<File>,
     numbers: Vec<u64>,
     look: Look,
-    ahead: Said,
+    mut ahead: Said,
 ) -> Vec<Vec<DiffLine>> needs { std.sys.Process } {
-    let said: Vec<str> = ahead.to(root, files_commands(files, numbers, look))
+    let said: Vec<str> = ahead.hand_over(root, files_commands(files, numbers, look))
     let v: Vec<Vec<DiffLine>> = []
     let at: u64 = 0
     for n in numbers {
         let count: u64 = file_commands(files[n], look).len()
-        let own: Vec<str> = said[at..at + count].to_vec()
+        let own: Vec<str> = []
+        for i in at..at + count { own.push(std.mem.take(mut said[i])) }
         at += count
         let how: Look = look.for_file(files[n])
         if how.fill > 0 && were_cut(own) {
@@ -119,7 +120,8 @@ fn titled_diff(
     look: Look,
     said: Said,
 ) -> Vec<DiffLine> needs { std.sys.Process } {
-    let text: str = said.to(root, [patch_args(cmd, what, look)])[0].clone()
+    let answers: Vec<str> = said.to(root, [patch_args(cmd, what, look)])
+    let text: str = std.mem.take(mut answers[0])
     // With more context a large diff can reach the limit, which would hide changes.
     if look.fill > 0 && text.ends_with(DIFF_CUT) {
         return titled_diff(root, title, cmd, what, look.narrow(), said)

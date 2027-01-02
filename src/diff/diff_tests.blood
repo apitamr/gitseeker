@@ -18,6 +18,17 @@ test "code is coloured by its language, and each side keeps its own state" {
     assert v[3].spans[0].tone == .Comment
 }
 
+test "colours: they cover the line without a gap, and a space joins what is before it" {
+    let l: DiffLine = parse_diff("diff --git a/x.ts b/x.ts\n@@ -0,0 +1 @@\n+  const a = 'b'  // c\n")[1]
+    let at: u32 = 0
+    for i in 0..l.spans.len() {
+        assert l.spans[i].start == at && (i == 0 || l.spans[i].tone != .Space)
+        at = l.spans[i].end
+    }
+    assert at.to_u64() == l.text.len() && l.spans.any({ s => s.tone == .Keyword }) &&
+        l.spans.any({ s => s.tone == .Comment })
+}
+
 test "changed words: only what differs, on whole characters" {
     let v: Vec<DiffLine> = parse_diff("diff --git a/x.ts b/x.ts\n@@ -1,2 +1,2 @@\n-let size = 5000\n-aé1\n+let size = 10_000\n+aè1\n")
     assert v[0].no == 2 && v[0].removed == 2

@@ -91,11 +91,12 @@ fn diff_answer_of(move child: std.sys.IoChild) -> str needs { std.sys.Process } 
         let more: u64 = try { child.read_stdout_some(mut out)? } catch { std.sys.IoError { .. } => 0 }
         if more == 0 {
             let error: str = try { child.close()?.stderr } catch { std.sys.IoError { path, kind } => "$path: $kind" }
-            return if out.len() == 0 { error } else { std.text.from_utf8_lossy(out.view_of()) }
+            return if out.len() == 0 { error } else { std.bytes.Bytes.into_str_lossy(move out) }
         }
     }
     child.abort()
-    let s: str = std.text.from_utf8_lossy(out.view_of()[0..DIFF_LIMIT])
+    out.resize(DIFF_LIMIT, 0)
+    let s: str = std.bytes.Bytes.into_str_lossy(move out)
     s.push(DIFF_CUT)
     s
 }
@@ -117,6 +118,13 @@ pub struct Said { cmds: Vec<Vec<str>> = [], texts: Vec<str> = [] }
 /// The same as `git_diffs_at_once`, without the wait if these were asked ahead.
 fn Said.to(s: Said, root: str, cmds: Vec<Vec<str>>) -> Vec<str> needs { std.sys.Process } {
     if s.cmds == cmds { s.texts.clone() } else { git_diffs_at_once(root, cmds) }
+}
+
+/// The same, for answers that are needed only once: a copy of a large one costs as much memory again.
+fn Said.hand_over(mut s: Said, root: str, cmds: Vec<Vec<str>>) -> Vec<str> needs { std.sys.Process } {
+    if s.cmds != cmds { return git_diffs_at_once(root, cmds) }
+    s.cmds = []
+    std.mem.take(mut s.texts)
 }
 
 fn plain_diff(args: Vec<str>, more: Vec<str>) -> Vec<str> {

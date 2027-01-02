@@ -147,7 +147,8 @@ fn first_of(files: Vec<u64>) -> Vec<u64> { files[0..std.num.min<u64>(files.len()
 fn folder_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
     let v: Vec<DiffLine> = []
     let files: Vec<u64> = app.files_in_folder(app.cursor)
-    for d in move file_diffs(app.root, app.files, first_of(files), app.look(), app.said) {
+    let said: Said = app.said.clone()
+    for d in move file_diffs(app.root, app.files, first_of(files), app.look(), mut said) {
         if !v.is_empty() { v.push(note_line(.Text, "")) }
         append(mut v, move d)
     }
@@ -195,13 +196,14 @@ fn App.files_to_fill(app: App, mut k: u64, room: u64) -> Vec<u64> {
 fn App.load_files(mut app: App) needs { std.sys.Process } {
     let k: u64 = app.cursor
     let first: bool = true
+    let said: Said = std.mem.replace(mut app.said, Said {})
     while first || app.diff.len() + 3 <= app.page {
         let files: Vec<u64> = app.files_to_fill(
             mut k,
             std.num.max<u64>(app.page - std.num.min<u64>(app.page, app.diff.len()), 3),
         )
         if files.is_empty() { return }
-        for d in move file_diffs(app.root, app.files, files, app.look(), app.said) {
+        for d in move file_diffs(app.root, app.files, files, app.look(), mut said) {
             if first {
                 app.diff = move d
                 app.own_lines = app.diff.len()

@@ -62,10 +62,19 @@ fn language(path: str) -> str {
     }
 }
 
+/// The colours of a line. A space joins what is before it, as its colour cannot be seen: that halves what a large diff keeps.
 fn lex(mut lexer: syntax.Lexer, line: str) -> Vec<Span> {
-    let v: Vec<syntax.Span> = []
-    syntax.lex_line(mut lexer, line, mut v)
-    v.map({ s => Span { start: s.start.to_u32(), end: s.end.to_u32(), tone: s.tone } })
+    let all: Vec<syntax.Span> = []
+    syntax.lex_line(mut lexer, line, mut all)
+    let n: u64 = 0
+    for i in 0..all.len() {
+        if n > 0 && (all[i].tone == .Space || all[i].tone == all[n - 1].tone) { all[n - 1].end = all[i].end } else {
+            all[n] = all[i]
+            n += 1
+        }
+    }
+    all.truncate(n)
+    all.map({ s => Span { start: s.start.to_u32(), end: s.end.to_u32(), tone: s.tone } })
 }
 
 fn changed_words(a: str, b: str) -> Option<(u64, u64, u64)> {
@@ -201,6 +210,8 @@ fn Parser.message_line(mut p: Parser, l: str) {
 
 pub fn parse_diff(text: str) -> Vec<DiffLine> {
     let p: Parser = Parser { old_lexer: syntax.start(""), new_lexer: syntax.start("") }
+    // Growing copies the lines again and again, and leaves twice the room that they need.
+    p.lines.reserve(std.text.count(text, "\n") + 1)
     for raw in text.lines() {
         let l: str = clean(raw)
         if p.in_diff && l.starts_with("\\ ") {
@@ -298,4 +309,6 @@ fn trim_context(move v: Vec<DiffLine>, look: Look) -> Vec<DiffLine> {
     out
 }
 
-fn append<T>(mut v: Vec<T>, move more: Vec<T>) { for x in move more { v.push(x) } }
+fn append<T>(mut v: Vec<T>, move more: Vec<T>) {
+    if v.is_empty() { v = move more } else { for x in move more { v.push(x) } }
+}
