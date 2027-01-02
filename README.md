@@ -164,16 +164,17 @@ The plugin opens gitseeker on the repository of the current file. It works in Ne
 gitseeker next to [lazygit](https://github.com/jesseduffield/lazygit) and [gitui](https://github.com/gitui-org/gitui), the newest version of each. Every release measures them again on GitHub's machines.
 
 <!-- bench -->
-| | gitseeker 0.6.1 | lazygit 0.69.0 | gitui 0.28.1 |
+| | gitseeker 0.6.2 | lazygit 0.69.0 | gitui 0.28.1 |
 |---|--:|--:|--:|
-| Start, until the first diff | **78 ms** | 137 ms | 96 ms |
-| Next file, until its diff | **1 ms** | 6 ms | 6 ms |
-| Stage a file, until git has it | **5 ms** | **5 ms** | 6 ms |
+| Start, until the first diff | **67 ms** | 119 ms | 84 ms |
+| Next file, until its diff | **1 ms** | 5 ms | 6 ms |
+| Stage a file, until git has it | **5 ms** | **5 ms** | **5 ms** |
 | Next commit, until its diff | **1 ms** | 14 ms | – |
-| Processor time of a whole round | **208 ms** | 2299 ms | 1189 ms |
-| Memory of the program | **4 MB** | 74 MB | 18 MB |
+| Processor time of a whole round | **155 ms** | 1866 ms | 1066 ms |
+| Memory of the program | **4 MB** | 76 MB | 18 MB |
+| Memory with 100,000 changed lines | **15 MB** | 35 MB | 65 MB |
 
-Less is better. Medians of 10 rounds on 2027-01-02, in git's own repository at v2.50.0: AMD EPYC 9V74 80-Core Processor with 4 cores, Ubuntu 24.04.5 LTS, git 2.56.1. The start includes 59 ms of measuring. The memory leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits.
+Less is better. Medians of 10 rounds on 2027-01-02, in git's own repository at v2.50.0: Intel(R) Xeon(R) 6975P-C with 4 cores, Ubuntu 24.04.5 LTS, git 2.56.1. The start includes 54 ms of measuring. The memory is read at the end of a round, and for the 100,000 lines, all in one file of another repository, after staging them, 3 times. gitseeker keeps only the first 1 MB of a diff, and says so below it. It leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits.
 <!-- /bench -->
 
 [hyperfine](https://github.com/sharkdp/hyperfine) measures the start, and [scripts/bench.py](scripts/bench.py) the keys: from the press until the right thing is on the screen. Between two keys is a pause of 0.15 seconds, in which gitseeker already gets the next diff. To measure on your own computer:
