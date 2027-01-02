@@ -7,19 +7,19 @@
     { self, nixpkgs }:
     let
       # scripts/update-flake.sh writes the version and the checksums for each release.
-      version = "0.6.1";
+      version = "0.6.2";
       builds = {
         aarch64-darwin = {
           target = "macos-arm64";
-          sha256 = "769c5668857032fdd0b4234d6186911d9741445c80e5a645da7654acf0ccdd56"; # macos-arm64
+          sha256 = "a9736da7553ac463ae890b7a4203157d1768559f7a0cf5ef7ad2a50544087592"; # macos-arm64
         };
         x86_64-linux = {
           target = "linux-x86_64";
-          sha256 = "6db7c20ee97acb23b2912976afb55cc5438e44b9415338b5342cee2591acd962"; # linux-x86_64
+          sha256 = "0cab752da3cb6f4491b2681dee7963adcc940a7a23d97a4523b8a2c21ed9a9fe"; # linux-x86_64
         };
         aarch64-linux = {
           target = "linux-arm64";
-          sha256 = "68975f392012b1c16b9068b50f59018b73daaf4e40dfd8e1440e7bdd44c4635c"; # linux-arm64
+          sha256 = "bb06784f3346b77be2d5d0d0e637542437806d32fa74016d907c19963f8a549b"; # linux-arm64
         };
       };
     in
