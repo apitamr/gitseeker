@@ -1,0 +1,17 @@
+namespace gitseeker
+
+test "words: from one to the next, as in vim" {
+    let t: str = "  echo \"Put $$dir é_1\" ;;"
+    assert next_word(t, 2) == 7 && next_word(t, 7) == 8 && next_word(t, 8) == 12 && next_word(t, 12) == 13
+    assert next_end(t, 10) == 12 && next_end(t, 12) == 15 && next_end(t, 5) == 7
+    assert prev_word(t, 12) == 8 && prev_word(t, 8) == 7 && prev_word(t, 7) == 2 && prev_word(t, 0) == 0
+    let last: u64 = t.len() - 1
+    assert next_word(t, last) == last && next_end(t, last) == last && end_of_word(t, 17) == 20 &&
+        start_of_word(t, 20) == 17
+}
+
+test "words: where they are in a line with tabs, and how a comment names them" {
+    assert place_in_raw("\ta\tb", 4) == 1 && place_in_raw("\ta\tb", 9) == 3 && place_in_raw("ab", 1) == 1 &&
+        place_in_raw("ab", 9) == 2
+    assert quote_of("Put $$dir") == "> `Put $$dir`\n\n" && quote_of("a `b`") == "> `` a `b` ``\n\n"
+}

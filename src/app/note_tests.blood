@@ -115,3 +115,18 @@ test "messages: the cursor is where the next key goes, in any window" {
         }
     }
 }
+
+test "note: what is typed replaces the selected text" {
+    let n: Note = Note { body: "say Put $$dir now", in_body: true, mark: .Some(4), at: 12 }
+    let m: Note = n.clone()
+    m.key('A', false, 80)
+    m.key('b', false, 80)
+    assert m.body == "say Ab now" && m.at == 6 && m.mark is .None
+    m = n.clone()
+    m.key(terminal.KEY_BACKSPACE, false, 80)
+    assert m.body == "say  now" && m.at == 4
+    m = n.clone()
+    m.key(terminal.KEY_LEFT, false, 80)
+    m.key('x', false, 80)
+    assert m.body == "say Put $$dixr now"
+}

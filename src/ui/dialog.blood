@@ -33,6 +33,18 @@ fn App.paint_note_body(app: App, mut grid: terminal.Grid, n: Note, box: Rect) {
             clean(n.body[rows[i].0..rows[i].1].clone()),
             fg(app.theme.text),
         )
+        let .Some(mark) = n.mark else { continue }
+        let (lo, hi): (u64, u64) = (std.num.max<u64>(mark, rows[i].0), std.num.min<u64>(n.at, rows[i].1))
+        if lo >= hi { continue }
+        let x: u64 = box.x + 1 + std.text.str_width(clean(n.body[rows[i].0..lo].clone()))
+        let _ = put(
+            mut grid,
+            x,
+            box.y + i - top,
+            box.end() - 1,
+            clean(n.body[lo..hi].clone()),
+            fg_bg(app.theme.base, app.theme.accent),
+        )
     }
     if n.body.is_empty() {
         let _ = put(

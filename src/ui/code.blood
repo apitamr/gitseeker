@@ -127,6 +127,7 @@ fn App.paint_code_line(mut app: App, mut grid: terminal.Grid, i: u64, r: Rect, y
     app.put_number(mut grid, l, l.no, x + 5, y, tone)
     if !l.more { let _ = put(mut grid, x + 6, y, end, sign, bold(fg(tone))) }
     app.paint_code(mut grid, l, x + 8, y, end, hot)
+    app.paint_words(mut grid, i, x + 8, y, end)
     app.paint_cursor(mut grid, i, r.x, y)
     let .Some(n) = app.change_at(i) else { return }
     if app.has_line_marks(n) || app.changes[n].from == i { app.paint_mark(mut grid, i, r.x + 1, y) }
@@ -239,6 +240,24 @@ fn App.mark_found(app: App, mut grid: terminal.Grid, x: u64, y: u64, end: u64, l
     }
 }
 
+/// The selected words of row `i` and the letter with the cursor, if it is in them.
+fn App.paint_words(app: App, mut grid: terminal.Grid, i: u64, x: u64, y: u64, end: u64) {
+    let .Some(w) = app.words_here() else { return }
+    if app.first_row(i) != w.line { return }
+    let before: u64 = 0
+    for k in w.line..i { before += app.diff[k].text.len() }
+    let l: DiffLine = app.diff[i].clone()
+    let (from, to): (u64, u64) = if w.mark is .Some(_) { app.chosen_words(w) } else { (w.at, w.at) }
+    let letter: (u64, u64) = (w.at, next_char(app.text_of_line(w.line), w.at))
+    for part in [(from, to, app.theme.accent), (letter.0, letter.1, app.theme.text)] {
+        let lo: u64 = std.u64.saturating_sub(part.0, before)
+        let hi: u64 = std.num.min<u64>(std.u64.saturating_sub(part.1, before), l.text.len())
+        if lo >= hi { continue }
+        let at: u64 = x + l.indent + std.text.str_width(l.text[0..lo])
+        if at < end { let _ = put(mut grid, at, y, end, l.text[lo..hi], fg_bg(app.theme.base, part.2)) }
+    }
+}
+
 fn App.paint_code(app: App, mut grid: terminal.Grid, l: DiffLine, x: u64, y: u64, end: u64, hot: u32) {
     let at: u64 = x + l.indent
     let spans: Vec<Span> = if l.spans.is_empty() {
@@ -287,6 +306,7 @@ fn App.paint_diff_pane(mut app: App, mut grid: terminal.Grid, p: Pane, y: u64, k
     let band: u32 = if marked { app.theme.select } else { colors.band }
     app.paint_pane(mut grid, p, y, app.diff[k].clone(), no, PaneColors { band, ..colors })
     if marked || !app.reads_code() { app.paint_cursor(mut grid, k, p.from, y) }
+    if marked { app.paint_words(mut grid, k, p.code, y, p.end) }
     let .Some(n) = app.change_at(k) else { return }
     if app.has_line_marks(n) { app.paint_mark(mut grid, k, p.mark, y) }
 }

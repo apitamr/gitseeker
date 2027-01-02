@@ -14,6 +14,8 @@ pub struct Note {
     draft: bool = false,
     /// For a suggestion: which lines it changes. Its body is their code, and `was` what they are now.
     place: str = "",
+    /// What is selected in the body goes from here to `at`, and is replaced by what is typed.
+    mark: Option<u64> = Option<u64>.None,
 }
 
 pub const NOTE_W: u64 = 72
@@ -83,7 +85,17 @@ fn next_char(text: str, at: u64) -> u64 {
 }
 fn prev_char(text: str, at: u64) -> u64 { if at == 0 { 0 } else { text.floor_char_boundary(at - 1) } }
 
+/// Takes the selected text away. False if there is none.
+fn Note.cut(mut n: Note) -> bool {
+    let .Some(from) = n.mark else { return false }
+    n.mark = .None
+    if !n.in_body || from >= n.at { return false }
+    n.set("${n.body[0..from]}${n.body[n.at..n.body.len()]}", from)
+    true
+}
+
 pub fn Note.insert(mut n: Note, said: str) {
+    let _ = n.cut()
     let text: str = said.clone()
     let end: u64 = text.find("\n") ?? text.len()
     if !n.in_body && end < text.len() {
@@ -107,6 +119,10 @@ fn indent_at(text: str, at: u64) -> str {
 }
 
 fn Note.key(mut n: Note, code: u32, ctrl: bool, room: u64) {
+    if (code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE) && n.cut() { return }
+    if ctrl || [terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_HOME, terminal.KEY_END].any({ k => k == code }) {
+        n.mark = .None
+    }
     let text: str = n.text()
     let at: u64 = n.at
     let rows: Vec<(u64, u64)> = if n.in_body { text_rows(text, room) } else { [(0, text.len())] }
@@ -199,9 +215,11 @@ fn App.on_note(mut app: App, now: Note, code: u32, ctrl: bool) -> Act {
     let leaves_body: bool = code == terminal.KEY_UP && n.in_body && !n.move_row(false, app.note_room(now))
     let enters_body: bool = code == terminal.KEY_DOWN && !n.in_body
     if code == terminal.KEY_TAB || leaves_body || enters_body {
+        n.mark = .None
         n.in_body = !n.in_body
         n.at = if enters_body { 0 } else { n.text().len() }
     } else if code == terminal.KEY_DOWN {
+        n.mark = .None
         let _ = n.move_row(true, app.note_room(now))
     } else if code != terminal.KEY_UP {
         n.key(code, ctrl, app.note_room(now))

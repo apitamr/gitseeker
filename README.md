@@ -124,6 +124,7 @@ gitseeker PATH
 | Worktrees, submodules | in `3` branches: `enter` open, `esc` back; worktree: `d` remove; submodule: `u` get or update |
 | Seek | `/` finds files, shelved work, commits and authors; `enter` keeps the filter, `esc` clears it. `/` also searches a long list to choose from |
 | Reviews | `4` lists the open pull or merge requests: ✓ all checks passed, ✗ one failed, ● one still runs. `l` read the code, `r` comment, approve or ask for changes, `M` merge, `space` check out, `O` open in the browser, `o` list all, yours, or those that wait for your review |
+| Select words | `v` on a line of a request, and `v` again for a cursor on its words: `w` `b` by word, `h` `l` by letter, `v` starts selecting. Then `e` suggests something else for them, `r` comments with them as a quote, and `y` copies them |
 | Suggest a change | `e` on a line of a request, or on several that you selected with `v`, opens their code. Change it, `ctrl-s` sends it, and the author can take it over with a click. `ctrl-k` keeps it for your review |
 | Failed checks | `e` on a request, or on a check in it, opens the log at the first error. `]` `[` go to the next or previous error, `O` opens the page of the check |
 | Code of a request | `j` `k` go to a line, `h` `l` to the old or new side, `v` selects lines, `r` comments on them, and `tab` keeps the comment to send all of them as one review, also after you quit. `}` `{` go to the next or previous open comment, where `r` answers and `x` resolves |

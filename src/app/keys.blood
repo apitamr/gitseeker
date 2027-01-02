@@ -212,7 +212,11 @@ fn App.submit_input(mut app: App, ask: Ask, text: str) -> Act {
         .Branch | .Tag | .Rename | .Worktree | .Address | .ServerName | .ShelfNote | .Author | .CoAuthor | .Code | .Remark | .Changes if text.trim().is_empty() =>
             app.say("Cancelled: nothing typed"),
         .Code => app.open_code_history(text),
-        .Remark => .Send { what: Sending { steps: [with_body(app.about[1..].to_vec(), text)], text: text.clone() } },
+        .Remark => {
+            let all: str = app.quoted(text)
+            app.words = .None
+            .Send { what: Sending { steps: [with_body(app.about[1..].to_vec(), all)], text: all } }
+        },
         .Opinion | .Changes => app.send_review(if ask == .Changes { "REQUEST_CHANGES" } else { "COMMENT" }, text),
         .Proposal | .Drafted => .None,
         .Author | .CoAuthor => .Rewrite { how: Rewrite {
@@ -652,6 +656,7 @@ fn App.on_key(mut app: App, typed: u32, ctrl: bool) -> Act {
     if app.in_blame() && app.on_blame_key(blame_key(typed, ctrl)) is .Some(act) { return act }
     if !app.in_diff { app.check_log = CheckLog {} }
     if app.in_check_log() && !ctrl && app.on_check_log_key(vim_key(typed)) is .Some(act) { return act }
+    if !ctrl && app.words_here() is .Some(w) { if app.on_words_key(w, vim_key(typed)) is .Some(act) { return act } }
     if app.on_place_key(typed) is .Some(act) { return act }
     if app.on_navigation_key(typed, ctrl) || (ctrl && typed != 'p') { return .None }
     let code: u32 = if ctrl { '?' } else { vim_key(typed) }

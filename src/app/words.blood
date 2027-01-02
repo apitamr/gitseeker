@@ -1,0 +1,155 @@
+namespace gitseeker
+
+/// A cursor on a letter of line `line`, where `at` counts bytes of its text. What is selected goes from `mark` to it.
+@derive(Copy)
+pub struct Words { line: u64, at: u64, mark: Option<u64> = Option<u64>.None }
+
+fn word_kind(text: str, at: u64) -> u8 {
+    let c: u8 = text.byte(at)
+    if c == ' ' || c == '\t' { 0 }
+    else if c == '_' || c >= 128 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { 1 }
+    else { 2 }
+}
+
+/// The last letter of the word with `at`.
+fn end_of_word(text: str, at: u64) -> u64 {
+    let i: u64 = at
+    let next: u64 = next_char(text, i)
+    while next < text.len() && word_kind(text, next) == word_kind(text, at) {
+        i = next
+        next = next_char(text, i)
+    }
+    i
+}
+
+fn start_of_word(text: str, at: u64) -> u64 {
+    let i: u64 = at
+    while i > 0 && word_kind(text, prev_char(text, i)) == word_kind(text, at) { i = prev_char(text, i) }
+    i
+}
+
+/// The first letter of the word after the one with `at`, or the last letter if there is none.
+pub fn next_word(text: str, at: u64) -> u64 {
+    let i: u64 = next_char(text, end_of_word(text, at))
+    if i < text.len() && word_kind(text, i) == 0 { i = next_char(text, end_of_word(text, i)) }
+    if i < text.len() { i } else { prev_char(text, text.len()) }
+}
+
+/// The last letter of the word after the one that ends here.
+pub fn next_end(text: str, at: u64) -> u64 {
+    let i: u64 = next_char(text, at)
+    if i < text.len() && word_kind(text, i) == 0 { i = next_char(text, end_of_word(text, i)) }
+    if i < text.len() { end_of_word(text, i) } else { at }
+}
+
+pub fn prev_word(text: str, at: u64) -> u64 {
+    let i: u64 = prev_char(text, at)
+    if i > 0 && word_kind(text, i) == 0 { i = prev_char(text, start_of_word(text, i)) }
+    start_of_word(text, i)
+}
+
+/// The text of line `i`, with the rows that it goes on in.
+fn App.text_of_line(app: App, i: u64) -> str {
+    let text: str = app.diff[i].text.clone()
+    let k: u64 = i + 1
+    while k < app.diff.len() && app.diff[k].more {
+        text.push(app.diff[k].text)
+        k += 1
+    }
+    text
+}
+
+/// The cursor on a letter, as long as its line has the cursor.
+pub fn App.words_here(app: App) -> Option<Words> {
+    let .Some(w) = app.words else { return .None }
+    if !app.reads_request() || w.line != app.spot || w.line >= app.diff.len() || !is_code_line(app.diff[w.line]) {
+        return .None
+    }
+    if w.at < app.text_of_line(w.line).len() { .Some(w) } else { .None }
+}
+
+/// From where to where the selection goes, or else the word with the cursor.
+fn App.chosen_words(app: App, w: Words) -> (u64, u64) {
+    let text: str = app.text_of_line(w.line)
+    let .Some(m) = w.mark else { return (start_of_word(text, w.at), next_char(text, end_of_word(text, w.at))) }
+    (std.num.min<u64>(m, w.at), next_char(text, std.num.max<u64>(m, w.at)))
+}
+
+/// Puts the cursor on a letter: where the line was edited, or on its first word.
+fn App.start_words(mut app: App) {
+    app.anchor = .None
+    let text: str = app.text_of_line(app.spot)
+    if text.trim().is_empty() { return }
+    let at: u64 = text.len() - text.trim_start().len()
+    let before: u64 = 0
+    for k in app.spot..app.diff.len() {
+        let l: DiffLine = app.diff[k].clone()
+        if k > app.spot && !l.more { break }
+        if l.to > l.from {
+            at = start_of_word(text, before + l.from)
+            break
+        }
+        before += l.text.len()
+    }
+    if word_kind(text, at) == 0 { at = next_word(text, at) }
+    app.words = .Some(Words { line: app.spot, at })
+}
+
+/// The keys while the cursor is on a letter. None for those that mean the same as always.
+fn App.on_words_key(mut app: App, w: Words, code: u32) -> Option<Act> {
+    let text: str = app.text_of_line(w.line)
+    let selects: bool = w.mark is .Some(_)
+    let to: Words = w
+    if code == terminal.KEY_ESCAPE {
+        app.words = if selects { .Some(Words { mark: .None, ..w }) } else { .None }
+        return .Some(.None)
+    }
+    match code {
+        'h' => { to.at = prev_char(text, w.at) },
+        'l' => { to.at = std.num.min<u64>(next_char(text, w.at), prev_char(text, text.len())) },
+        'w' => { to.at = if selects { next_end(text, w.at) } else { next_word(text, w.at) } },
+        'b' => { to.at = prev_word(text, w.at) },
+        '0' => { to.at = 0 },
+        '$' => { to.at = prev_char(text, text.len()) },
+        'v' if selects => { to.mark = .None },
+        'v' => {
+            to.mark = .Some(w.at)
+            to.at = end_of_word(text, w.at)
+        },
+        'j' | 'k' => {
+            app.move_spot(if code == 'j' { 1 } else { -1 })
+            let next: str = app.text_of_line(app.spot)
+            app.words = if !is_code_line(app.diff[app.spot]) || next.is_empty() { .None } else {
+                .Some(Words { line: app.spot, at: next.floor_char_boundary(std.num.min<u64>(w.at, next.len() - 1)) })
+            }
+            return .Some(.None)
+        },
+        'y' => {
+            let (from, end): (u64, u64) = app.chosen_words(w)
+            app.words = .None
+            return .Some(.Copy { text: text[from..end].clone() })
+        },
+        _ => return .None,
+    }
+    app.words = .Some(to)
+    .Some(.None)
+}
+
+/// Where byte `at` of a line as it is shown is in the line of the file, which can have tabs.
+pub fn place_in_raw(raw: str, at: u64) -> u64 {
+    let (i, seen): (u64, u64) = (0, 0)
+    while i < raw.len() && seen < at {
+        let next: u64 = next_char(raw, i)
+        seen += clean(raw[i..next].clone()).len()
+        i = next
+    }
+    i
+}
+
+/// A quote that names the words a comment is about, as it can only be on whole lines.
+pub fn quote_of(words: str) -> str {
+    let mark: str = "`"
+    while words.contains(mark) { mark = "$mark`" }
+    let room: str = if words.contains("`") { " " } else { "" }
+    "> $mark$room${words.trim()}$room$mark\n\n"
+}

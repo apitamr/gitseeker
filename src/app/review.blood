@@ -219,17 +219,30 @@ fn App.comment_here(mut app: App, r: Request) -> Act {
     let .Some(s) = spot_of(app.diff, app.read_code(), app.has_sides() && app.on_old) else {
         return app.say("One comment can only be on lines of one file. esc lets go of them")
     }
-    app.about = ["Comment on ${s.name()}"]
+    let words: str = if app.words_here() is .Some(w) {
+        let (from, end): (u64, u64) = app.chosen_words(w)
+        app.text_of_line(w.line)[from..end].trim().clone()
+    } else {
+        ""
+    }
+    if !words.is_empty() { app.quote = quote_of(words) }
+    app.about = ["Comment on ${if words.is_empty() { "" } else { "\"$words\" in " }}${s.name()}"]
     append(mut app.about, r.remark_args(s))
     app.aim = .Some(Draft { page: r.page.clone(), head: r.head.clone(), spot: s, text: "" })
     app.ask(.Remark)
 }
 
+/// The comment with the words that it is about, unless it has them from a try that failed.
+fn App.quoted(app: App, text: str) -> str {
+    if app.quote.is_empty() || text.starts_with(app.quote.trim()) { text.clone() } else { "${app.quote}$text" }
+}
+
 fn App.keep_draft(mut app: App, text: str) -> Act {
     let .Some(d) = app.aim.clone() else { return .None }
     if text.is_empty() { return app.say("Cancelled: nothing typed") }
-    app.drafts.push(Draft { text: text.clone(), ..d })
+    app.drafts.push(Draft { text: app.quoted(text), ..d })
     app.unsent = ""
+    app.words = .None
     app.suggestion = Note {}
     app.anchor = .None
     app.message = "Kept for your review. Go back with h, and r sends all of it"
@@ -253,6 +266,7 @@ fn App.suggest(mut app: App, r: Request) -> Act {
     }
     if s.old { return app.say("This line is not there any more. Suggest something for a line of the new code") }
     app.about = [""]
+    app.quote = ""
     append(mut app.about, r.remark_args(s))
     app.aim = .Some(Draft { page: r.page.clone(), head: r.head.clone(), spot: s.clone(), text: "" })
     .Suggest { commit: r.head.clone(), spot: s }
@@ -269,6 +283,12 @@ pub fn App.open_suggestion(mut app: App, s: Spot, file: str) -> Act {
     }
     n.in_body = true
     n.at = 0
+    if app.words_here() is .Some(w) && n.body == n.was {
+        let (from, end): (u64, u64) = app.chosen_words(w)
+        n.mark = .Some(place_in_raw(n.body, from))
+        n.at = place_in_raw(n.body, end)
+    }
+    app.words = .None
     app.modal = .Note { n }
     .None
 }
@@ -361,6 +381,7 @@ fn App.say_stale(mut app: App) -> Act {
 fn App.review(mut app: App, r: Request) -> Act {
     if r.place() is .None { return app.say("gitseeker does not know the address of this request") }
     app.aim = .None
+    app.quote = ""
     if app.thread_here(r) is .Some(t) { return app.reply_to(r, t) }
     if app.reads_request() && !app.read_code().is_empty() { return app.comment_here(r) }
     if app.has_stale_drafts(r) { return app.say_stale() }

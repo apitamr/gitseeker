@@ -208,6 +208,8 @@ pub struct App {
     /// A comment that the server did not take, and the text of a request that is not started yet.
     unsent: str = "",
     suggestion: Note = Note {},
+    /// Goes before the comment that is typed.
+    quote: str = "",
     proposal: Note = Note {},
     // The folders to go back to with esc, the last one first.
     came_from: Vec<str> = [],
@@ -270,6 +272,7 @@ pub struct App {
     // The line of the cursor in a pull request, where its selection started, and whether it is on the old side.
     spot: u64 = 0,
     anchor: Option<u64> = Option<u64>.None,
+    words: Option<Words> = Option<Words>.None,
     on_old: bool = false,
     // The lines in `diff` that are selected to take them out of a commit together.
     picked: Vec<u64> = [],
