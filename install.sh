@@ -32,7 +32,7 @@ main() {
   cp "$tmp/gitseeker" "$dir/.gitseeker.new"
   mv -f "$dir/.gitseeker.new" "$dir/gitseeker"
   echo "Installed $("$dir/gitseeker" --version) in $dir"
-  case ":$PATH:" in *":$dir:"*) ;; *) echo "Add $dir to your PATH to run it" ;; esac
+  case ":$PATH:" in *":$dir:"*) ;; *) echo "Put $dir in PATH" ;; esac
 }
 
 main
