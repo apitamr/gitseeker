@@ -149,6 +149,7 @@ test "the footer moves its keys together, and shows every one of a commit that i
     app.open_view(.History)
     let wide: terminal.Grid = terminal.new_grid(200, 24)
     app.paint(mut wide)
+    assert grid_row(wide, 23).contains("v$VERSION   ?  more")
     assert grid_row(wide, 23).contains("l  read   r  reword") && grid_row(wide, 23).contains("/  seek")
     let grid: terminal.Grid = terminal.new_grid(140, 24)
     app.paint(mut grid)

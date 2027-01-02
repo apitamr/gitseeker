@@ -488,6 +488,13 @@ fn App.paint_footer(mut app: App, mut grid: terminal.Grid, r: Rect) {
     let end: u64 = help - 2
     x = app.paint_footer_step(mut grid, x, end, r.y)
     let keys: Vec<Hint> = app.footer_hints()
+    // The keys need the room more.
+    let version: str = "v$VERSION"
+    if x + hints_width(keys, 0) + version.len() + 2 <= end {
+        end -= version.len()
+        let _ = put(mut grid, end, r.y, help, version, fg(app.theme.muted))
+        end -= 2
+    }
     app.put_hints(mut grid, Rect { x, w: std.u64.saturating_sub(end, x), ..r }, keys)
 }
 
