@@ -131,8 +131,11 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
         let on_check: bool = if app.request_here() is .Some(r) { app.check_here(r) is .Some(_) } else { false }
         let keys: Vec<Hint> = [
             if on_check { hint("e", "why it failed", 'e') } else { hint("r", what, 'r') },
-            if app.anchor is .Some(_) { hint("esc", "let go", terminal.KEY_ESCAPE) } else { hint("v", "select", 'v') },
         ]
+        if n > 0 && !(app.has_sides() && app.on_old) { keys.push(hint("e", "suggest a change", 'e')) }
+        keys.push(
+            if app.anchor is .Some(_) { hint("esc", "let go", terminal.KEY_ESCAPE) } else { hint("v", "select", 'v') },
+        )
         if app.has_open_comments() { keys.push(hint("}", "next comment", '}')) }
         append(mut keys, [
             hint("j", "down", 'j'),

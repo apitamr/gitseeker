@@ -13,6 +13,7 @@ fn edit_text(text: str, code: u32, ctrl: bool) -> str {
 }
 
 const SEND: u32 = 0x10FFFF
+const KEEP: u32 = 0x10FFFE
 
 fn key_event(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
 
@@ -601,7 +602,9 @@ fn App.on_diff_key(mut app: App, code: u32) -> Act {
         'b' if app.merge is .None => app.open_blame(),
         'r' => if app.request_here() is .Some(r) { app.review(r) } else { .None },
         'e' if app.merge is .Some(_) => app.on_file_key(code, app.rows[app.cursor].i),
-        'e' => if app.request_here() is .Some(r) { app.offer_logs(r) } else { .None },
+        'e' => if app.request_here() is .Some(r) {
+            if app.reads_request() && !app.read_code().is_empty() { app.suggest(r) } else { app.offer_logs(r) }
+        } else { .None },
         _ => .None,
     }
 }

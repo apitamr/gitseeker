@@ -152,3 +152,34 @@ test "review: kept comments come back from their file, and two gitseekers do not
     assert !App { root: "/r", drafts_file: "no such thing\n" }.has_unsaved_drafts()
     assert App { root: "/r", drafts: [a] }.has_unsaved_drafts()
 }
+
+test "suggestion: the code goes between fences, as each server wants it" {
+    assert suggestion_text("", "a\tb", 0, .Github) == "```suggestion\na\tb\n```"
+    assert suggestion_text(" Shorter ", "a\n\n  b", 2, .Gitlab) == "Shorter\n\n```suggestion:-2+0\na\n\n  b\n```"
+    assert suggestion_text("", "", 1, .Github) == "```suggestion\n```"
+    assert suggestion_text("", "```sh\nx\n```", 0, .Github) == "````suggestion\n```sh\nx\n```\n````"
+}
+
+test "suggestion: opens the lines as they are in the file, and keeps what was written" {
+    let app: App = App { root: "", git_dir: "" }
+    let line: Numbers = Numbers { kind: .Add, was: 1, now: 2 }
+    let s: Spot = Spot { path: "a", was: "a", first: line, last: Numbers { now: 3, ..line }, old: false }
+    let _ = app.open_suggestion(s, "one\n\ttwo\n  three \nfour\n")
+    let .Note { n } = app.modal.clone() else {
+        assert false
+        return
+    }
+    assert n.body == "\ttwo\n  three " && n.was == n.body && n.in_body
+    let m: Note = n.clone()
+    m.at = 4
+    m.key(terminal.KEY_ENTER, false, 80)
+    assert m.body == "\ttwo\n\t\n  three "
+    let _ = app.close_note(m)
+    let _ = app.open_suggestion(s, "one\n\ttwo\n  three \nfour\n")
+    assert app.modal is .Note { n: again } && again.body == "\ttwo\n\t\n  three "
+    let _ = app.open_suggestion(s, "one\nother\n  three \nfour\n")
+    assert app.modal is .Note { n: fresh } && fresh.body == "other\n  three "
+    app.modal = .None
+    let _ = app.open_suggestion(Spot { last: Numbers { now: 9, ..line }, ..s }, "one\n")
+    assert app.modal is .None
+}

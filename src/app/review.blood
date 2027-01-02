@@ -230,6 +230,7 @@ fn App.keep_draft(mut app: App, text: str) -> Act {
     if text.is_empty() { return app.say("Cancelled: nothing typed") }
     app.drafts.push(Draft { text: text.clone(), ..d })
     app.unsent = ""
+    app.suggestion = Note {}
     app.anchor = .None
     app.message = "Kept for your review. Go back with h, and r sends all of it"
     .Refresh
@@ -242,6 +243,59 @@ fn App.reply_to(mut app: App, r: Request, t: Thread) -> Act {
     else if r.site == .Gitlab { r.send_args("POST", "/discussions/${t.reply}/notes") }
     else { r.send_args("POST", "/comments/${t.reply}/replies") })
     app.ask(.Remark)
+}
+
+/// Lets the user change the selected code, for the author to take over.
+fn App.suggest(mut app: App, r: Request) -> Act {
+    if r.place() is .None { return app.say("gitseeker does not know the address of this request") }
+    let .Some(s) = spot_of(app.diff, app.read_code(), app.has_sides() && app.on_old) else {
+        return app.say("One suggestion can only be for lines of one file. esc lets go of them")
+    }
+    if s.old { return app.say("This line is not there any more. Suggest something for a line of the new code") }
+    app.about = [""]
+    append(mut app.about, r.remark_args(s))
+    app.aim = .Some(Draft { page: r.page.clone(), head: r.head.clone(), spot: s.clone(), text: "" })
+    .Suggest { commit: r.head.clone(), spot: s }
+}
+
+/// Opens the window for it. `file` is all of the file that has the lines.
+pub fn App.open_suggestion(mut app: App, s: Spot, file: str) -> Act {
+    let all: Vec<str> = file.split("\n")
+    if s.from() == 0 || s.to() > all.len() { return app.say("These lines are not in the file") }
+    let code: str = std.text.join(all[s.from() - 1..s.to()].to_vec(), "\n")
+    let old: Note = app.suggestion.clone()
+    let n: Note = if old.place == s.name() && old.was == code { old } else {
+        Note { place: s.name(), body: code.clone(), was: code }
+    }
+    n.in_body = true
+    n.at = 0
+    app.modal = .Note { n }
+    .None
+}
+
+/// The comment that suggests `code` for the lines it is on, of which `above` are before the last one.
+pub fn suggestion_text(why: str, code: str, above: u64, site: Site) -> str {
+    let fence: str = "```"
+    while code.contains(fence) { fence = "$fence`" }
+    let range: str = if site == .Gitlab { ":-$above+0" } else { "" }
+    let first: str = if why.trim().is_empty() { "" } else { "${why.trim()}\n\n" }
+    "$first${fence}suggestion$range\n${if code.is_empty() { "" } else { "$code\n" }}$fence"
+}
+
+fn App.send_suggestion(mut app: App, move n: Note, later: bool) -> Act {
+    let .Some(d) = app.aim.clone() else { return .None }
+    let .Some(r) = app.request_here() else { return .None }
+    if n.body == n.was {
+        app.modal = .Note { n }
+        return app.say("The code is still the same. Change it first, or esc and then r for a comment without code")
+    }
+    let text: str = suggestion_text(n.title, n.body, d.spot.to() - d.spot.from(), r.site)
+    app.suggestion = n
+    if later { return app.keep_draft(text) }
+    .Send {what: Sending {
+        steps: [with_body(app.about[1..].to_vec(), text)],
+        done: "Sent. The author can take it over with a click",
+    }}
 }
 
 /// Resolves the thread with the cursor or opens it again, or drops a comment that is not sent yet.

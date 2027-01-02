@@ -163,6 +163,13 @@ fn carry_out(
             save_settings(mut app)
             return .Stay
         },
+        .Suggest { commit, spot } => {
+            let _ = match git(app.root, ["show", "$commit:${spot.path}"]) {
+                .Ok(file) => app.open_suggestion(spot, file),
+                .Err(e) => app.say(e),
+            }
+            return .Stay
+        },
         .Send { what } => {
             b.send(mut app, what)
             return .Stay
@@ -173,6 +180,7 @@ fn carry_out(
         },
         .Only { whose } => {
             b.list_only(mut app, whose)
+            save_settings(mut app)
             return .Stay
         },
         .ReadLog { name, page, args } => {

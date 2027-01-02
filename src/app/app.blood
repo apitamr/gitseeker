@@ -27,6 +27,8 @@ pub enum Act {
     Ask { ask: Ask },
     Say { text: str },
     Ignore { lines: Vec<str>, alone: bool },
+    /// Opens the code of these lines as it is in `commit`, to suggest something else.
+    Suggest { commit: str, spot: Spot },
     /// Lists only these requests.
     Only { whose: Whose },
     /// Opens what a check wrote, which `args` print.
@@ -205,6 +207,7 @@ pub struct App {
     drafts_file: str = "",
     /// A comment that the server did not take, and the text of a request that is not started yet.
     unsent: str = "",
+    suggestion: Note = Note {},
     proposal: Note = Note {},
     // The folders to go back to with esc, the last one first.
     came_from: Vec<str> = [],

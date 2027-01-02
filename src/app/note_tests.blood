@@ -111,7 +111,7 @@ test "messages: the cursor is where the next key goes, in any window" {
             app.paint(mut grid)
             let (x, y): (u64, u64) = (grid.cursor_col, grid.cursor_row)
             assert terminal.cell_text(grid, x - 1, y) == "a" && terminal.cell_text(grid, x, y) == "b"
-            for c in text_rows(words.repeat(9), app.note_room()) { assert c.1 - c.0 <= app.note_room() }
+            for c in text_rows(words.repeat(9), app.note_room(Note {})) { assert c.1 - c.0 <= app.note_room(Note {}) }
         }
     }
 }

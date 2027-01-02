@@ -29,3 +29,10 @@ test "comments: notes that a web page hides are left out" {
     assert without_notes("a <!-- x --> b <!-- y -->") == "a b "
     assert without_notes("plain") == "plain" && without_notes("a <!-- open") == "a <!-- open"
 }
+
+test "talk: code that is suggested" {
+    let v: Vec<DiffLine> = said_lines(0, "Shorter:\n```suggestion:-1+0\na\n  b\n```\nOK?\n```\nplain\n```")
+    assert v.map({ l => l.text.clone() }) == ["Shorter:", "Suggests:", "+ a", "+   b", "OK?", "```", "plain", "```"]
+    assert v[2].removed == CARD_CODE && v[6].removed == 0
+    assert said_lines(0, "```suggestion\r\n```")[0].text == "Suggests to remove this"
+}

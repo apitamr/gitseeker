@@ -10,6 +10,9 @@ pub struct RequestCheck { state: CheckState, name: str, page: str = "" }
 @derive(Copy, Eq)
 pub enum Whose { All, Mine, Waiting }
 
+/// As it is in the settings.
+pub fn Whose.name(w: Whose) -> str { match w { .All => "all", .Mine => "yours", .Waiting => "to review" } }
+
 /// A pull request that is open, or a merge request, as GitLab calls it.
 pub struct Request {
     site: Site,

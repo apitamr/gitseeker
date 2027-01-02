@@ -12,6 +12,8 @@ pub struct Note {
     server: str = "",
     branch: str = "",
     draft: bool = false,
+    /// For a suggestion: which lines it changes. Its body is their code, and `was` what they are now.
+    place: str = "",
 }
 
 pub const NOTE_W: u64 = 72
@@ -46,7 +48,11 @@ pub fn text_rows(text: str, room: u64) -> Vec<(u64, u64)> {
     let v: Vec<(u64, u64)> = []
     let from: u64 = 0
     for line in text.split("\n") {
-        for c in wrap_ranges(line, room, 0, std.u64.MAX) { v.push((from + c.0, from + c.1)) }
+        // A tab is as wide as four spaces here.
+        let tabs: u64 = line.split("\t").len() - 1
+        for c in wrap_ranges(line, std.num.max<u64>(std.u64.saturating_sub(room, tabs * 4), 10), 0, std.u64.MAX) {
+            v.push((from + c.0, from + c.1))
+        }
         from += line.len() + 1
     }
     v
@@ -93,6 +99,13 @@ pub fn Note.insert(mut n: Note, said: str) {
     n.set("${old[0..n.at]}$text${old[n.at..old.len()]}", n.at + text.len())
 }
 
+/// The blanks that the line with `at` starts with, as far as they are before it.
+fn indent_at(text: str, at: u64) -> str {
+    let lines: Vec<str> = text[0..at].clone().split("\n")
+    let line: str = lines[lines.len() - 1].clone()
+    line[0..line.len() - line.trim_start().len()].clone()
+}
+
 fn Note.key(mut n: Note, code: u32, ctrl: bool, room: u64) {
     let text: str = n.text()
     let at: u64 = n.at
@@ -119,17 +132,21 @@ fn Note.key(mut n: Note, code: u32, ctrl: bool, room: u64) {
         }
         n.set("${text[0..from]}${text[at..text.len()]}", from)
     } else if !ctrl && code == terminal.KEY_ENTER {
-        n.insert("\n")
+        n.insert(if n.place.is_empty() { "\n" } else { "\n${indent_at(text, at)}" })
     } else if !ctrl {
         n.insert(edit_text("", code, false))
     }
 }
 
-pub fn App.note_room(app: App) -> u64 {
-    std.num.max<u64>(std.num.min<u64>(NOTE_W, std.u64.saturating_sub(app.cols, 6)), 13) - 3
+/// How wide the window for it is, which is more for code.
+pub fn Note.width(n: Note) -> u64 { if n.place.is_empty() { NOTE_W } else { 110 } }
+
+pub fn App.note_room(app: App, n: Note) -> u64 {
+    std.num.max<u64>(std.num.min<u64>(n.width(), std.u64.saturating_sub(app.cols, 6)), 13) - 3
 }
 
 fn App.submit_note(mut app: App, move n: Note) -> Act {
+    if !n.place.is_empty() { return app.send_suggestion(move n, false) }
     if n.title.trim().is_empty() {
         if n.about().is_empty() { return app.say("Cancelled: nothing typed") }
         n.in_body = false
@@ -155,6 +172,11 @@ fn App.submit_note(mut app: App, move n: Note) -> Act {
 }
 
 fn App.close_note(mut app: App, move n: Note) -> Act {
+    if !n.place.is_empty() {
+        let same: bool = n.body == n.was && n.title.is_empty()
+        app.suggestion = if same { Note {} } else { n }
+        return if same { .None } else { app.say("What you wrote is kept: e on the same lines goes on with it") }
+    }
     if !n.hash.is_empty() { return .None }
     if !n.branch.is_empty() {
         app.proposal = n
@@ -173,15 +195,16 @@ fn App.on_note(mut app: App, now: Note, code: u32, ctrl: bool) -> Act {
     let enter: bool = code == terminal.KEY_ENTER
     if (ctrl && (code == 's' || enter)) || (enter && !n.in_body) { return app.submit_note(move n) }
     if code == terminal.KEY_ESCAPE { return app.close_note(move n) }
-    let leaves_body: bool = code == terminal.KEY_UP && n.in_body && !n.move_row(false, app.note_room())
+    if code == KEEP || (ctrl && code == 'k' && !n.place.is_empty()) { return app.send_suggestion(move n, true) }
+    let leaves_body: bool = code == terminal.KEY_UP && n.in_body && !n.move_row(false, app.note_room(now))
     let enters_body: bool = code == terminal.KEY_DOWN && !n.in_body
     if code == terminal.KEY_TAB || leaves_body || enters_body {
         n.in_body = !n.in_body
         n.at = if enters_body { 0 } else { n.text().len() }
     } else if code == terminal.KEY_DOWN {
-        let _ = n.move_row(true, app.note_room())
+        let _ = n.move_row(true, app.note_room(now))
     } else if code != terminal.KEY_UP {
-        n.key(code, ctrl, app.note_room())
+        n.key(code, ctrl, app.note_room(now))
     }
     app.modal = .Note { n }
     .None
@@ -189,8 +212,10 @@ fn App.on_note(mut app: App, now: Note, code: u32, ctrl: bool) -> Act {
 
 pub fn App.paste(mut app: App, pasted: str) {
     let said: str = ""
-    for c in pasted.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").chars() {
-        if c == '\n' || !terminal.is_term_hazard(c) { said.push(std.text.from_scalar(c)) }
+    let is_code: bool = if app.modal is .Note { n } { n.in_body && !n.place.is_empty() } else { false }
+    let tab: str = if is_code { "\t" } else { "    " }
+    for c in pasted.replace("\r\n", "\n").replace("\r", "\n").replace("\t", tab).chars() {
+        if c == '\n' || c == '\t' || !terminal.is_term_hazard(c) { said.push(std.text.from_scalar(c)) }
     }
     match std.mem.replace(mut app.modal, Modal.None) {
         .Note { n } => {

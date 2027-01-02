@@ -113,9 +113,31 @@ const CARD_TOP: u64 = 1
 const CARD_END: u64 = 2
 const CARD_NEXT: u64 = 3
 const CARD_DONE: u64 = 4
+const CARD_CODE: u64 = 5
 
 fn talk_line(n: u64, part: u64, text: str) -> DiffLine {
     DiffLine { kind: .Remark, at: n, removed: part, text: clean(text) }
+}
+
+/// The text of a comment, with the code that it suggests, if any, as new lines.
+fn said_lines(n: u64, text: str) -> Vec<DiffLine> {
+    let v: Vec<DiffLine> = []
+    let fence: str = ""
+    for l in text.trim().lines() {
+        let t: str = l.trim()
+        if !fence.is_empty() && t == fence {
+            if v[v.len() - 1].removed != CARD_CODE { v[v.len() - 1].text = "Suggests to remove this" }
+            fence = ""
+        } else if !fence.is_empty() {
+            v.push(talk_line(n, CARD_CODE, "+ $l"))
+        } else if t.starts_with("```") && t.contains("`suggestion") {
+            fence = t[0..t.find("s") ?? 0].clone()
+            v.push(talk_line(n, 0, "Suggests:"))
+        } else {
+            v.push(talk_line(n, 0, l))
+        }
+    }
+    v
 }
 
 /// The lines that show thread `n`, with its place if it is not beside its code.
@@ -123,7 +145,11 @@ fn Thread.lines(t: Thread, n: u64, apart: bool) -> Vec<DiffLine> {
     let place: str = if apart { t.place() } else { "" }
     if t.done {
         let first: Remark = t.remarks[0].clone()
-        let said: str = first.text.trim()
+        let said: str = if first.text.trim().starts_with("```suggestion") {
+            "suggested other code"
+        } else {
+            first.text.trim()
+        }
         let end: u64 = std.num.min<u64>(said.find("\n") ?? said.len(), said.floor_char_boundary(60))
         let cut: str = if end < said.len() { "…" } else { "" }
         let more: str = if t.remarks.len() > 1 { ", ${plural(t.remarks.len(), "comment")}" } else { "" }
@@ -138,7 +164,7 @@ fn Thread.lines(t: Thread, n: u64, apart: bool) -> Vec<DiffLine> {
             if v.is_empty() { CARD_TOP } else { CARD_NEXT },
             if t.mine { "you, not sent yet" } else { "${r.author}  ${r.date}" },
         ))
-        for l in r.text.trim().lines() { v.push(talk_line(n, 0, l)) }
+        append(mut v, said_lines(n, r.text))
     }
     v.push(talk_line(n, CARD_END, ""))
     for i in 0..v.len() { v[i].staged = t.mine }

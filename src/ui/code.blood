@@ -148,10 +148,17 @@ fn App.paint_remark(app: App, mut grid: terminal.Grid, l: DiffLine, r: Rect, her
     }
     let color: u32 = if l.staged { theme.blue } else { theme.yellow }
     if !here { fill(mut grid, r, faded(color, theme.card, 222)) }
-    if l.removed == 0 || l.more {
+    if l.removed == 0 || l.removed == CARD_CODE || l.more {
         let _ = put(mut grid, x, y, end, "│", fg(color))
         let _ = put(mut grid, end - 1, y, end, "│", fg(color))
-        let _ = put(mut grid, x + 2, y, end - 2, l.text, fg(theme.text))
+        let _ = put(
+            mut grid,
+            x + 2,
+            y,
+            end - 2,
+            l.text,
+            fg(if l.removed == CARD_CODE { theme.green } else { theme.text }),
+        )
         app.mark_found(mut grid, x + 2, y, end - 2, l, l.text)
         return
     }
