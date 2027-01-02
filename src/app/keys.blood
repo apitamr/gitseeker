@@ -424,9 +424,9 @@ fn App.ask_to_quit(mut app: App) -> Act {
             .Quit,
         )
     }
-    if !app.drafts.is_empty() {
+    if app.has_unsaved_drafts() {
         return app.confirm(
-            "Quit? ${plural(app.drafts.len(), "comment")} that you kept for a review would be lost.",
+            "Quit? The comments that you kept for a review could not be saved, and would be lost.",
             .Quit,
         )
     }
@@ -448,6 +448,7 @@ fn App.on_view_key(mut app: App, code: u32) -> Option<Act> {
         'R' => return .Some(.Refresh),
         ']' => return .Some(app.go_to_change(true)),
         '[' => return .Some(app.go_to_change(false)),
+        '}' | '{' if app.request_here() is .Some(_) => return .Some(app.go_to_comment(code == '}')),
         '`' => {
             app.toggle_tree()
             return .Some(.Keep)

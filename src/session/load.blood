@@ -260,7 +260,7 @@ fn App.selected_diff(app: App) -> Vec<DiffLine> needs { std.sys.Process } {
             note_line(.Title, app.servers[i].name),
             note_line(.Text, app.servers[i].shown()),
         ],
-        .Request => app.requests[i].diff(app.root, app.look(), app.said, app.threads_on(app.requests[i].number)),
+        .Request => app.requests[i].diff(app.root, app.look(), app.said, app.threads_on(app.requests[i])),
         .File | .Heading => [],
     }
 }
@@ -329,6 +329,15 @@ fn App.shown_key(app: App) -> str {
     match app.compare { .Off => key, .Mine => "$key mine", .Theirs => "$key theirs" }
 }
 
+/// Lets the kept comments go along with new commits that left their files as they were. The others are out of date.
+fn App.follow_drafts(mut app: App, r: Request) needs { std.sys.Process } {
+    for d in mut app.drafts {
+        if d.page != r.page || d.head == r.head { continue }
+        let same: Vec<str> = with_paths(["diff", "--quiet", d.head.clone(), r.head.clone()], [d.spot.path.clone()])
+        if git(app.root, same) is .Ok(_) { d.head = r.head.clone() }
+    }
+}
+
 fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     app.merge = .None
     app.merge_rows = []
@@ -346,6 +355,7 @@ fn load_diff(mut app: App) needs { std.sys.Process, std.sys.Fs } {
     if app.cursor < app.rows.len() {
         let row: Row = app.rows[app.cursor].clone()
         if row.kind == .File && !app.in_blame() { app.load_files() } else {
+            if row.kind == .Request { app.follow_drafts(app.requests[row.i]) }
             app.diff = app.selected_diff()
             app.own_lines = app.diff.len()
         }

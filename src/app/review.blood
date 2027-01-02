@@ -47,17 +47,73 @@ pub fn json_text(s: str) -> str {
     s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "").replace("\t", "\\t")
 }
 
-/// A comment that waits for the rest of a review.
-pub struct Draft { number: u64, spot: Spot, text: str }
+/// A comment that waits for the rest of a review. `page` is that of its request, whose newest commit was `head`.
+pub struct Draft { page: str, head: str, spot: Spot, text: str }
+
+fn Numbers.fields(n: Numbers) -> Vec<str> {
+    [match n.kind { .Del => "-", .Add => "+", _ => " " }, "${n.was}", "${n.now}"]
+}
+
+fn numbers_from(f: [str]) -> Numbers {
+    Numbers {
+        kind: if f[0] == "-" { .Del } else if f[0] == "+" { .Add } else { .Same },
+        was: std.num.parse_u64(f[1]) ?? 0,
+        now: std.num.parse_u64(f[2]) ?? 0,
+    }
+}
+
+/// One line for the file that keeps the comments until they are sent.
+fn Draft.record(d: Draft) -> str {
+    let s: Spot = d.spot.clone()
+    let f: Vec<str> = [d.page.clone(), d.head.clone(), s.path.clone(), s.was.clone(), if s.old { "old" } else { "" }]
+    append(mut f, s.first.fields())
+    append(mut f, s.last.fields())
+    f.push(d.text.clone())
+    std.text.join(f.map({ t => t.replace(NUL, "").replace("\r", "").replace("\n", "\u{1}") }), NUL)
+}
+
+pub fn drafts_text(v: Vec<Draft>) -> str { std.text.join(v.map({ d => "${d.record()}\n" }), "") }
+
+pub fn parse_drafts(text: str) -> Vec<Draft> {
+    records(text, 12).map({ r =>
+        let f: Vec<str> = r.map({ t => t.replace("\u{1}", "\n") })
+        Draft {
+            page: f[0].clone(),
+            head: f[1].clone(),
+            spot: Spot {
+                path: f[2].clone(), was: f[3].clone(), old: f[4] == "old",
+                first: numbers_from(f[5..8]), last: numbers_from(f[8..11]),
+            },
+            text: f[11].clone(),
+        }
+    })
+}
+
+/// The comments that are kept here, with what another gitseeker changed in the file from `was` to `now`.
+pub fn join_drafts(here: Vec<Draft>, was: str, now: str) -> Vec<Draft> {
+    let (before, after): (Vec<str>, Vec<str>) = (was.lines(), now.lines())
+    let v: Vec<Draft> = here.filter({ d => !before.contains(d.record()) || after.contains(d.record()) })
+    let own: Vec<str> = v.map({ d => d.record() })
+    for d in parse_drafts(now) {
+        let r: str = d.record()
+        if !before.contains(r) && !own.contains(r) { v.push(d.clone()) }
+    }
+    v
+}
+
+/// Whether a kept comment would be lost now.
+pub fn App.has_unsaved_drafts(app: App) -> bool {
+    drafts_text(app.drafts) != drafts_text(parse_drafts(app.drafts_file))
+}
 
 /// What goes to a server, one step after another. `text` is there again if it fails, and `done` is said after it.
-/// The first `drafts` of the request `review` go with it, and with `each` one of them in every step. With `starts` it
+/// The first `drafts` of the request with the page `review` go with it, and with `each` one of them in every step. With `starts` it
 /// starts a request.
 pub struct Sending {
     steps: Vec<Vec<str>>,
     text: str = "",
     done: str = "Sent",
-    review: u64 = 0,
+    review: str = "",
     drafts: u64 = 0,
     each: bool = false,
     starts: bool = false,
@@ -140,12 +196,12 @@ pub fn review_json(head: str, event: str, text: str, drafts: Vec<Draft>) -> str 
 }
 
 /// What was said about this request, and after that what is not sent yet.
-fn App.threads_on(app: App, number: u64) -> Vec<Thread> {
-    let v: Vec<Thread> = if app.threads_of == number { app.threads.clone() } else { [] }
-    for d in app.drafts {
-        if d.number != number { continue }
+fn App.threads_on(app: App, r: Request) -> Vec<Thread> {
+    let v: Vec<Thread> = if app.threads_of == r.number { app.threads.clone() } else { [] }
+    for d in app.drafts_of(r) {
         v.push(Thread {
             id: "", reply: "", path: d.spot.path.clone(), line: d.spot.to(), old: d.spot.old, mine: true,
+            stale: d.head != r.head,
             remarks: [Remark { author: "", date: "", text: d.text.clone() }],
         })
     }
@@ -154,7 +210,7 @@ fn App.threads_on(app: App, number: u64) -> Vec<Thread> {
 
 fn App.thread_here(app: App, r: Request) -> Option<Thread> {
     if !app.reads_request() || app.spot >= app.diff.len() || app.diff[app.spot].kind != .Remark { return .None }
-    let all: Vec<Thread> = app.threads_on(r.number)
+    let all: Vec<Thread> = app.threads_on(r)
     let n: u64 = app.diff[app.spot].at
     if n < all.len() { .Some(all[n].clone()) } else { .None }
 }
@@ -165,7 +221,7 @@ fn App.comment_here(mut app: App, r: Request) -> Act {
     }
     app.about = ["Comment on ${s.name()}"]
     append(mut app.about, r.remark_args(s))
-    app.aim = .Some(Draft { number: r.number, spot: s, text: "" })
+    app.aim = .Some(Draft { page: r.page.clone(), head: r.head.clone(), spot: s, text: "" })
     app.ask(.Remark)
 }
 
@@ -196,9 +252,13 @@ fn App.settle_thread(mut app: App) -> Act {
     }
     if t.mine {
         let n: u64 = app.diff[app.spot].at - if app.threads_of == r.number { app.threads.len() } else { 0 }
-        let own: Vec<Draft> = app.drafts.filter({ d => d.number == r.number })
-        app.drafts.retain({ d => d.number != r.number })
+        let own: Vec<Draft> = app.drafts_of(r)
+        app.drafts.retain({ d => d.page != r.page })
         for i in 0..own.len() { if i != n { app.drafts.push(own[i].clone()) } }
+        if t.stale {
+            app.unsent = t.remarks[0].text.clone()
+            app.message = "Go to the right line now. r there has the text again"
+        }
         return .Refresh
     }
     if t.reply.is_empty() || (r.site == .Gitlab && t.path.is_empty() && t.remarks.is_empty()) {
@@ -227,21 +287,29 @@ fn App.settle_thread(mut app: App) -> Act {
     .Send { what: Sending { steps: [args], done: if t.done { "Open again" } else { "Resolved" } } }
 }
 
-/// Forgets the first `n` drafts of a request.
-fn App.drop_drafts(mut app: App, number: u64, n: u64) {
+/// Forgets the first `n` drafts of the request with this page.
+fn App.drop_drafts(mut app: App, page: str, n: u64) {
     let left: u64 = n
     let v: Vec<Draft> = []
-    for d in app.drafts { if left > 0 && d.number == number { left -= 1 } else { v.push(d.clone()) } }
+    for d in app.drafts { if left > 0 && d.page == page { left -= 1 } else { v.push(d.clone()) } }
     app.drafts = v
 }
 
-fn App.drafts_of(app: App, r: Request) -> Vec<Draft> { app.drafts.filter({ d => d.number == r.number }) }
+fn App.drafts_of(app: App, r: Request) -> Vec<Draft> { app.drafts.filter({ d => d.page == r.page }) }
+
+/// New commits changed the files of some kept comments, so those may be on the wrong line.
+fn App.has_stale_drafts(app: App, r: Request) -> bool { app.drafts_of(r).any({ d => d.head != r.head }) }
+
+fn App.say_stale(mut app: App) -> Act {
+    app.say("The code of a comment that you kept has changed since. Go there with }, take it back with x, and r on the right line has its text")
+}
 
 fn App.review(mut app: App, r: Request) -> Act {
     if r.place() is .None { return app.say("gitseeker does not know the address of this request") }
     app.aim = .None
     if app.thread_here(r) is .Some(t) { return app.reply_to(r, t) }
     if app.reads_request() && !app.read_code().is_empty() { return app.comment_here(r) }
+    if app.has_stale_drafts(r) { return app.say_stale() }
     let n: u64 = app.drafts_of(r).len()
     let with: str = if n == 0 { "" } else { ", with ${plural(n, "comment")} that you kept" }
     let about: str = if n == 0 { "on all of it. For a line, press l and go to it" } else { "only say something" }
@@ -271,13 +339,23 @@ fn App.send_review(mut app: App, event: str, text: str) -> Act {
     let own: Vec<Draft> = app.drafts_of(r)
     if own.is_empty() && text.is_empty() && event != "APPROVE" { return app.say("Cancelled: nothing typed") }
     if event == "REQUEST_CHANGES" && text.is_empty() { return app.say("Say what has to change") }
+    if app.has_stale_drafts(r) {
+        app.unsent = text.clone()
+        return app.say_stale()
+    }
     if r.site == .Gitlab {
         let steps: Vec<Vec<str>> = own.map({ d => with_body(r.remark_args(d.spot), d.text) })
         // Before the text, as that is there again if this is refused, and would go twice.
         if event == "REQUEST_CHANGES" { steps.push(r.refuse_args()) }
         if !text.is_empty() { steps.push(with_body(r.send_args("POST", "/notes"), text)) }
         if event == "APPROVE" { steps.push(append_all(r.send_args("POST", "/approve"), ["-f", "sha=${r.head}"])) }
-        return .Send { what: Sending { steps, text: text.clone(), review: r.number, drafts: own.len(), each: true } }
+        return .Send {what: Sending {
+            steps,
+            text: text.clone(),
+            review: r.page.clone(),
+            drafts: own.len(),
+            each: true,
+        }}
     }
     // As fields `gh` would mix up the lines of several comments.
     let args: Vec<str> = [
@@ -289,7 +367,7 @@ fn App.send_review(mut app: App, event: str, text: str) -> Act {
     ]
     append(mut args, r.send_args("POST", "/reviews"))
     append(mut args, ["--input", "-"])
-    .Send { what: Sending { steps: [args], text: text.clone(), review: r.number, drafts: own.len() } }
+    .Send { what: Sending { steps: [args], text: text.clone(), review: r.page.clone(), drafts: own.len() } }
 }
 
 fn merging(args: Vec<str>, how: Vec<str>, done: str) -> Act {

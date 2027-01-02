@@ -191,6 +191,8 @@ pub struct App {
     /// The comment that is typed, and those that wait to be sent as one review.
     aim: Option<Draft> = Option<Draft>.None,
     drafts: Vec<Draft> = [],
+    /// What the file with the drafts said last.
+    drafts_file: str = "",
     /// A comment that the server did not take, and the text of a request that is not started yet.
     unsent: str = "",
     proposal: Note = Note {},

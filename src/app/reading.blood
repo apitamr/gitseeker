@@ -98,6 +98,35 @@ fn App.read_next_change(mut app: App, forward: bool) -> bool {
     false
 }
 
+/// Goes to the next comment that is not resolved, or to the one before. From the list it is the first or the last.
+fn App.go_to_comment(mut app: App, forward: bool) -> Act {
+    let at: Vec<u64> = []
+    for i in 0..std.num.min<u64>(app.own_lines, app.diff.len()) {
+        let l: DiffLine = app.diff[i]
+        if l.kind != .Remark || l.removed != CARD_TOP || l.more { continue }
+        if !app.in_diff || (if forward { i > app.spot } else { i < app.spot }) { at.push(i) }
+    }
+    if at.is_empty() {
+        return app.say(if !app.in_diff || !app.has_open_comments() { "No open comments here" }
+        else if forward { "That was the last open comment" } else { "This is the first open comment" })
+    }
+    if !app.in_diff {
+        app.in_diff = true
+        app.by_line = false
+        app.start_reading()
+    }
+    app.put_spot(at[if forward { 0 } else { at.len() - 1 }])
+    // So that its text is on the screen too, and not only its first line.
+    let row: u64 = app.row_of_line(app.spot)
+    if row < app.scroll || row + 8 > app.scroll + app.page {
+        app.scroll = std.u64.saturating_sub(row, app.page / 3)
+        app.clamp_scroll()
+    }
+    .None
+}
+
+pub fn App.has_open_comments(app: App) -> bool { app.diff.any({ l => l.kind == .Remark && l.removed == CARD_TOP }) }
+
 /// Whether line `i` is selected, or has the cursor.
 fn App.is_selected(app: App, i: u64) -> bool {
     let other: u64 = app.anchor ?? app.spot

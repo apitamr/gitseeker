@@ -105,23 +105,32 @@ fn App.diff_hints(app: App) -> Vec<Hint> {
         let left: bool = app.has_sides() && !app.on_old
         if app.request_here() is .Some(r) { if app.thread_here(r) is .Some(t) {
             return [
-                if t.mine { hint("x", "drop", 'x') } else { hint("r", "answer", 'r') },
+                if t.mine {
+                    hint("x", if t.stale { "take back" } else { "drop" }, 'x')
+                } else {
+                    hint("r", "answer", 'r')
+                },
                 if t.mine {
                     hint("j", "down", 'j')
                 } else {
                     hint("x", if t.done { "open again" } else { "resolve" }, 'x')
                 },
+                hint("}", "next comment", '}'),
                 hint("]", "next change", ']'),
                 hint("h", if left { "old side" } else { "back" }, 'h'),
             ]
         } }
-        return [
+        let keys: Vec<Hint> = [
             hint("r", what, 'r'),
             if app.anchor is .Some(_) { hint("esc", "let go", terminal.KEY_ESCAPE) } else { hint("v", "select", 'v') },
+        ]
+        if app.has_open_comments() { keys.push(hint("}", "next comment", '}')) }
+        append(mut keys, [
             hint("j", "down", 'j'),
             hint("]", "next change", ']'),
             hint("h", if left { "old side" } else { "back" }, 'h'),
-        ]
+        ])
+        return keys
     }
     if app.in_line_mode() {
         let lines: Vec<u64> = app.lines_to_stage()

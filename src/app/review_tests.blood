@@ -124,8 +124,8 @@ fn spot_at(path: str, from: u64, to: u64, old: bool) -> Spot {
 
 test "review: several comments go out as one text, in which each keeps its own lines" {
     let drafts: Vec<Draft> = [
-        Draft { number: 7, spot: spot_at("a", 3, 5, false), text: "say \"hi\" \\ @x" },
-        Draft { number: 7, spot: spot_at("b", 1, 1, true), text: "two\nlines" },
+        Draft { page: "p", head: "h1", spot: spot_at("a", 3, 5, false), text: "say \"hi\" \\ @x" },
+        Draft { page: "p", head: "h1", spot: spot_at("b", 1, 1, true), text: "two\nlines" },
     ]
     assert review_json(
         "h1",
@@ -133,4 +133,22 @@ test "review: several comments go out as one text, in which each keeps its own l
         "",
         drafts,
     ) == "{\"commit_id\":\"h1\",\"event\":\"COMMENT\",\"body\":\"\",\"comments\":[{\"path\":\"a\",\"line\":5,\"side\":\"RIGHT\",\"start_line\":3,\"start_side\":\"RIGHT\",\"body\":\"say \\\"hi\\\" \\\\ @x\"},{\"path\":\"b\",\"line\":1,\"side\":\"LEFT\",\"body\":\"two\\nlines\"}]}"
+}
+
+test "review: kept comments come back from their file, and two gitseekers do not lose each other's" {
+    let a: Draft = Draft { page: "p", head: "h1", spot: spot_at("a b", 3, 5, false), text: "two\nlines \"x\"" }
+    let b: Draft = Draft { page: "p", head: "h1", spot: spot_at("b", 1, 1, true), text: "old" }
+    let c: Draft = Draft { page: "q", head: "h2", spot: spot_at("c", 2, 2, false), text: "other" }
+    let file: str = drafts_text([a.clone(), b.clone()])
+    let back: Vec<Draft> = parse_drafts(file)
+    assert back.len() == 2 && back[0].text == a.text && back[0].spot.path == "a b" && back[1].spot.old
+    assert review_json("h", "COMMENT", "", back) == review_json("h", "COMMENT", "", [a.clone(), b.clone()])
+    assert drafts_text(back) == file && parse_drafts("").is_empty() && parse_drafts("no such thing\n").is_empty()
+    // The other one sent `a` and kept `c`, while `b` stays and `d` is new here.
+    let d: Draft = Draft { page: "p", head: "h1", spot: spot_at("d", 9, 9, false), text: "new" }
+    let all: Vec<Draft> = join_drafts([a.clone(), b.clone(), d.clone()], file, drafts_text([b.clone(), c.clone()]))
+    assert drafts_text(all) == drafts_text([b, d, c])
+    // What cannot be read is no reason to write the file again.
+    assert !App { root: "/r", drafts_file: "no such thing\n" }.has_unsaved_drafts()
+    assert App { root: "/r", drafts: [a] }.has_unsaved_drafts()
 }

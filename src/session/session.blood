@@ -73,6 +73,7 @@ fn new_app(
     load_settings(mut app)
     app.fill_lines = app.lines_to_fill()
     app.has_slants = draws_slants(std.sys.Env.var("TERM_PROGRAM") ?? "", std.sys.Env.var("TERM") ?? "")
+    let _ = app.sync_drafts()
     app
 }
 
@@ -382,6 +383,7 @@ fn run_ui(
                 },
             }
         }
+        if (app.view == .Reviews || app.has_unsaved_drafts()) && app.sync_drafts() { watch.stale = true }
         if quit { break }
         if watch.coming.is_empty() && host.now() >= watch.wake(host.now()) {
             refresh(mut app, mut work)

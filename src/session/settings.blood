@@ -117,6 +117,38 @@ fn write_file(file: str, text: str) -> bool needs { std.sys.Fs, std.os.Libc } {
     } catch { std.sys.IoError { .. } | std.os.Errno { .. } => false }
 }
 
+/// The worktrees of a repository have one file together, so that a comment does not go with a worktree.
+fn App.drafts_path(app: App) -> str needs { std.sys.Fs } {
+    let shared: str = match read_if_there(std.path.join(app.git_dir, "commondir")) {
+        .Ok(.Some(text)) => std.path.join(app.git_dir, text.trim()),
+        _ => app.git_dir.clone(),
+    }
+    std.path.join(shared, "gitseeker-comments")
+}
+
+/// Saves the comments that are kept, and takes over those of another gitseeker. True if it had others.
+fn App.sync_drafts(mut app: App) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let file: str = app.drafts_path()
+    let there: str = match read_if_there(file) { .Ok(t) => t ?? "", .Err(_) => return false }
+    let others: bool = there != app.drafts_file
+    if others {
+        app.drafts = join_drafts(app.drafts, app.drafts_file, there)
+        app.drafts_file = there
+    }
+    if !app.has_unsaved_drafts() { return others }
+    let text: str = drafts_text(app.drafts)
+    let saved: bool = if text.is_empty() {
+        try {
+            std.sys.Fs.remove(file)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    } else {
+        write_file(file, text)
+    }
+    if saved { app.drafts_file = text }
+    others
+}
+
 /// The text before and after the first `mark`, if it is there.
 fn halves(text: str, mark: str) -> Option<(str, str)> {
     let at: u64 = text.find(mark) ?? text.len

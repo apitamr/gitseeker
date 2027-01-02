@@ -316,13 +316,18 @@ fn open_message(mut app: App, hash: str, short: str) needs { std.sys.Process } {
     }
 }
 
-/// Writes what is staged as a tree, for undo. Reads `copy` of the index, so that the next step need not wait for it.
-fn start_tree(app: App, copy: str) -> Result<std.sys.IoChild, str> needs { std.sys.Process, std.sys.Fs } {
+/// Keeps the index as it is before a step. Without one nothing was staged yet, and git takes the missing copy for an
+/// empty one.
+fn copy_index(app: App, copy: str) -> Result<(), str> needs { std.sys.Fs } {
     let index: str = std.path.join(app.git_dir, "index")
     try {
-        // Without an index nothing was staged yet, and git takes the missing copy for an empty one.
         if std.sys.Fs.exists(index)? { let _ = std.sys.Fs.copy_file(index, copy)? }
-    } catch { std.sys.IoError { path, kind } => return .Err("$path: $kind") }
+        .Ok(())
+    } catch { std.sys.IoError { path, kind } => .Err("$path: $kind") }
+}
+
+/// Writes what was staged as a tree, for undo.
+fn start_tree(app: App, copy: str) -> Result<std.sys.IoChild, str> needs { std.sys.Process } {
     let cmd: std.sys.Command = std.sys.command("env")
     cmd.cwd = app.root.clone()
     cmd.args = ["GIT_INDEX_FILE=$copy", "git", "write-tree"]
@@ -342,12 +347,25 @@ fn App.first_error(mut app: App, cmds: Vec<Vec<str>>) -> str needs { std.sys.Pro
 /// Runs `step`, which changes only what is staged.
 fn App.stage(mut app: App, step: Act, now: u64) needs { std.sys.Process, std.sys.Fs } {
     let copy: str = std.path.join(app.git_dir, "gitseeker.$now")
-    let tree: Result<std.sys.IoChild, str> = start_tree(app, copy)
-    let error: str = match step {
-        .Run { cmds } => app.first_error(cmds),
-        .Stage { pick } => match stage_change(app.root, pick) { .Ok(_) => "", .Err(e) => e },
-        _ => "",
+    let copied: Result<(), str> = copy_index(app, copy)
+    // The step starts first, as it is what the user waits for.
+    let cmds: Vec<Vec<str>> = if step is .Run { cmds: v } { v.clone() } else { [] }
+    let first: Vec<Result<std.sys.IoChild, str>> = []
+    if !cmds.is_empty() { first.push(started(git_command(app.root, cmds[0]))) }
+    let tree: Result<std.sys.IoChild, str> = match copied { .Ok(_) => start_tree(app, copy), .Err(e) => .Err(e) }
+    let error: str = ""
+    for one in move first {
+        error = match move one {
+            .Ok(child) => match answer_of(move child) {
+                .Ok(_) => "",
+                .Err(e) => if e.is_empty() { "git ${cmds[0][0]} failed" } else { e },
+            },
+            .Err(e) => e,
+        }
+        app.note_ran(cmds[0], error.is_empty())
     }
+    if step is .Stage { pick } { if stage_change(app.root, pick) is .Err(e) { error = e } }
+    if error.is_empty() && cmds.len() > 1 { error = app.first_error(cmds[1..].to_vec()) }
     let was: str = match move tree { .Ok(child) => or_empty(answer_of(move child)).trim(), .Err(_) => "" }
     try { std.sys.Fs.remove(copy)? } catch {
         std.sys.IoError { path, kind } => if kind != .NotFound { app.message = "$path: $kind" },
