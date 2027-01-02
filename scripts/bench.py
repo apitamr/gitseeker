@@ -7,11 +7,11 @@ thing is on the screen.
     python3 scripts/bench.py --gitseeker ./gitseeker --rounds 3
     python3 scripts/bench.py --readme README.md   # puts it between the bench marks
 
-hyperfine measures the start. For the keys, each program runs in a terminal of 190 x 50 with its own default
+hyperfine measures the start, also with a cold file cache. For the keys, each program runs in a terminal of 190 x 50 with its own default
 settings, in turns. All output is kept with its time and replayed through a terminal emulator afterwards, so
-that reading the screen costs the programs nothing.
+that reading the screen costs the programs nothing. Memory has rounds of its own, because looking at it takes time.
 """
-import argparse, fcntl, glob, json, multiprocessing, os, platform, pty, re, select, shutil, statistics, struct, subprocess, sys, tarfile, tempfile, termios, threading, time, urllib.request
+import argparse, ctypes, fcntl, glob, json, mmap, multiprocessing, os, platform, pty, re, select, shlex, shutil, statistics, struct, subprocess, sys, tarfile, tempfile, termios, threading, time, urllib.request
 
 COLS, ROWS = 190, 50
 SOURCE, TAG = "https://github.com/git/git", "v2.50.0"
@@ -21,7 +21,7 @@ GIT = dict(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NA
 MAC = sys.platform == "darwin"
 ARM = platform.machine() in ("arm64", "aarch64")
 DOWN = "\x1b[B"
-HUGE, HUGE_ROUNDS = 100_000, 3
+MANY, LARGE, MEMORY_ROUNDS = 100_000, 1000, 5
 
 
 class Gitseeker:
@@ -89,17 +89,124 @@ def prepare(repo, source):
     git(repo, "status")
 
 
-def prepare_huge(repo):
-    """A repository with one file, in which every line but the first is changed."""
-    os.makedirs(repo)
-    git(repo, "init", "-q")
+def change_lines(repo, lines):
+    """Commits the file `aaa.js`, and then changes every line of it but the first."""
     for edit in ("", " // new"):
-        with open(repo + "/huge.js", "w") as f:
+        with open(repo + "/aaa.js", "w") as f:
             f.write(f"const a = '{word('Q', 0)}';\n")
-            f.writelines(f"export const value{i} = {i * 70 % 97};{edit}\n" for i in range(HUGE))
+            f.writelines(f"export const value{i} = {i * 70 % 97};{edit}\n" for i in range(lines))
         if not edit:
-            git(repo, "add", "-A")
+            git(repo, "add", "aaa.js")
             git(repo, "commit", "-qm", "file")
+    git(repo, "status")
+
+
+def prepare_many(repo):
+    """A repository with very many files, and as many commits that change one each."""
+    def data(text):
+        return f"data {len(text)}\n{text}\n"
+    git(repo, "init", "-q")
+    # It would tidy up in the background, while the programs are measured.
+    git(repo, "config", "gc.auto", "0")
+    git(repo, "config", "maintenance.auto", "false")
+    with subprocess.Popen(["git", "fast-import", "--quiet"], cwd=repo, stdin=subprocess.PIPE, text=True) as p:
+        for n in range(MANY):
+            p.stdin.write(f"commit refs/heads/many\ncommitter t <t@example.com> {1_600_000_000 + n * 600} +0000\n" + data(f"change number {n}"))
+            for i in range(MANY) if n == 0 else [n * 7919 % MANY]:
+                p.stdin.write(f"M 100644 inline src/part{i % 100}/group{i // 100 % 10}/file{i}.js\n" + data(f"export const a{i} = {n};\n"))
+    if p.returncode:
+        sys.exit("git could not make the repository with many files")
+    git(repo, "switch", "-q", "many")
+    git(repo, "gc", "-q")
+
+
+def drop(paths):
+    """Takes files out of the cache of the system, which needs no root, unlike emptying all of it."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    libc.msync.argtypes, libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int], [ctypes.c_void_p, ctypes.c_size_t]
+    libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p]
+    os.sync()
+    left = pages = 0
+    for path in paths:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            if not size:
+                continue
+            if not MAC:
+                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            at = libc.mmap(None, size, mmap.PROT_READ, mmap.MAP_SHARED, f.fileno(), 0)
+            if MAC:
+                libc.msync(at, size, 2)  # MS_INVALIDATE
+            seen = ctypes.create_string_buffer(-(-size // mmap.PAGESIZE))
+            libc.mincore(at, size, seen)
+            libc.munmap(at, size)
+            # Linux says that all is there for a file of someone else, such as git.
+            if MAC or os.access(path, os.W_OK):
+                left += sum(b & 1 for b in seen.raw[:-1])
+                pages += len(seen) - 1
+    if left * 20 > pages:
+        sys.exit(f"{left} of {pages} pages stayed in the cache")
+
+
+def drop_all(binary, repo):
+    """Before a cold start: the program, git and the repository. The libraries of the system stay, and the names and dates of files."""
+    exe = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip() + "/git"
+    inside = [os.path.join(d, f) for d, _, files in os.walk(repo + "/.git") for f in files]
+    drop({binary, os.path.realpath(exe), os.path.realpath(shutil.which("git")), repo + "/aaa.js", *inside})
+
+
+if MAC:
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+
+
+def children(pid):
+    if MAC:
+        found = (ctypes.c_int * 256)()
+        return found[:max(libproc.proc_listchildpids(pid, found, ctypes.sizeof(found)), 0)]
+    # Not every kernel has the quick way.
+    quick = glob.glob(f"/proc/{pid}/task/*/children")
+    out = []
+    for path in quick or glob.glob("/proc/[0-9]*/stat"):
+        try:
+            with open(path) as f:
+                text = f.read()
+        except OSError:
+            continue
+        if quick:
+            out += map(int, text.split())
+        elif int(text.rsplit(")", 1)[1].split()[1]) == pid:
+            out.append(int(text.split()[0]))
+    return out
+
+
+def check_children():
+    """Without them the memory of git would be missing, and nobody would notice."""
+    with subprocess.Popen(["sleep", "5"]) as p:
+        found = p.pid in children(os.getpid())
+        p.kill()
+    if not found:
+        sys.exit("the programs that another one started cannot be found here")
+
+
+def resident(pid, parent=None):
+    """Bytes in memory, or 0 if it has ended."""
+    if MAC:
+        info = (ctypes.c_uint64 * 12)()
+        return info[1] if libproc.proc_pidinfo(pid, 4, ctypes.c_uint64(0), info, 96) == 96 else 0  # PROC_PIDTASKINFO
+    try:
+        # Until a child runs its own program it shares the memory of its parent, which would count twice.
+        if parent and os.readlink(f"/proc/{pid}/exe") == os.readlink(f"/proc/{parent}/exe"):
+            return 0
+        with open(f"/proc/{pid}/statm") as f:
+            return int(f.read().split()[1]) * mmap.PAGESIZE
+    except OSError:
+        return 0
+
+
+def resident_with_children(pid, parent=None):
+    return resident(pid, parent) + sum(resident_with_children(c, pid) for c in children(pid))
 
 
 # What a terminal answers when a program asks about it.
@@ -114,8 +221,8 @@ ANSWERS = [
 
 
 class Session:
-    def __init__(self, argv, repo, home):
-        self.out, self.keys = [], []
+    def __init__(self, argv, repo, home, weigh=False):
+        self.out, self.keys, self.peak, self.done = [], [], 0, False
         # They remember things, such as the last tab, and would not start the same way twice.
         shutil.rmtree(home, ignore_errors=True)
         for name in glob.glob(repo + "/.git/gitui*"):
@@ -130,6 +237,7 @@ class Session:
         env = dict(GIT, PATH=os.environ["PATH"], HOME=home, XDG_CONFIG_HOME=home, XDG_STATE_HOME=home, TERM="xterm-256color",
                    COLORTERM="truecolor", LC_ALL="en_US.UTF-8" if MAC else "C.UTF-8")
         ready, go = os.pipe()
+        running, closes = os.pipe()  # It closes when the program itself runs, and no longer a copy of Python.
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.close(go)
@@ -140,6 +248,18 @@ class Session:
         self.start = time.perf_counter()
         os.close(go)
         os.close(ready)
+        os.close(closes)
+        os.read(running, 1)
+        os.close(running)
+        self.weigher = threading.Thread(target=self.weigh)
+        if weigh:
+            self.weigher.start()
+
+    def weigh(self):
+        """Keeps the most memory that the program and all it started had at one time."""
+        while not self.done:
+            self.peak = max(self.peak, resident_with_children(self.pid) / (1 << 20))
+            time.sleep(0.0005)
 
     def read(self, seconds, mark=None, after=0.15):
         """Reads for so many seconds, or until shortly after `mark` came by, and says whether it did."""
@@ -169,10 +289,13 @@ class Session:
         self.read(seconds, mark)
 
     def memory(self):
-        return int(subprocess.run(["ps", "-o", "rss=", "-p", str(self.pid)], capture_output=True, text=True, check=True).stdout) / 1024
+        return resident(self.pid) / (1 << 20)
 
     def quit(self):
         """Ends it, and gives the processor time of the program and of every git it ran."""
+        self.done = True
+        if self.weigher.is_alive():
+            self.weigher.join()
         os.write(self.fd, b"q")
         end = time.time() + 5
         while time.time() < end:
@@ -196,15 +319,17 @@ def first_screen(argv, repo, home):
     sys.exit(0 if seen else f"{argv[0]} never showed the first diff")
 
 
-def starts(hyperfine, binaries, repo, home, rounds):
-    """Median milliseconds until the first diff, and those of the measuring itself."""
-    out = home + ".json"
-    command = [hyperfine, "-N", "--style", "none", "--warmup", "2", "--runs", str(rounds * 2), "--export-json", out]
-    for argv in [[b] for b in binaries] + [["/bin/echo", word("Q", 0)]]:
-        command.append(subprocess.list2cmdline([sys.executable, os.path.abspath(__file__), "--first-screen", repo, home, *argv]))
-    subprocess.run(command, check=True)
+def starts(hyperfine, commands, repo, home, rounds, cold=False):
+    """Milliseconds until the first diff, for each command those of every run."""
+    out, me = home + ".json", [sys.executable, os.path.abspath(__file__)]
+    call = [hyperfine, "-N", "--style", "none", "--warmup", "2", "--runs", str(rounds * 2), "--export-json", out]
+    for argv in commands:
+        if cold:
+            call += ["--prepare", shlex.join([*me, "--drop", argv[0], repo])]
+        call.append(shlex.join([*me, "--first-screen", repo, home, *argv]))
+    subprocess.run(call, check=True)
     with open(out) as f:
-        return [r["summary"]["time_wall_clock"]["median"] * 1000 for r in json.load(f)["results"]]
+        return [[m["time_wall_clock"]["value"] * 1000 for m in r["measurements"]] for r in json.load(f)["results"]]
 
 
 def shows(kind, n):
@@ -215,9 +340,9 @@ def shows(kind, n):
     return check
 
 
-def one_round(program, binary, repo, home):
+def one_round(program, binary, repo, home, weigh=False):
     """Goes through 8 files, stages one, and goes through 6 commits. Gives the numbers, the output and the steps."""
-    s = Session([binary], repo, home)
+    s = Session([binary], repo, home, weigh)
     s.read(20, word("Q", 0))
     s.read(0.7)
     steps = []
@@ -257,27 +382,30 @@ def one_round(program, binary, repo, home):
     processor = s.quit()
     git(repo, "reset", "-q")
     git(repo, "status")
-    return {"memory": [memory], "processor": [processor], "stage": staged or [None]}, s.out, [(key, end, *step) for key, end, step in zip(s.keys, ends, steps) if step]
+    if weigh:
+        return memory, s.peak
+    return {"processor": [processor], "stage": staged or [None]}, s.out, [(key, end, *step) for key, end, step in zip(s.keys, ends, steps) if step]
 
 
-def huge_round(program, binary, repo, home):
-    """Shows the huge diff and stages it. Gives the memory after that."""
-    s = Session([binary], repo, home)
+def weigh_large(program, binary, repo, home):
+    """Shows a large change and stages it. Gives the memory after that, and the most with git."""
+    s = Session([binary], repo, home, weigh=True)
     if not s.read(30, word("Q", 0), after=1):
-        sys.exit(f"{program.name} never showed the huge diff")
+        sys.exit(f"{program.name} never showed the large change")
     if program.before:
         s.press(program.before, 0.5)
     s.press(program.stage, 0.5)
     end = time.perf_counter() + 30
     while not git(repo, "diff", "--cached", "--name-only"):
         if time.perf_counter() > end:
-            sys.exit(f"{program.name} did not stage the huge file")
+            sys.exit(f"{program.name} did not stage the large change")
         s.read(0.2)
-    s.read(3)
+    s.read(2)
     memory = s.memory()
     s.quit()
     git(repo, "reset", "-q")
-    return memory
+    git(repo, "status")
+    return memory, s.peak
 
 
 class Replay:
@@ -360,35 +488,63 @@ def machine():
     return f"{cpu[1] if cpu else platform.machine()} with {os.cpu_count()} cores, {platform.freedesktop_os_release()['PRETTY_NAME']}"
 
 
-def table(versions, start, own, got, rounds):
-    """The table in Markdown, with the best of each row in bold."""
-    def median(program, what):
-        seen = got[program.name].get(what, [])
-        if None in seen:
-            sys.exit(f"{program.name} did not show '{what}' {seen.count(None)} times of {len(seen)}")
-        return statistics.median(seen) if seen else None
+def middle(values):
+    """The median, and where the middle half of the values begins and ends."""
+    low, mid, high = statistics.quantiles(values, n=4, method="inclusive") if len(values) > 1 else values * 3
+    return mid, low, high
 
-    rows = [("Start, until the first diff", "ms", start)] + [
-        (title, unit, [median(p, what) for p in PROGRAMS]) for title, unit, what in (
-            ("Next file, until its diff", "ms", "next file"),
-            ("Stage a file, until git has it", "ms", "stage"),
-            ("Next commit, until its diff", "ms", "next commit"),
-            ("Processor time of a whole round", "ms", "processor"),
-            ("Memory of the program", "MB", "memory"),
-            (f"Memory with {HUGE:,} changed lines", "MB", "huge"),
-        )]
-    lines = ["| | " + " | ".join(f"{p.name} {v}" for p, v in zip(PROGRAMS, versions)) + " |", "|---|" + "--:|" * len(PROGRAMS)]
-    for title, unit, values in rows:
-        best = min(v for v in values if v is not None)
-        cells = ["–" if v is None else f"**{v:.0f} {unit}**" if round(v) == round(best) else f"{v:.0f} {unit}" for v in values]
-        lines.append(f"| {title} | " + " | ".join(cells) + " |")
+
+def row(title, unit, values):
+    """In bold are the best, and those that are too close to it to call."""
+    shown = [middle(v) if v else None for v in values]
+    best = min(m for m in shown if m)
+    digits = 1 if best[0] < 10 else 0
+    cells = []
+    for m in shown:
+        if m:
+            mid, low, high = (f"{v:.{digits if v < 10 else 0}f}" for v in m)
+            mid = f"**{mid} {unit}**" if m[1] <= best[2] else f"{mid} {unit}"
+        cells.append(f"{mid} ({low}–{high})" if m else "–")
+    return f"| {title} | " + " | ".join(cells) + " |"
+
+
+def table(versions, own, got, rounds):
+    """Both tables in Markdown, and what has to be known about them."""
+    def rows(unit, *wanted):
+        for title, what in wanted:
+            values = [got[p.name].get(what, []) for p in PROGRAMS]
+            for p, v in zip(PROGRAMS, values):
+                if None in v:
+                    sys.exit(f"{p.name} did not show '{what}' {v.count(None)} times of {len(v)}")
+            yield row(title, unit, values)
+
+    def head(title):
+        return ["", f"| {title} | " + " | ".join(f"{p.name} {v}" for p, v in zip(PROGRAMS, versions)) + " |", "|---|" + "--:|" * len(PROGRAMS)]
+
     version = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.split()[2]
-    lines += ["", f"Less is better. Medians of {rounds} rounds on {time.strftime('%Y-%m-%d', time.gmtime())}, in git's own repository at {TAG}: "
-              f"{machine()}, git {version}. The start includes {own:.0f} ms of measuring. "
-              f"The memory is read at the end of a round, and for the {HUGE:,} lines, all in one file of another repository, after staging them, {HUGE_ROUNDS} times. "
-              "gitseeker keeps only the first 1 MB of a diff, and says so below it. "
-              "It leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits."]
-    return "\n".join(lines)
+    return "\n".join([
+        *head("Time")[1:],
+        *rows("ms", ("Start, until the first diff", "start"), (f"Start with a diff of {2 * LARGE:,} lines", "warm"),
+              ("That diff with a cold file cache", "cold"), (f"That diff in {MANY:,} files and commits", "many"),
+              ("Next file, until its diff", "next file"), ("Stage a file, until git has it", "stage"),
+              ("Next commit, until its diff", "next commit"), ("Processor time of a whole round", "processor")),
+        *head("Memory"),
+        *rows("MB", ("The program, after a round", "memory"), ("The most in a round, with git", "peak"),
+              (f"The program, in {MANY:,} files and commits", "many memory"), ("The most there, with git", "many peak"),
+              (f"The program, with {MANY:,} changed lines", "lines memory"), ("The most there, with git", "lines peak")),
+        "",
+        f"Less is better. Medians, and the range of the middle half of the runs. In bold: the best, and what is too close to it to call. "
+        f"Measured on {time.strftime('%Y-%m-%d', time.gmtime())} with {machine()}, git {version}, in git's own repository at {TAG}.",
+        "",
+        "- **Who made this:** the author of gitseeker. All three run with their own default settings, and the script is there for you to check.",
+        f"- **Runs:** {rounds} rounds for the keys, {rounds * 2} starts and {MEMORY_ROUNDS} runs for the memory. A start includes {own:.0f} ms of measuring.",
+        "- **With git:** gitseeker and lazygit run git for their work, and gitui has its own built in. So compare the rows with git. "
+        "What two processes share counts twice, and a git that ends within a few milliseconds can be missed.",
+        f"- **Not the same work:** gitseeker shows only the first 1 MB of a diff and says so below it, which cuts the {MANY:,} changed lines, and nothing else here. "
+        "gitui shows no diff next to its commits.",
+        f"- **Cold** means that the program, git and the repository are not in the file cache. The libraries of the system are, so it is not like after a restart.",
+        f"- **The repository with {MANY:,} files and commits** is made by the script. Its files are tiny, and it has no branches.",
+    ])
 
 
 def put(path, text):
@@ -405,6 +561,8 @@ def main():
     if sys.argv[1:2] == ["--first-screen"]:
         repo, home, *argv = sys.argv[2:]
         first_screen(argv, repo, home)
+    if sys.argv[1:2] == ["--drop"]:
+        return drop_all(*sys.argv[2:])
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("--rounds", type=int, default=10)
     ask.add_argument("--gitseeker", help="this program instead of the latest release")
@@ -431,24 +589,54 @@ def main():
                 binary = f"{folder}/{p.name}"
             binaries.append(binary)
             versions.append(version)
+        commands = [[b] for b in binaries]
+        got = {p.name: {} for p in PROGRAMS}
+
+        def say(what):
+            print(what, file=sys.stderr, flush=True)
+
+        check_children()
+        say("getting git's repository" if a.source == SOURCE else "copying git's repository")
         prepare(repo, a.source)
-        *start, own = starts(hyperfine, binaries, repo, home, a.rounds)
-        for n in range(a.rounds + 1):
-            print(f"round {n} of {a.rounds}", file=sys.stderr, flush=True)
+        large, many, lines = (f"{where}/{name}" for name in ("large", "many", "lines"))
+        say(f"making a repository with {MANY:,} files and commits")
+        git(where, "clone", "-q", repo, large)
+        for path in (many, lines):
+            os.mkdir(path)
+        prepare_many(many)
+        git(lines, "init", "-q")
+        for path, count in ((large, LARGE), (many, LARGE), (lines, MANY)):
+            change_lines(path, count)
+        say("the starts")
+        [*first, own] = starts(hyperfine, [*commands, ["/bin/echo", word("Q", 0)]], repo, home, a.rounds)
+        for what, runs in (("start", first), ("warm", starts(hyperfine, commands, large, home, a.rounds)),
+                           ("cold", starts(hyperfine, commands, large, home, a.rounds, cold=True)), ("many", starts(hyperfine, commands, many, home, a.rounds))):
+            for p, values in zip(PROGRAMS, runs):
+                got[p.name][what] = values
+
+        def in_turns(n):
             turn = n % len(PROGRAMS)
-            for p, binary in (list(zip(PROGRAMS, binaries)) * 2)[turn:turn + len(PROGRAMS)]:
+            return (list(zip(PROGRAMS, binaries)) * 2)[turn:turn + len(PROGRAMS)]
+
+        for n in range(a.rounds + 1):
+            say(f"round {n} of {a.rounds}")
+            for p, binary in in_turns(n):
                 one = one_round(p, binary, repo, home)
                 # The first round only warms up.
                 if n:
                     ROUNDS.append((p, one))
-        print("the huge diff", file=sys.stderr, flush=True)
-        prepare_huge(where + "/huge")
-        got = {p.name: {"huge": [huge_round(p, b, where + "/huge", home) for _ in range(HUGE_ROUNDS)]} for p, b in zip(PROGRAMS, binaries)}
+        for n in range(MEMORY_ROUNDS):
+            say(f"memory {n + 1} of {MEMORY_ROUNDS}")
+            for p, binary in in_turns(n):
+                for what, (memory, peak) in (("", one_round(p, binary, repo, home, weigh=True)), ("many ", weigh_large(p, binary, many, home)),
+                                             ("lines ", weigh_large(p, binary, lines, home))):
+                    got[p.name].setdefault(what + "memory", []).append(memory)
+                    got[p.name].setdefault(what + "peak", []).append(peak)
     with multiprocessing.get_context("fork").Pool() as pool:
         for name, numbers in pool.imap(replay, range(len(ROUNDS))):
             for what, values in numbers.items():
                 got[name].setdefault(what, []).extend(values)
-    text = table(versions, start, own, got, a.rounds)
+    text = table(versions, statistics.median(own), got, a.rounds)
     print(text)
     if a.readme:
         put(a.readme, text)

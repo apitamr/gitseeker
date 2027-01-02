@@ -177,7 +177,7 @@ gitseeker next to [lazygit](https://github.com/jesseduffield/lazygit) and [gitui
 Less is better. Medians of 10 rounds on 2027-01-02, in git's own repository at v2.50.0: Intel(R) Xeon(R) 6975P-C with 4 cores, Ubuntu 24.04.5 LTS, git 2.56.1. The start includes 54 ms of measuring. The memory is read at the end of a round, and for the 100,000 lines, all in one file of another repository, after staging them, 3 times. gitseeker keeps only the first 1 MB of a diff, and says so below it. It leaves out git, which gitseeker and lazygit run for their work; gitui has its own. gitui shows no diff next to its commits.
 <!-- /bench -->
 
-[hyperfine](https://github.com/sharkdp/hyperfine) measures the start, and [scripts/bench.py](scripts/bench.py) the keys: from the press until the right thing is on the screen. Between two keys is a pause of 0.15 seconds, in which gitseeker already gets the next diff. To measure on your own computer:
+[hyperfine](https://github.com/sharkdp/hyperfine) measures the start, and [scripts/bench.py](scripts/bench.py) the keys, from the press until the right thing is on the screen, and the memory. Between two keys is a pause of 0.15 seconds, in which gitseeker already gets the next diff. To measure on your own computer:
 
 ```sh
 python3 -m venv /tmp/bench && /tmp/bench/bin/pip install pyte==0.8.2
